@@ -217,9 +217,10 @@ if (mode == "new") {
   updated_path <- file.path(b$dir, "phase-evidence-change.html")
   initial <- paste(readLines(file.path(b$dir, "private.html"), warn = FALSE), collapse = "\n")
   open <- '<script id="report-data" type="application/json">'
-  a_pos <- regexpr(open, initial, fixed = TRUE)[[1L]] + nchar(open)
+  a_pos <- stringi::stri_locate_first_fixed(initial, open)[1L, 2L] + 1L
   rest <- substring(initial, a_pos)
-  z_pos <- regexpr("</script>", rest, fixed = TRUE)[[1L]]
+  z_pos <- stringi::stri_locate_first_fixed(rest, "</script>")[1L, 1L]
+  stopifnot(!anyNA(c(a_pos, z_pos)))
   payload <- jsonlite::fromJSON(substr(rest, 1L, z_pos - 1L), simplifyVector = FALSE)
   changed_id <- altered$pmhc_candidates$candidate_id[[1L]]
   ix <- match(changed_id, vapply(payload$tables$pmhc_candidates, `[[`, "", "candidate_id"))

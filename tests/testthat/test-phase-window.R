@@ -65,6 +65,7 @@ test_that("phase window eligibility preserves hard DNA failure and independent s
   policy <- somatic_evidence_policy(list())$eligibility
   evaluate <- function(raw) somatic_eligibility_construct(raw, policy)$candidate_eligibility[[1L]]
   result <- evaluate(raw)
+  expect_silent(infra_hash(result))
   expect_identical(result$eligibility_status, "eligible")
   expect_identical(vapply(result$origin_results, `[[`, "", "status"),
     c("eligible", "not_evaluated"))

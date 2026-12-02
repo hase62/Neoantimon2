@@ -13,7 +13,7 @@ somatic_origin_eligibility <- function(path,candidate_id,event_index,policy) {
     missing <- TRUE
     reasons[[length(reasons) + 1L]] <- somatic_eligibility_reason(candidate_id,
       path$origin_id, NULL, phase$status, "peptide_phase", phase,
-      c("resolved", "phase_invariant"), "%in%", FALSE)
+      list("resolved", "phase_invariant"), "%in%", FALSE)
   } else if (is.null(phase) && identical(path$phase_condition$status, "CONDITIONAL")) {
     missing <- TRUE
     reasons[[length(reasons) + 1L]] <- somatic_eligibility_reason(candidate_id,
