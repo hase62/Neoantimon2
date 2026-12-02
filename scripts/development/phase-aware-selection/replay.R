@@ -218,7 +218,7 @@ if (mode == "new") {
   initial <- paste(readLines(file.path(b$dir, "private.html"), warn = FALSE), collapse = "\n")
   open <- '<script id="report-data" type="application/json">'
   a_pos <- stringi::stri_locate_first_fixed(initial, open)[1L, 2L] + 1L
-  rest <- substring(initial, a_pos)
+  rest <- stringi::stri_sub(initial, a_pos)
   z_pos <- stringi::stri_locate_first_fixed(rest, "</script>")[1L, 1L]
   stopifnot(!anyNA(c(a_pos, z_pos)))
   payload <- jsonlite::fromJSON(substr(rest, 1L, z_pos - 1L), simplifyVector = FALSE)
@@ -234,7 +234,7 @@ if (mode == "new") {
   at <- match(changed_id, vapply(payload$review$evidence, `[[`, "", "candidate_id"))
   payload$review$evidence[[at]] <- after_phase$evidence[[changed_indices]]
   writeLines(paste0(substr(initial, 1L, a_pos - 1L), Neoantimon2:::html_report_json(payload),
-    substring(rest, z_pos)), updated_path, useBytes = TRUE)
+    stringi::stri_sub(rest, z_pos)), updated_path, useBytes = TRUE)
   record(list(candidate_id = changed_id), file.path(b$dir, "phase-evidence-change.json"))
   if (length(args)==5L) {
     old <- readRDS(args[[5L]])
