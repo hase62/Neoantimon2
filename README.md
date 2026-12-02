@@ -1,11 +1,21 @@
 # Neoantimon2
 
-Neoantimon2 is an R package for **neoantigen reconstruction, external prediction
-import and evidence-linked candidate review**. Start from called variants, upstream
-transcript models or a supplied peptide FASTA. Optional workflows support
-experimental planning and PIRCHE-inspired indirect HLA class II analysis.
-Candidates and model scores are research outputs, not clinical predictions or
-experimental proof of immunogenicity.
+Neoantimon2 is an R package that connects **molecular reconstruction, prediction
+evidence and candidate review** in one project. Start with called variants and
+reference or upstream transcript models, or with a supplied peptide FASTA. Each
+peptide–HLA candidate retains its distinct molecular Origins or supplied-sequence
+origins. Trace Native selection to the supporting Origin and its DNA and
+peptide-window phase evidence, then save review decisions for later confirmation.
+
+The [Converter Registry](https://github.com/hase62/Neoantimon2-Converters)
+adapts output from supported external BA, EL and IM predictors. The Core imports
+those scores with their task, model, units and provenance. Prediction engines
+run separately. Optional workflows cover experimental planning and
+PIRCHE-inspired indirect HLA class II analysis.
+
+[Reproduce the paper results](docs/reproducibility/paper/README.md) ·
+[Peptide phase and automatic selection](docs/user/phase-aware-selection.md) ·
+[Try the offline example](#quick-start)
 
 ## New here? Start here
 
@@ -358,7 +368,7 @@ Record the exact Git commit as well as the package version.
 | Reconstruction | Somatic SNVs/indels; supported normalized compound/phased contexts, transcript-aware CDS/protein reconstruction and explicit unsupported states |
 | Peptides and HLA | Configurable Class I lengths, including 8–12mers; supported Class II workflows with explicit alpha~beta presenters; every eligible window under the documented reconstruction policy |
 | Provenance | Event → Origin → peptide–HLA links; sequence/query deduplication preserves all biological Origins |
-| Native assessment | Existing A–E Grade and ranking policies; optional configured native predictors |
+| Native assessment | DNA criteria for each required Event within an Origin; any independently eligible Origin can support a candidate. [Peptide-window phase assessment](docs/user/phase-aware-selection.md), A–E grades and ranking |
 | Biological evidence | VCF-first DNA VAF, optional DNA/RNA BAM allele evidence, externally quantified expression, generic CN/purity and supported native ASCAT imports |
 | External evidence | Separately identified BA/EL/IM observations, exact peptide/HLA matching and model/run/metric provenance |
 | Numerical priorities | `neo_priorities()` keeps prediction-only, exploratory adjusted ordering and original-paper PI/PR methods separate |
@@ -375,22 +385,11 @@ and [scientific limitations](docs/user/methods-and-limitations.md).
 
 ## Validation and scientific boundaries
 
-[Versioned validation evidence](docs/development/validation-evidence.md) distinguishes
-historical evidence from version-specific integration checks. GitHub Actions CI
-is not configured; no CI badge or automated CI success is claimed:
-
-- Independent synthetic molecular oracles cover supported sequence reconstruction;
-  qualified/unsupported cases remain qualified, not rewritten as unconditional PASS.
-- HCC1395 cell-line saved outputs account for 41,072 source variants, 244,191
-  Origins, 110,030 pMHC candidates and 949,015 links. The original driver was
-  SIGTERM-terminated (controller 143); later saved-result verification is separate.
-- Genuine MHCflurry BA and BigMHC EL/IM pilot executions and Converter imports
-  were verified, including exact matching of five HCC1395 Class I alleles.
-- A genuine bounded pVACseq comparison audited matched contexts and explained
-  eligibility/window/WT differences; it does not establish either tool's clinical superiority.
-- Yield/reporting tests verify unchanged mathematics, complete alternatives,
-  representative/link integrity and read-only reopening. The preserved reporting
-  pilot has 15 peptides, 75 pMHCs, 180 links and 300 separate prediction records.
+The [paper reproduction guide](docs/reproducibility/paper/README.md) provides
+synthetic reconstruction and selection controls, archived HCC1395 prediction
+values for reaggregation, and a supplied-peptide review example. The
+[validation index](docs/development/validation-evidence.md) also links to
+package regression commands.
 
 Software correctness, genuine model execution and interoperability are different
 from **experimental immunogenicity validation**. None establishes clinical utility.

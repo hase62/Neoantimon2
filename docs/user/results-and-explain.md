@@ -86,7 +86,9 @@ exported peptide `provenance.phase_condition` records `CONDITIONAL` or `RESOLVED
 and the supporting context. `T009_DETERMINISTIC` means that the sequence is
 deterministic **given that context**, not that every phase relationship is known.
 `origin_warning_codes` includes `PHASE_UNCERTAIN` for conditional support.
-Unknown cis/trans combinations are not exhaustively enumerated.
+For the supported two-SNV same-codon case, cis and trans peptide hypotheses
+remain traceable in the output. See [peptide phase and automatic
+selection](phase-aware-selection.md) for enumeration and invariance bounds.
 
 When somatic eligibility is evaluated, inspect the per-Origin reasons rather
 than interpreting a favorable prediction score as molecular support:
@@ -95,14 +97,16 @@ than interpreting a favorable prediction score as molecular support:
 | --- | --- |
 | At least one independently eligible Origin | Eligible support is retained even if other Origins are ineligible or conditional |
 | Every Origin is ineligible | Candidate is ineligible for native admission |
-| Only conditional/unavailable support remains, with no eligible Origin | `not_evaluated`; native admission is held, not converted into a negative prediction |
+| Only support from phase-dependent hypotheses, undetermined windows or other unavailable evidence remains | `not_evaluated`; native admission is held |
 
 A hard DNA failure remains a failure even when phase is also uncertain.
-The reason `molecular_phase_not_resolved` identifies conditional molecular support;
-optional vaccine selection consumes the support decision. These decisions do not
-remove the original Event/Origin/candidate records or their links. External
-`external_rank` orders its selected measured channel; it is not a native
-eligibility decision and does not resolve unknown phase.
+For a `phase_invariant` window, Native eligibility evaluates DNA and other
+applicable criteria while the unresolved molecular context remains traceable.
+The per-Origin `peptide_phase_status` and `peptide_phase_reason` describe the window.
+The original Event, Origin, candidate and prediction records remain available,
+including hypotheses awaiting confirmation. The optional vaccine workflow uses
+the Native support decision. External `external_rank` orders the selected measured
+channel independently of Native eligibility.
 
 Current stop-loss support admits only reached, length-preserving somatic
 substitutions with explicit cis relationships in a complete standard nuclear
