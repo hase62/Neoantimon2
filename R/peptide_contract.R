@@ -26,10 +26,32 @@ peptide_contract <- local({
   c
 }})
 
+phase_window_contract <- local({
+  cached <- NULL
+  function() {
+    if (!is.null(cached)) return(cached)
+    contract <- peptide_contract()
+    overlay <- jsonlite::read_json(system.file("schema", "peptide-phase-1.2.0.json",
+      package = "Neoantimon2"))
+    stopifnot(identical(contract$peptide_version, overlay$extends))
+    for (table in names(overlay$tables)) {
+      fields <- contract$tables[[table]]$fields
+      at <- match("schema_version", vapply(fields, `[[`, "", "name"))
+      fields[[at]]$enum <- list(overlay$version)
+      contract$tables[[table]]$fields <- c(fields, overlay$tables[[table]])
+      contract$output_schema_versions[[table]] <- overlay$version
+    }
+    contract$peptide_version <- overlay$version
+    contract$records <- c(contract$records, overlay$records)
+    cached <<- contract
+    contract
+  }
+})
+
 runtime_contract <- function(snapshot) {
   versions <- snapshot$run_manifest$output_schema_versions
-  new <- peptide_contract()
-  if (identical(versions, new$output_schema_versions)) return(new)
+  for (contract in list(phase_window_contract(), peptide_contract()))
+    if (identical(versions, contract$output_schema_versions)) return(contract)
   # Unknown, mixed, or absent versions are never implicitly treated as T010+.
   schema_contract()
 }

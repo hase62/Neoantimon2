@@ -68,9 +68,11 @@ peptide_correspondence <- function(normal, map, intervals, start, end,
       if (identical(span, mutant_sequence)) "IDENTICAL" else "DIFFERENT")
 }
 
-peptide_enumerate <- function(context, policy = peptide_policy()) {
+peptide_enumerate <- function(context, policy = peptide_policy(), events = list()) {
   t <- context$translation
   provenance <- peptide_translation_provenance(context)
+  phase_window <- peptide_phase_window_context(context, events)
+  provenance$peptide_phase <- phase_window[setdiff(names(phase_window), "proof")]
   answer <- function(status, peptides = list(), reason = NULL) list(
     status = status, reason = reason, provenance = provenance, peptides = peptides)
   if (is.null(t$mutant_protein) || is.null(t$patient_normal_protein) ||
@@ -127,6 +129,7 @@ peptide_enumerate <- function(context, policy = peptide_policy()) {
         reference_correspondence = peptide_correspondence(t$reference_protein,
           reference_map, t$reference_tumor_difference_intervals, start, end,
           t$frame_effect, sequence, t$frameshift_start_aa), provenance = provenance)
+      peptide$provenance$peptide_phase <- peptide_phase_window(phase_window, peptide)
       peptides[[length(peptides) + 1L]] <- peptide
     }
   }

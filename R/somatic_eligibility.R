@@ -8,9 +8,15 @@ somatic_eligibility_reason <- function(candidate_id,origin_id,event_id,code,fiel
 
 somatic_origin_eligibility <- function(path,candidate_id,event_index,policy) {
   reasons <- list(); criteria <- list(); dna_criteria <- list(); failures <- FALSE; missing <- FALSE
-  if (identical(path$phase_condition$status, "CONDITIONAL")) {
+  phase <- path$peptide_phase
+  if (!is.null(phase) && phase$status %in% c("phase_dependent", "undetermined")) {
     missing <- TRUE
-    reasons[[length(reasons)+1L]] <- somatic_eligibility_reason(candidate_id,
+    reasons[[length(reasons) + 1L]] <- somatic_eligibility_reason(candidate_id,
+      path$origin_id, NULL, phase$status, "peptide_phase", phase,
+      list("resolved", "phase_invariant"), "%in%", FALSE)
+  } else if (is.null(phase) && identical(path$phase_condition$status, "CONDITIONAL")) {
+    missing <- TRUE
+    reasons[[length(reasons) + 1L]] <- somatic_eligibility_reason(candidate_id,
       path$origin_id, NULL, "molecular_phase_not_resolved", "phase_condition",
       path$phase_condition, "RESOLVED", "==", FALSE)
   }
@@ -100,9 +106,9 @@ somatic_validate_raw <- function(raw,events,peptide) {
   invisible(TRUE)
 }
 
-somatic_validate_eligibility <- function(result,raw) {
+somatic_validate_eligibility <- function(result,raw, policy_version = somatic_eligibility_version()) {
   if (!identical(result$schema_version,somatic_evidence_version()) ||
-      !identical(result$policy_version,somatic_eligibility_version()))
+      !identical(result$policy_version,policy_version))
     stop("Unsupported somatic eligibility version")
   if (!setequal(vapply(result$candidate_eligibility,`[[`,"","candidate_id"),
       vapply(raw$candidate_links,`[[`,"","candidate_id")))

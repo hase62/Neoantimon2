@@ -55,7 +55,7 @@ neo_results <- function(project, grade = NULL, prediction_status = NULL,
     prediction_status = prediction_status, grading_status = grading_status,
     sample_id = sample_id, candidate_id = candidate_id), reason)
   rows <- input_display_rows(project,rows,snapshot$peptide_origins)
-  out <- schema_table_frame(rows, "neoantigen_results")
+  out <- schema_table_frame(rows, "neoantigen_results", runtime_contract(snapshot))
   if (any(vapply(rows,function(r)!is.null(r$dna_vaf_display),TRUE)))
     out$dna_vaf_provenance <- I(lapply(rows, `[[`, "dna_vaf_display"))
   if (!is.null(priority)) {
@@ -113,14 +113,15 @@ neo_events <- function(project, sample_id = NULL, event_id = NULL) {
 
 neo_origins <- function(project, sample_id = NULL, origin_id = NULL,
                         peptide = NULL) {
-  rows <- read_runtime_snapshot(project)$peptide_origins
+  snapshot <- read_runtime_snapshot(project)
+  rows <- snapshot$peptide_origins
   if (length(long_read_inputs(project))) {
     source <- source_read(project)
     rows <- c(rows, source$origins, long_read_read(project)$origins)
   }
   rows <- filter_records(rows,
     list(sample_id = sample_id, origin_id = origin_id, peptide_sequence = peptide))
-  schema_table_frame(rows, "peptide_origins")
+  schema_table_frame(rows, "peptide_origins", runtime_contract(snapshot))
 }
 
 neo_multisample <- function(project, patient_id = NULL, peptide = NULL) {

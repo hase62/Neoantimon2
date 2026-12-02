@@ -106,6 +106,8 @@ somatic_read_sidecar <- function(project,snapshot=NULL) {
       !setequal(vapply(raw$candidate_links,`[[`,"","candidate_id"),
         vapply(snapshot$neoantigen_results,`[[`,"","candidate_id"))))
     stop("Somatic evidence snapshot identity mismatch")
-  somatic_validate_eligibility(eligibility,raw)
+  policy_version <- if (identical(manifest$run_manifest$output_schema_versions,
+    phase_window_contract()$output_schema_versions)) somatic_eligibility_version() else "somatic-technical-v1"
+  somatic_validate_eligibility(eligibility, raw, policy_version)
   list(raw=raw,eligibility=eligibility)
 }

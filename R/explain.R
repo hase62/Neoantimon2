@@ -22,7 +22,7 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
     origins <- Filter(function(x) x$origin_id %in% unlist(result$origin_ids),
                       snapshot$peptide_origins)
     event_ids <- unique(unlist(lapply(origins, function(x)
-      unlist(x[c("source_event_ids", "context_event_ids", "germline_context_ids")]))))
+      unlist(x[c("source_event_ids", "context_event_ids", "germline_context_ids", "phase_unresolved_event_ids")]))))
     events <- Filter(function(x) x$event_id %in% event_ids, snapshot$events)
     biological <- NULL
     if (!is.null(somatic)) {

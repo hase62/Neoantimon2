@@ -93,19 +93,23 @@ report_catalog <- function(graph) {
       ref <- report_event_ref(domain, id)
       if (is.null(catalog[[ref]])) add(domain, id, list(), o$sample_id, available = FALSE)
       e <- catalog[[ref]]
-      is_source <- !context && (domain != "core" || identical(e$event_role, "somatic") ||
+      phase_peer <- identical(field, "phase_unresolved_event_ids")
+      is_source <- !context && !phase_peer && (domain != "core" || identical(e$event_role, "somatic") ||
         identical(e$record_status, "SOURCE_EVENT_RECORD_UNAVAILABLE"))
       if (is_source && e$record_status == "PRESERVED_SOURCE_RECORD" &&
           !is.na(e$sample_id) && !identical(e$sample_id, o$sample_id))
         stop("Causative Event/Origin sample mismatch")
       own[[length(own) + 1L]] <<- list(origin_id = o$origin_id, sample_id = o$sample_id,
         event_ref = ref, event_domain = domain, event_id = id, source_field = field,
-        link_role = if (context) "germline_context" else if (is_source) "generation_source_set_member" else "non_somatic_context",
+        link_role = if (phase_peer) "unresolved_phase_context" else if (context) "germline_context" else
+          if (is_source) "generation_source_set_member" else "non_somatic_context",
         is_source = is_source, source_record_status = e$record_status,
         source_event_sample_id = e$sample_id)
     }
     for (id in report_chars(o$source_event_ids)) put("core", id, "source_event_ids")
     for (id in report_chars(o$germline_context_ids)) put("core", id, "germline_context_ids", TRUE)
+    for (id in setdiff(report_chars(o$phase_unresolved_event_ids), report_chars(o$source_event_ids)))
+      put("core", id, "phase_unresolved_event_ids")
     ext <- Filter(function(m) identical(m$origin_id, o$origin_id), mappings)
     for (m in ext) put(m$domain, m$id, m$field)
     if (!length(ext) && !is.null(o$source_antigen_key) && !identical(o$source_domain, "provided_peptide")) {

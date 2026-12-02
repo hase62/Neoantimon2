@@ -1,0 +1,17 @@
+{
+  "base_commit": "c9a639a73bd388d0e9a8507e4a86dc7309d13d07",
+  "fixture_commit": "4234f653e9572ffbe5db6237f30fd5a89fc03e4f",
+  "basis": "Pre-implementation expectations from the prescribed study6 variants and independent codon translation. GAA encodes E; AAA encodes K; GCA encodes A; ACA encodes T. The chrB SNP at CDS base 73 cannot change codons 1 to 8 of the fixed transcript.",
+  "cases": {
+    "CLOSURE-A-mixed": {"old": 2, "new": 2, "targets": ["MKACDFGH"]},
+    "CLOSURE-A-conditional-only": {"old": 0, "new": 2, "targets": ["MKACDFGH"]},
+    "CLOSURE-B-cis": {"old": 2, "new": 2, "targets": ["MTACDFGH"]},
+    "CLOSURE-B-trans": {"old": 4, "new": 4, "targets": ["MAACDFGH", "MKACDFGH"]},
+    "CLOSURE-B-unknown": {"old": 0, "new": 0, "targets": ["MAACDFGH", "MKACDFGH", "MTACDFGH"], "old_targets": ["MAACDFGH", "MKACDFGH"]}
+  },
+  "unknown_conditions": {
+    "MAACDFGH": {"relation": "trans", "causal_positions": [5]},
+    "MKACDFGH": {"relation": "trans", "causal_positions": [4]},
+    "MTACDFGH": {"relation": "cis", "causal_positions": [4, 5]}
+  }
+}

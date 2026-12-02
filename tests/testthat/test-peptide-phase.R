@@ -160,8 +160,8 @@ test_that("runtime publishes provenance-preserving candidates without fabricated
   snapshot <- Neoantimon2:::read_runtime_snapshot(p)
   artifact <- readRDS(Neoantimon2:::peptide_stage_path(p))
   expect_gt(length(snapshot$peptide_origins),0L); expect_gt(length(snapshot$neoantigen_results),0L)
-  expect_silent(Neoantimon2:::validate_snapshot(snapshot, Neoantimon2:::peptide_contract()))
-  expect_error(Neoantimon2:::validate_snapshot(snapshot), "version|enum")
+  expect_silent(Neoantimon2:::validate_snapshot(snapshot, Neoantimon2:::phase_window_contract()))
+  expect_error(Neoantimon2:::validate_snapshot(snapshot), "unknown fields: peptide_phase_status")
   expect_equal(nrow(neo_results(p)),length(snapshot$neoantigen_results))
   expect_equal(nrow(neo_origins(p)),length(snapshot$peptide_origins))
   expect_identical(neo_results(neo_project(path=p$path)),neo_results(p))
@@ -191,7 +191,7 @@ test_that("Sec reaches both candidate classes with stable literal sequence ident
       c[c("species","hla_class","ligand_sequence","mhc_key")]))
   }
   for (pep in artifact$peptides) expect_identical(pep$provenance$sec_sites_used,list("GENCODE_SEC:TS.1:8"))
-  expect_silent(Neoantimon2:::validate_snapshot(Neoantimon2:::read_runtime_snapshot(p),Neoantimon2:::peptide_contract()))
+  expect_silent(Neoantimon2:::validate_snapshot(Neoantimon2:::read_runtime_snapshot(p),Neoantimon2:::phase_window_contract()))
 })
 
 test_that("same sequence in different biological origins remains represented", {

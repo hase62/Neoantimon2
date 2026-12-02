@@ -1,0 +1,13 @@
+{
+  "scored_fixture": {"native_ba_rank": 0.5, "accepted_DNA_eligible_grade": "B"},
+  "counterexamples": {
+    "unknown-without-PS": "Same windows and conditions as unphased CLOSURE-B-unknown",
+    "unknown-reversed": "Same candidate and Origin IDs and phase conditions as CLOSURE-B-unknown",
+    "unknown-no-DNA-policy": "Three conditional sequences remain, no selection",
+    "downstream-no-DNA-policy": "Two selected from the phase-invariant chrB Origin",
+    "cis-DNA-failure": "Zero tumor ALT reads at chr1:5; compound Origins ineligible despite other ALT support",
+    "independent-Origin": "MKACDFGH retains two selections from chrB, plus conditional chr1 Origins",
+    "upstream-start-loss": "Unresolved chr1 A>C at position 1 prevents invariance of the position-4 candidate",
+    "upstream-frameshift": "Unresolved chr1 G>GT at position 3 prevents invariance of the position-4 candidate"
+  }
+}

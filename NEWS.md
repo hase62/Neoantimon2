@@ -7,6 +7,12 @@
 - Add optional exact-model, Class I length-specific reference percentiles as a
   separate external-analysis table; preserve original scores and default identities.
 
+- Core evaluates peptide-window phase separately from transcript/background
+  phase. Proven invariant windows can participate in Native grading and
+  vaccine-set selection under the existing DNA criteria. Bounded same-codon
+  cis/trans hypotheses and undetermined windows remain visible for prediction
+  and review. Completed runs preserve their saved rules on reopen.
+
 - Advance the development identifier and synchronize current-version setup,
   citation metadata and sourceable documentation-helper version admission.
   This is not a 0.3.1 release; existing release and snapshot tags are unchanged.

@@ -88,6 +88,10 @@ peptide_fasta_construct <- function(project, contract = peptide_contract()) {
     for (role in c("source", "self", "presenter")) for (suffix in c("subject_id", "subject_role")) {
       name <- paste(role, suffix, sep = "_"); values[name] <- ct[name]
     }
+    if ("peptide_phase_status" %in% names(origin)) {
+      values$peptide_phase_status <- "not_applicable"
+      values$peptide_phase_reason <- "SUPPLIED_PEPTIDE_WITHOUT_MOLECULAR_PHASE"
+    }
     origin[names(values)] <- values
     origins[[length(origins) + 1L]] <- origin
     peptides[[length(peptides) + 1L]] <- list(peptide_id = id, sample_peptide_id = sample_key,
