@@ -1,5 +1,5 @@
 somatic_evidence_version <- function() "1.0.0"
-somatic_eligibility_version <- function() "somatic-technical-v1"
+somatic_eligibility_version <- function() "somatic-technical-v2"
 somatic_ccf_model_version <- function() "conditional-multiplicity-enumeration-v1"
 
 somatic_evidence_policy <- function(x) {

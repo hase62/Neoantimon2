@@ -11,7 +11,7 @@ peptide_binding <- function(project, sample_id) {
   ct[[1L]]
 }
 
-peptide_origin <- function(p, context, project, events, contract = peptide_contract()) {
+peptide_origin <- function(p, context, project, events, contract = phase_window_contract()) {
   ct <- peptide_binding(project, context$sample_id)
   by_id <- stats::setNames(events, vapply(events, `[[`, "", "event_id"))
   keys <- function(ids) {
@@ -39,6 +39,7 @@ peptide_origin <- function(p, context, project, events, contract = peptide_contr
   source <- context$translation$mutant_protein
   wt <- p$normal_correspondence
   sequence_ref <- paste0("intermediate/translation_resolution.rds#", context$translation$translation_id)
+  phase <- p$provenance$peptide_phase
   values <- list(schema_version = contract$peptide_version, analysis_id = project$analysis_id,
     patient_id = ct$self_subject_id, sample_id = context$sample_id, origin_id = id,
     sample_peptide_id = sample_key, peptide_key = key, peptide_sequence = p$peptide_sequence,
@@ -69,6 +70,10 @@ peptide_origin <- function(p, context, project, events, contract = peptide_contr
     mutant_sequence_ref = sequence_ref, normal_sequence_ref = sequence_ref,
     haplotype_id = haplotype, phase_status = context$phase_state,
     sequence_certainty = "T009_DETERMINISTIC", translation_status = context$translation$status,
+    peptide_phase_status = phase$status, peptide_phase_reason = phase$reason,
+    phase_causal_event_ids = phase$causal_event_ids,
+    phase_unresolved_event_ids = phase$unresolved_event_ids, phase_conditions = phase$conditions,
+    phase_context = context$phase_context,
     isoform_source = "BOUND_REFERENCE", origin_validity = "VALID",
     origin_evidence_status = "NOT_EVALUATED",
     origin_warning_codes = if (identical(peptide_phase_condition(context)$status,
@@ -147,11 +152,13 @@ peptide_self_evidence <- function(candidate, project, self) {
 
 peptide_construct <- function(project, contexts, events, self_path = NULL,
                               self_identity = NULL, sec_encoding = "UNDECLARED") {
-  contract <- peptide_contract(); policy <- peptide_policy(project$config$peptides)
+  contract <- phase_window_contract()
+  policy <- peptide_policy(project$config$peptides)
+  event_index <- stats::setNames(events, vapply(events, `[[`, "", "event_id"))
   origins <- list(); peptides <- list(); statuses <- list()
   if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
   for (context in contexts) {
-    generated <- peptide_enumerate(context, policy)
+    generated <- peptide_enumerate(context, policy, event_index)
     statuses[[length(statuses) + 1L]] <- generated[setdiff(names(generated), "peptides")]
     for (p in generated$peptides) {
       origin <- peptide_origin(p, context, project, events, contract)
@@ -199,6 +206,8 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       lengths <- policy[[if (presenter$hla_class == "I") "class_i_lengths" else "class_ii_lengths"]]
       if (!group[[1L]]$peptide_length %in% unlist(lengths)) next
       candidate <- peptide_candidate(group, presenter, project, self[[group[[1L]]$ligand_sequence]], contract)
+      phase <- peptide_phase_candidate(group)
+      candidate[names(phase)] <- phase
       candidates[[length(candidates) + 1L]] <- candidate
       requests[[length(requests) + 1L]] <- list(candidate_id = candidate$candidate_id,
         sample_peptide_id = candidate$sample_peptide_id, biological_peptide_ids = candidate$origin_ids,

@@ -19,8 +19,8 @@ peptide_stage_fingerprints <- function(project) {
     sorted_records(identity_records(peptide_fasta_inputs(project)))
   checkpoint_fingerprints(
   inputs = inputs,
-  config = list(implementation = "peptide-candidate-v2-gene-annotation", policy = peptide_policy(project$config$peptides),
-    contract = peptide_contract()$peptide_version, hla = project$hla),
+  config = list(implementation = "peptide-candidate-v3-window-phase", policy = peptide_policy(project$config$peptides),
+    contract = phase_window_contract()$peptide_version, phase_policy = peptide_phase_version(), hla = project$hla),
   dependencies = list(reference = sorted_records(identity_records(project$resources)),
     self_proteome_content = peptide_reference_checksum(project)))
 }

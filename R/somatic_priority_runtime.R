@@ -95,6 +95,9 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
     "ccf_status","ccf_value","tumor_vaf","tumor_alt_reads","exact_self_match",
     "self_match_status","predictor_disagreement","rank_within_sample_class","rank_status",
     "policy_version")
+  if (identical(peptide$schema_version, phase_window_contract()$peptide_version))
+    fields <- c(fields, "peptide_phase_status", "phase_conditions",
+      "phase_supporting_origin_ids", "phase_conditional_origin_ids")
   somatic_write_tsv(rows,fields,file.path(root,"candidates.tsv"))
   atomic_json(rows,file.path(root,"candidates.json"))
   somatic_write_tsv(events,c("event_id","sample_id","contig","pos","end","event_role"),

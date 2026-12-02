@@ -39,7 +39,7 @@ default_runtime_adapter <- function(project) {
     somatic <- somatic_stage_run(project, snapshot$events, peptide)
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
     mutate_manifest(project, function(m) {
-      m$run_manifest$output_schema_versions <- peptide_contract()$output_schema_versions
+      m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
       m
     })
     snapshot$run_manifest <- read_manifest(project$path)$run_manifest
@@ -54,6 +54,7 @@ runtime_fingerprints <- function(project) checkpoint_fingerprints(
   inputs = list(input_fingerprint = project$input_fingerprint),
   config = list(config_fingerprint = project$config_fingerprint,
                 schema_version = project$schema_version,
+                peptide_phase = if (project$fixture_kind == "real") peptide_phase_version() else NULL,
                 peptide_policy = if (project$fixture_kind == "real")
                   peptide_policy(project$config$peptides) else NULL,
                 somatic_evidence = if (project$fixture_kind == "real")

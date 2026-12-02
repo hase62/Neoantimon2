@@ -33,6 +33,7 @@ reading chain.
 | Which VCF features are supported/rejected? | [VCF compatibility](user/vcf-compatibility.md) |
 | Resource/tool identities and advanced acquisition | [Resources](user/resources-and-tools.md), [R setup](user/setup.md) |
 | Result fields, molecular conditions, missingness, grades and ranks | [Results](user/results-and-explain.md) |
+| Peptide phase, cis/trans hypotheses and automatic selection | [Phase-aware selection](user/phase-aware-selection.md) |
 | Standard external TSV, policies and execution consent | [External contract](user/external-predictions.md) |
 | Indirect HLA: 13 sources, DRB1/3/4/5 and explicit exploratory DQ/DP | [Class II workflow](user/indirect-class2.md) |
 | Existing five-source DRB1 runner, 4.3k or explicit 3.2 | [Standalone autorun](user/indirect-autorun.md) |

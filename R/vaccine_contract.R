@@ -82,17 +82,39 @@ vaccine_eligibility <- function(p, policy) {
     any(vapply(p$origins, function(o) identical(o$origin_validity, "INVALID"), TRUE)) &&
     all(vapply(p$origins, function(o) identical(o$origin_validity, "INVALID"), TRUE))
   add("frozen_technical_validity", !invalid, r[c("final_grade", "technical_eligibility")])
-  conditional <- vapply(p$origins, function(o)
-    "PHASE_UNCERTAIN" %in% unlist(o$origin_warning_codes), TRUE)
-  if (any(conditional)) {
+  modern <- any(vapply(p$origins, function(o) !is.null(o$peptide_phase_status), TRUE))
+  if (modern) {
     origin_checks <- p$evidence$somatic_evidence$eligibility$origin_results
-    supported <- if (length(origin_checks))
-      any(vapply(origin_checks, function(o) identical(o$status, "eligible"), TRUE)) else
-      any(!conditional & vapply(p$origins, function(o)
-        !identical(o$origin_validity, "INVALID"), TRUE))
-    add("molecular_phase_evaluable", supported,
-      "Conditional phase requires an independently eligible Origin; no unknown cis/trans combination is assumed",
-      !supported)
+    valid <- Filter(function(o) !identical(o$origin_validity, "INVALID"), p$origins)
+    states <- vapply(valid, function(o) {
+      if (!is.null(o$peptide_phase_status)) return(o$peptide_phase_status)
+      if ("PHASE_UNCERTAIN" %in% unlist(o$origin_warning_codes)) "undetermined" else "resolved"
+    }, "")
+    if (any(states %in% c("phase_invariant", "phase_dependent", "undetermined"))) {
+      ids <- vapply(valid[peptide_phase_resolved(states)], `[[`, "", "origin_id")
+      supported <- if (!length(origin_checks)) length(ids) > 0L else
+        any(vapply(origin_checks, function(o) o$origin_id %in% ids &&
+          identical(o$status, "eligible"), TRUE))
+      add("molecular_phase_evaluable", supported,
+        "A mapped phase-resolved or phase-invariant Origin must support the peptide",
+        !supported)
+    }
+    if (length(origin_checks) && all(vapply(origin_checks, function(o)
+      identical(o$status, "ineligible"), TRUE)))
+      add("molecular_dna_eligibility", FALSE, "All evaluated source Origins fail technical DNA criteria")
+  } else {
+    conditional <- vapply(p$origins, function(o)
+      "PHASE_UNCERTAIN" %in% unlist(o$origin_warning_codes), TRUE)
+    if (any(conditional)) {
+      origin_checks <- p$evidence$somatic_evidence$eligibility$origin_results
+      supported <- if (length(origin_checks))
+        any(vapply(origin_checks, function(o) identical(o$status, "eligible"), TRUE)) else
+        any(!conditional & vapply(p$origins, function(o)
+          !identical(o$origin_validity, "INVALID"), TRUE))
+      add("molecular_phase_evaluable", supported,
+        "Conditional phase requires an independently eligible Origin; no unknown cis/trans combination is assumed",
+        !supported)
+    }
   }
   ids <- c(p$candidate_id, p$candidate_key)
   if (length(policy$allowlist)) add("allowlist", any(ids %in% unlist(policy$allowlist)))

@@ -22,7 +22,7 @@ test_that("DNA counts, VAF, missingness, and configurable technical thresholds a
   expect_true(all(vapply(comparisons,`[[`,TRUE,"satisfied")))
   expect_setequal(vapply(comparisons,`[[`,0L,"policy_threshold"),c(5L,1L))
   expect_null(eligible$candidate_eligibility[[1L]]$origin_results[[1L]]$rna_criteria[[1L]]$satisfied)
-  expect_identical(eligible$candidate_eligibility[[1L]]$policy_version,"somatic-technical-v1")
+  expect_identical(eligible$candidate_eligibility[[1L]]$policy_version,"somatic-technical-v2")
   changed <- source; changed$rows <- list(somatic_test_row(tumor_alt="4",normal_alt="2",
     tumor_ref="6",normal_ref="18"))
   failed <- Neoantimon2:::somatic_eligibility_construct(

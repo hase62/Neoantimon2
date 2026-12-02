@@ -449,6 +449,21 @@ reconstruction_contexts <- function(project, bundle, rows) {
           sole_both = !length(seeds))
       }
     }
+    # Unprojected events on annotated splice boundaries must not be proved
+    # harmless by CDS distance. Keep them out of the translated event set.
+    boundaries <- phase_window_splice_boundaries(model$exons)
+    ext_splice <- if (!length(boundaries)) list() else Filter(function(e)
+      identical(e$sample_id, sample_id) && identical(e$contig, model$contig) &&
+        !e$event_id %in% vapply(relevant, `[[`, "", "event_id") &&
+        phase_window_touches_splice(reconstruction_edit_core(e), boundaries), rows)
+    pair <- reconstruction_phase_pair(relevant, model, ref, rows, ext_splice)
+    if (!is.null(pair) && is.null(pair$invariant_id)) {
+      groups[[paste(pair$ids, collapse = "/")]] <- list(events = pair$events,
+        anchors = list(pair$events[[1L]]), opposite = FALSE, sole_both = FALSE,
+        hypothesis = list(relation = "cis", event_ids = as.list(pair$ids)))
+      for (id in pair$ids) groups[[id]]$hypothesis <-
+        list(relation = "trans", event_ids = as.list(pair$ids))
+    }
     for (spec in groups) {
       group <- spec$events
       germline <- Filter(function(x) identical(x$event_role, "germline"), relevant)
@@ -465,8 +480,12 @@ reconstruction_contexts <- function(project, bundle, rows) {
       phase_rows <- phase_rows[order(vapply(phase_rows, `[[`, "", "event_id"), method = "radix")]
       phase_context <- lapply(phase_rows, function(x) list(event_id = x$event_id,
         relation = if (reconstruction_homozygous(x)) "BOTH" else
-          if (x$event_id %in% som_ids) "SAME_HAPLOTYPE" else
+          if (x$event_id %in% som_ids && (!identical(spec$hypothesis$relation, "cis") ||
+              identical(x$event_id, group[[1L]]$event_id))) "SAME_HAPLOTYPE" else
             phase_relative_events(rows, group[[1L]]$event_id, x$event_id)$relation))
+      splice_peers <- Filter(function(e) !all(vapply(group, function(a)
+        phase_relative_events(rows, a$event_id, e$event_id)$relation == "OPPOSITE_HAPLOTYPE",
+        TRUE)), ext_splice)
       result <- list(reconstruction_id = reconstruction_context_id(project$analysis_id,
         group[[1L]]$sample_id, model$transcript_id, germ_ids, som_ids, phase_state,
         phase_context),
@@ -482,6 +501,11 @@ reconstruction_contexts <- function(project, bundle, rows) {
         phase_context = phase_context, reconstruction_policy = reconstruction_policy(),
         reference_resources = bundle$resource_identity, status = "DEFERRED",
         reason = ref$reason)
+      if (length(splice_peers)) result$phase_splice_peer_ids <-
+        peptide_phase_ids(lapply(splice_peers, `[[`, "event_id"))
+      if (!is.null(spec$hypothesis)) result$phase_hypothesis <- spec$hypothesis
+      if (length(som_ids) == 1L && identical(som_ids, pair$invariant_id))
+        result$phase_invariant_codon <- pair$aa
       stop_event <- any(vapply(c(group, normal_rows), function(s) {
         e <- reconstruction_edit_core(s)
         nrow(model$stop_segments) && any(e$start <= model$stop_segments$end &
