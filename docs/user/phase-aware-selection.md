@@ -66,6 +66,4 @@ The new fields and version do not enter biological ID hashes.
 
 Use the commands in
 [the phase-aware replay folder](../../scripts/development/phase-aware-selection/README.md).
-The study6 public archive is the fixed input source. These runs use the
-22-export development Core with controlled scores. The historical restored
-20-export executions remain separate.
+The committed synthetic inputs and 22-export Core are identified by the paper guide.

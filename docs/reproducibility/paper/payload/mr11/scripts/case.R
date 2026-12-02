@@ -1,9 +1,9 @@
 a<-commandArgs(TRUE);C<-normalizePath(a[[1L]]);W<-normalizePath(a[[2L]]);id<-a[[3L]]
-library(Neoantimon2);library(jsonlite);stopifnot(length(getNamespaceExports('Neoantimon2'))==20L)
+library(Neoantimon2);library(jsonlite);stopifnot(length(getNamespaceExports('Neoantimon2'))==22L)
 full<-function(x,p){if(inherits(x,'neo_explanation'))x<-unclass(x);write_json(x,p,auto_unbox=TRUE,null='null',na='null',digits=NA,pretty=TRUE,dataframe='rows')}
 cases<-read_json(file.path(C,'inputs/cases.json'));case<-Filter(function(x)x$case_id==id,cases)[[1L]];D<-file.path(W,'observed',id);stopifnot(!dir.exists(D));dir.create(D,recursive=TRUE)
 runtime<-list(R_process_pid=Sys.getpid(),package_path=system.file(package='Neoantimon2'),package_version=as.character(packageVersion('Neoantimon2')),public_API_count=length(getNamespaceExports('Neoantimon2')),session=capture.output(sessionInfo()))
-rec<-list(case_id=id,study='MR11_20261116_A',runtime=runtime,started=format(Sys.time(),'%Y-%m-%dT%H:%M:%OS6%z'),status='RUNNING',stage='declaration',api_calls=list());code<-0L
+rec<-list(case_id=id,study='MR11',runtime=runtime,started=format(Sys.time(),'%Y-%m-%dT%H:%M:%OS6%z'),status='RUNNING',stage='declaration',api_calls=list());code<-0L
 tryCatch({
  ref<-file.path(C,case$reference);roles<-c(genome_fasta='genome.fa',genome_fai='genome.fa.fai',annotation_gtf='annotation.gtf',transcript_fasta='transcripts.fa',protein_coding_transcript_fasta='coding.fa',protein_fasta='proteins.fa',selenocysteine_metadata='sec.tsv',mane_summary='mane.tsv',mane_gtf='mane.gtf')
  resources<-lapply(names(roles),function(role){path<-file.path(ref,roles[[role]]);list(path=path,type='file',required=TRUE,resource_id=if(role=='annotation_gtf')'gencode_primary_assembly_all_catalogs_mane_supplemental_v1'else role,version=if(startsWith(role,'genome'))'GRCh38.p14'else if(startsWith(role,'mane'))'1.5'else'50',source='MR11_NEW_SYNTHETIC_NOT_REAL_GRCH38_GENCODE',checksum=list(algorithm='sha256',scope='file',value=digest::digest(file=path,algo='sha256',serialize=FALSE)))})

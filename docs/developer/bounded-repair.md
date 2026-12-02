@@ -3,26 +3,12 @@
 [User interpretation](../user/results-and-explain.md#molecular-conditions-and-native-support) ·
 [Reproduction scope](../user/reproducibility.md#current-main-and-additional-replay-materials)
 
-These repairs are integrated into current main through
-[PR #9](https://github.com/hase62/Neoantimon2/pull/9), merge
-`0fa9af969e3a0e812c2b4ff5efbbc9c1822d858a`. The immutable `v0.3.0` and
-`reproducibility-v1` refs are unchanged. All 22 public APIs and the identity
-constructors are preserved.
-
 ## Phase conditions and native decisions
 
-`Origin.phase_status` remains a normal/germline-background label. Somatic
-`phase_context` and exported peptide `provenance.phase_condition` retain the
-complete molecular condition and `CONDITIONAL`/`RESOLVED` interpretation.
-`Origin.origin_warning_codes` marks conditional support with `PHASE_UNCERTAIN`.
-`T009_DETERMINISTIC` is conditional sequence determinism, not proof of all phase.
-
-An explicitly conditional Origin cannot establish native molecular eligibility;
-hard DNA failures remain failures. Candidate aggregation accepts another eligible
-Origin, rejects all-ineligible support, and otherwise returns `not_evaluated`.
-Vaccine admission consumes that per-Origin support. External `external_rank`
-orders a selected measured channel and is not a native eligibility policy.
-Missing legacy metadata is not relabelled; saved original results are not rewritten.
+`Origin.phase_status` describes the germline background. Somatic phase
+relations and peptide-window certainty have separate fields. For window
+conditions, required DNA support and selection see the
+[phase-aware selection guide](../user/phase-aware-selection.md).
 
 ## Bounded extension and Sec provenance
 
@@ -39,7 +25,6 @@ annotated exceptions and actually used exceptions remain separate.
 - [Reached cis peers](../../R/reconstruction_core.R) and [Sec IDs](../../R/translation_spec.R).
 - [Bounded regression controls](../../tests/testthat/test-bounded-repair.R) and [translation regression](../../tests/testthat/test-translation-t009.R).
 
-Fresh baseline/current-source runs have separate source/run identities. Recorded
-checks are described in [versioned validation](../development/validation-evidence.md#current-molecular-repair-integration);
-public source tests and the historical eight-table snapshot do not imply that
-every separate author-held replay archive has been published.
+See the [paper reproduction guide](../reproducibility/paper/README.md)
+for the fixed reconstruction inputs, independent expectations and observed
+results.

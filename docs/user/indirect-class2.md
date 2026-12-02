@@ -15,9 +15,7 @@ remotes::install_github("hase62/Neoantimon2", ref="main", upgrade="never")
 ```
 
 For exact reproduction, replace `main` with the recorded commit SHA. Package
-version alone is insufficient: main (22 APIs) uses 0.3.1.9000; the frozen
-fixed snapshot (20 APIs) retains 0.3.0.9000. This workflow is not present in `reproducibility-v1` or
-`v0.3.0`; see [version choices](../../README.md#choose-a-version). No predictor or
+version alone is insufficient. No predictor or
 IPD data is installed by the package installation command.
 
 Genuine 4.3k Darwin_arm64 E2E was verified for selected exact DRB1/3/4/5, DQ and

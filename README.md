@@ -10,8 +10,7 @@ experimental proof of immunogenicity.
 ## New here? Start here
 
 Use **main, the latest development version**, for the current tutorials and offline
-viewer. It is not a formal release. [Version choices](#choose-a-version) remain
-available for the released baseline and fixed research snapshot.
+viewer. [Record the exact source revision](#choose-a-version) for reproducible use.
 
 1. [Install](#installation), then run the [five-minute technical Quick Start](#quick-start).
 2. Continue to the [standard-length First Real-Data Workflow](docs/user/first-real-data-workflow.md): prepare inputs → diagnose → generate candidates → select one → inspect all Origins and evidence → reopen saved results.
@@ -26,15 +25,8 @@ install.packages("remotes")
 remotes::install_github("hase62/Neoantimon2", ref = "main", upgrade = "never")
 ```
 
-For the immutable published release instead:
-
-```r
-remotes::install_github("hase62/Neoantimon2", ref = "v0.3.0", upgrade = "never")
-```
-
-For the fixed reproducibility source, use `ref = "reproducibility-v1"` instead. To
-reaggregate its saved tables, download the [reproduction asset](#reproducibility-snapshot);
-installing the R package alone does not provide those eight tables.
+For a fixed analysis, substitute its recorded commit for `main` and
+obtain the saved datasets from the [paper guide](#reproducibility-snapshot).
 
 Restart R before replacing a loaded package. The commands use normal R package
 installation; local source build, isolated installation and examples are checked
@@ -117,7 +109,7 @@ Human review records and comments stay in private review files.
 | Import external BA / EL / IM predictions | [External predictor workflow](#external-predictor-workflow) |
 | Plan experiments or export complete results | [Experimental Yield](#experimental-yield-estimation) · [Reporting](#complete-result-reporting) |
 | Analyze indirect HLA / PIRCHE-inspired presentation | [Scope and one-command workflow](#indirect-hla--pirche-inspired-analysis) |
-| Reproduce the Reproducibility Snapshot saved tables | [Package and exact reproduction commands](#reproducibility-snapshot) |
+| Reproduce the current paper results | [Package and exact reproduction commands](#reproducibility-snapshot) |
 
 [Installation](#installation) · [Documentation](docs/README.md) ·
 [Citation](#citation) · [License](#license)
@@ -340,46 +332,24 @@ Incomplete results expose NULL counts and reasons; DQ/DP are never a pooled risk
 
 This is not official PIRCHE v4/Frost, PIRCHE-I or B-cell matching, and no clinical
 or official numerical equivalence is established. The [legacy DRB1 autorun](docs/user/indirect-autorun.md)
-remains unchanged, including explicit NetMHCIIpan 3.2 support. These optional
-features are not part of immutable v0.3.0 or frozen reproducibility-v1. The installed
+remains unchanged, including explicit NetMHCIIpan 3.2 support. The installed
 `examples/indirect-class2.R` provides a clearly labeled synthetic mock workflow.
 
-## Reproducibility Snapshot
+<a id="reproducibility-snapshot"></a>
+## Paper reproducibility
 
-A versioned research reproducibility snapshot with supporting data and verification scripts.
-
-Use the [reproducibility-v1 GitHub pre-release](https://github.com/hase62/Neoantimon2/releases/tag/reproducibility-v1)
-and its **Neoantimon2_Reproducibility_v1.zip** asset, rather than the
-automatically generated source-code ZIP. It contains eight preserved HCC1395
-tables, pinned source archives, checksums and read-only standard-Python scripts.
-They reaggregate **15 peptides, 75 pMHCs, 36 Origins, 180 links and 300 external
-measurements**. No R, genome reference or model weights are needed for that replay.
-See [download, SHA-256 and exact commands](docs/user/reproducibility.md#snapshot-saved-result-reproduction).
-
-This is saved-result reaggregation, separate from molecular reconstruction,
-new predictor inference or a complete VCF-to-results rerun. The fixed snapshot
-has 20 APIs and does not include main's later indirect-HLA autorun extensions
-or [bounded molecular repairs](docs/developer/bounded-repair.md). The separate
-[commit-pinned paper guide](https://github.com/hase62/Neoantimon2/blob/4234f653e9572ffbe5db6237f30fd5a89fc03e4f/docs/reproducibility/paper/README.md)
-provides the MR11, six-condition and R09 replay procedures and identifies the
-archived records used for numerical checks. The [candidate workflow replay](https://github.com/hase62/Neoantimon2/blob/e88934784ae8247a3ac3be2ca3e43f9ad9d4a969/docs/user/candidate-review-and-reference-percentiles.md#reproduce-from-a-fixed-checkout)
-follows supplied FASTA records through prediction import, reference percentile
-calculation and review resumption. See the [scope and prerequisites for each replay](docs/user/reproducibility.md#current-main-and-additional-replay-materials).
+The [paper reproduction guide](docs/reproducibility/paper/README.md) links
+the current phase and molecular replays, the observed synthetic outputs and
+the saved HCC1395 tables. The guide identifies the fixed scientific revision
+and provides the commands for each scope.
 
 <a id="scientific-limitations"></a>
-## Choose a version
+<a id="choose-a-version"></a>
+## Current source
 
-| Version | Public APIs | Choose it for |
-| --- | ---: | --- |
-| [v0.3.0 — published release](https://github.com/hase62/Neoantimon2/releases/tag/v0.3.0) | 16 | The immutable released baseline; excludes later priority, Yield, reporting and indirect-autorun APIs |
-| [Reproducibility Snapshot — reproducibility-v1](https://github.com/hase62/Neoantimon2/releases/tag/reproducibility-v1) | 20 | Fixed research code and the **eight-table saved-result reproduction ZIP**; a GitHub pre-release, separate from the released baseline |
-| [main — latest development](https://github.com/hase62/Neoantimon2/tree/main) | 22 | Version **0.3.1.9000**, including molecular-condition repairs, indirect-HLA extensions, peptide FASTA input, external reference percentiles and private offline review |
-
-Counts are the `export()` entries in each version's NAMESPACE, excluding S3
-methods/imports. Main now uses 0.3.1.9000; the fixed snapshot retains 0.3.0.9000.
-Record the **commit as well as the package version**. Main is a moving branch.
-Later fixes are not backported into either immutable tag, and opening an older
-saved result does not silently reconstruct it with current code.
+Use the 0.3.1.9000 development package for the documented workflows. The
+[API reference](docs/user/api-reference.md) describes its 22 exported functions.
+Record the exact Git commit as well as the package version.
 
 ## Key capabilities
 
@@ -442,7 +412,6 @@ actual analysis. Preserve inputs, versions, hashes and all completed outputs.
 - [Experimental Yield](docs/user/experimental-yield.md), [result reporting](docs/user/result-reporting.md),
   [reproducibility/source layout](docs/user/reproducibility.md), [scope limitations](docs/user/methods-and-limitations.md).
 - [AI-assisted analysis playbook](docs/ai/ANALYSIS_PLAYBOOK.md),
-  [original Neoantimon paper](https://doi.org/10.1093/bioinformatics/btaa616),
   [software citation](CITATION.cff), [Converter Registry](https://github.com/hase62/Neoantimon2-Converters).
 
 ## Citation

@@ -1,6 +1,6 @@
 # Run from a fixed Core checkout. Outputs must be outside all checkouts.
 args <- commandArgs(TRUE)
-stopifnot(length(args) %in% 4:5, args[[2L]] %in% c("old", "new", "reopen"))
+stopifnot(length(args) == 4L, args[[2L]] %in% c("run", "reopen"))
 checkout <- normalizePath(args[[1L]], mustWork = TRUE)
 mode <- args[[2L]]
 out <- args[[3L]]
@@ -107,16 +107,16 @@ run_case <- function(case, target, id = case$case_id, vcf = NULL, dna = TRUE) {
 }
 saved <- lapply(names(spec$cases), function(id) {
   expected <- spec$cases[[id]]
-  target <- if (mode=="old" && !is.null(expected$old_targets)) expected$old_targets else expected$targets
+  target <- expected$targets
   s <- run_case(cases[[id]], target)
-  stopifnot(s$selected==expected[[mode]])
+  stopifnot(s$selected==expected$selected)
   message(id, " selected=", s$selected, " target candidates=", length(s$target_ids))
   s
 })
 names(saved) <- names(spec$cases)
 saveRDS(saved,file.path(out,"saved-views.rds"))
 
-if (mode == "new") {
+if (mode == "run") {
   a <- saved[["CLOSURE-A-conditional-only"]]
   mixed <- saved[["CLOSURE-A-mixed"]]
   b <- saved[["CLOSURE-B-unknown"]]
@@ -236,13 +236,6 @@ if (mode == "new") {
   writeLines(paste0(substr(initial, 1L, a_pos - 1L), Neoantimon2:::html_report_json(payload),
     stringi::stri_sub(rest, z_pos)), updated_path, useBytes = TRUE)
   record(list(candidate_id = changed_id), file.path(b$dir, "phase-evidence-change.json"))
-  if (length(args)==5L) {
-    old <- readRDS(args[[5L]])
-    for (id in names(saved)) {
-      join <- intersect(old[[id]]$target_ids,saved[[id]]$target_ids)
-      stopifnot(setequal(join,old[[id]]$target_ids))
-    }
-  }
   saveRDS(list(analysis_id=analysis$analysis_id,project_path=b$path,
     results=neo_external_results(analysis)),file.path(b$dir,"external-reopen.rds"))
 

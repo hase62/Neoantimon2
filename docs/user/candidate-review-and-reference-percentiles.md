@@ -1,10 +1,8 @@
 # Supplied peptide candidates, reference percentiles and private review
 
-These development features use the ordinary completed project and existing
-external/reporting APIs. The immutable v0.3.0 and reproducibility-v1 snapshots do
-not include them. There are still 22 exported APIs; `neo_analyze_external()` has
-one new optional argument at the end. The current manuscript and historical
-scientific results are outside this feature-validation change.
+The current development package uses these features through the usual
+completed-project and external-reporting interfaces. The fixed walkthrough
+below specifies the input evidence, the model and replay commands.
 
 ## Full peptide FASTA input
 
