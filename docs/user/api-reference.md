@@ -4,14 +4,9 @@
 
 Current **main (0.3.1.9000) exports 22 APIs**, counted from NAMESPACE `export()`
 entries; S3 registrations and imports are not additional public functions.
-The immutable published **v0.3.0 has 16 APIs**. The frozen **reproducibility-v1 has
-20 APIs**, adding `neo_priorities`, `neo_experimental_yield`, `neo_yield_evidence`
-and `neo_report_bundle`. Main additionally includes
-[`neo_indirect_autorun()`](indirect-autorun.md) and
-[`neo_indirect_class2()`](indirect-class2.md). These do not change either tag.
-See [which version to install](../../README.md#choose-a-version); record its
-commit as well as version. Existing baseline signatures and scientific contracts
-remain intact.
+The current package includes [standalone indirect-HLA autorun](indirect-autorun.md)
+and the [expanded class II workflow](indirect-class2.md). Record the package
+version and exact commit for reproducible analyses.
 
 | Function | Main arguments and purpose | Return / side effects |
 | --- | --- | --- |
@@ -87,7 +82,7 @@ export has its own contract; `neo_export_bundle()` remains unchanged.
 
 `neo_indirect_autorun(allo, presenters, reference, executable = NULL, model = NULL, output_dir, dry_run = FALSE, resume = FALSE, authorization = NULL, timeout = 600L, batch_size = 256L, predictor_version = c("4.3k", "3.2", "auto"), inversion = c("vendor_default", "all"))`
 
-[Setup and exact examples](indirect-autorun.md). Standard 4.3k BA uses its own orientation-aware assumption profile; explicit 3.2 preserves the original strict baseline; completed-run resume is hash checked, and mock runs are explicitly synthetic. This API is not in immutable `v0.3.0` or frozen `reproducibility-v1`.
+[Setup and exact examples](indirect-autorun.md). Standard 4.3k BA uses its own orientation-aware assumption profile; explicit 3.2 preserves the original strict baseline; completed-run resume is hash checked, and mock runs are explicitly synthetic.
 
 ## Expanded indirect class II workflow
 

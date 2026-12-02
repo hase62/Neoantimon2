@@ -1,0 +1,6 @@
+case_id	sequence_pool	candidate_pool	origin_pool	link_pool	target_pairs	selected	target_peptides
+CLOSURE-A-mixed	54	99	78	143	2	2	MKACDFGH
+CLOSURE-A-conditional-only	54	99	78	143	2	2	MKACDFGH
+CLOSURE-B-cis	4	6	8	12	2	2	MTACDFGH
+CLOSURE-B-trans	8	12	16	24	4	4	MAACDFGH, MKACDFGH
+CLOSURE-B-unknown	12	18	24	36	6	0	MAACDFGH, MKACDFGH, MTACDFGH

@@ -1,0 +1,5 @@
+{
+  "status": "PASS",
+  "reopened": ["CLOSURE-A-mixed", "CLOSURE-A-conditional-only", "CLOSURE-B-cis", "CLOSURE-B-trans", "CLOSURE-B-unknown"],
+  "read_only": true
+}

@@ -1,0 +1,17 @@
+case_id	candidate_id	peptide	hla	core_commit	candidate_phase	candidate_eligibility	selected	native_grade	class_rank	adapter_raw_mock_affinity_nM	native_BA_rank
+CLOSURE-A-mixed	candidate_id:544a7bafbc220f1864bd4dcf381d9bc41f32ec323d1743f45fc7b80d7bea7afa	MKACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	5	120.0	0.5
+CLOSURE-A-mixed	candidate_id:754ed35760a83fc420044caba443ac92b1ae632b048b7e50a5a418a788f5e84e	MKACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	9	120.0	0.5
+CLOSURE-A-conditional-only	candidate_id:544a7bafbc220f1864bd4dcf381d9bc41f32ec323d1743f45fc7b80d7bea7afa	MKACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	5	120.0	0.5
+CLOSURE-A-conditional-only	candidate_id:754ed35760a83fc420044caba443ac92b1ae632b048b7e50a5a418a788f5e84e	MKACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	9	120.0	0.5
+CLOSURE-B-cis	candidate_id:a5ca62b730a15b3dc187bccbb2645f1b5fff0ddc62fd998dfb5405d747f2d2c0	MTACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	3	120.0	0.5
+CLOSURE-B-cis	candidate_id:ebb95a7c7cc38340e086ecfb24c2640d9d953c6400ae610f62f0dad3693dce4c	MTACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	4	120.0	0.5
+CLOSURE-B-trans	candidate_id:544a7bafbc220f1864bd4dcf381d9bc41f32ec323d1743f45fc7b80d7bea7afa	MKACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	3	120.0	0.5
+CLOSURE-B-trans	candidate_id:73d0028f8de39c137f096b5dd390acfcb69a882364bae15db7b1434eeddf7e4d	MAACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	4	120.0	0.5
+CLOSURE-B-trans	candidate_id:754ed35760a83fc420044caba443ac92b1ae632b048b7e50a5a418a788f5e84e	MKACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	5	120.0	0.5
+CLOSURE-B-trans	candidate_id:aa866aed54ae04e3a12fd90fd246e5564f38b1a78365c1ded44f973ce2c94f42	MAACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	resolved	eligible	True	B	6	120.0	0.5
+CLOSURE-B-unknown	candidate_id:544a7bafbc220f1864bd4dcf381d9bc41f32ec323d1743f45fc7b80d7bea7afa	MKACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	3	120.0	0.5
+CLOSURE-B-unknown	candidate_id:73d0028f8de39c137f096b5dd390acfcb69a882364bae15db7b1434eeddf7e4d	MAACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	4	120.0	0.5
+CLOSURE-B-unknown	candidate_id:754ed35760a83fc420044caba443ac92b1ae632b048b7e50a5a418a788f5e84e	MKACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	5	120.0	0.5
+CLOSURE-B-unknown	candidate_id:a5ca62b730a15b3dc187bccbb2645f1b5fff0ddc62fd998dfb5405d747f2d2c0	MTACDFGH	HLA-A*02:01	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	8	120.0	0.5
+CLOSURE-B-unknown	candidate_id:aa866aed54ae04e3a12fd90fd246e5564f38b1a78365c1ded44f973ce2c94f42	MAACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	9	120.0	0.5
+CLOSURE-B-unknown	candidate_id:ebb95a7c7cc38340e086ecfb24c2640d9d953c6400ae610f62f0dad3693dce4c	MTACDFGH	HLA-B*07:02	2e2016a7d60d504200a50598e012b091ee4c4821	phase_dependent	not_evaluated	False	NOT_GRADED	11	120.0	0.5
