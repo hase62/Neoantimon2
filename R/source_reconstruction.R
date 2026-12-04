@@ -1,6 +1,8 @@
 # Coordinates are one-based genomic bases in transcript orientation. The
 # extension never uses caller-provided fusion sequence as sequence authority.
 source_model_catalog <- function(bundle, events) {
+  events <- Filter(function(e) !e$source_type %in% c("breakend",
+    "nucleic_acid_fragment", "transcript_scan"), events)
   annotation <- bundle$annotation
   genes <- unique(unlist(lapply(events, function(e) {
     if (e$source_type == "fusion") vapply(e$structure$genes, function(g)
@@ -14,6 +16,16 @@ source_model_catalog <- function(bundle, events) {
     gene_name <- stringi::stri_match_first_regex(annotation$raw_attributes,
       'gene_name "([^"]+)"')[, 2L]
     ids <- union(ids, annotation$transcript_id[gene_name %in% named])
+  }
+  for (event in events) {
+    s <- event$structure
+    if (!identical(s$evidence_type, "STRUCTURAL_HYPOTHESIS")) next
+    for (bp in list(s$left, s$right)) {
+      hits <- which(annotation$feature == "transcript" & annotation$seqname == bp$contig &
+        annotation$strand == bp$strand & annotation$start <= bp$position &
+        annotation$end >= bp$position)
+      ids <- union(ids, annotation$transcript_id[hits])
+    }
   }
   ids <- sort(unique(ids[!is.na(ids)]), method = "radix")
   models <- reconstruction_models(bundle, ids)
@@ -70,38 +82,57 @@ source_gene_matches <- function(model, gene, bundle) {
 
 source_fusion_structure <- function(event, left, right, bundle) {
   s <- event$structure
-  if (!source_gene_matches(left$model, s$genes[[1L]], bundle) ||
-      !source_gene_matches(right$model, s$genes[[2L]], bundle) ||
-      left$model$contig != s$left$contig || right$model$contig != s$right$contig ||
+  bnd <- identical(s$evidence_type, "STRUCTURAL_HYPOTHESIS")
+  if (!bnd && (!source_gene_matches(left$model, s$genes[[1L]], bundle) ||
+      !source_gene_matches(right$model, s$genes[[2L]], bundle))) return(NULL)
+  if (left$model$contig != s$left$contig || right$model$contig != s$right$contig ||
       left$model$strand != s$left$strand || right$model$strand != s$right$strand)
     return(NULL)
   a <- match(s$left$position, left$coordinates)
   b <- match(s$right$position, right$coordinates)
-  if (is.na(a) || is.na(b) || b > length(right$coordinates))
-    return(NULL)
-  # Left breakpoint is the last retained exonic base; right is the first.
-  coords <- c(left$coordinates[seq_len(a)], right$coordinates[seq.int(b,
-    length(right$coordinates))])
-  sequence <- paste0(substring(left$sequence, 1L, a),
-    substring(right$sequence, b), collapse = "")
+  insertion <- if (bnd) s$insertion else ""
+  junction_basis <- "EXONIC"
+  if (bnd && is.na(a) && is.na(b) && !nzchar(insertion)) {
+    oriented <- function(bp, coordinates) {
+      direction <- if (bp$strand == "+") 1L else -1L
+      (coordinates - bp$position) * direction
+    }
+    left_delta <- oriented(s$left, left$coordinates)
+    right_delta <- oriented(s$right, right$coordinates)
+    if (!any(left_delta < 0L) || !any(left_delta > 0L) ||
+        !any(right_delta < 0L) || !any(right_delta > 0L)) return(NULL)
+    a <- max(which(left_delta < 0L))
+    b <- min(which(right_delta > 0L))
+    junction_basis <- "ANNOTATED_INTRON_BOUNDARIES"
+  }
+  if (is.na(a) || is.na(b)) return(NULL)
+  left_coords <- left$coordinates[seq_len(a)]
+  right_coords <- right$coordinates[seq.int(b, length(right$coordinates))]
+  n_inserted <- nchar(insertion)
+  coords <- c(left_coords, rep(NA_integer_, n_inserted), right_coords)
+  sequence <- paste0(substring(left$sequence, 1L, a), insertion,
+    substring(right$sequence, b))
   if (identical(sequence, left$sequence) || identical(sequence, right$sequence))
     return(NULL)
   start <- left$coding_start
   retained <- a >= start + 2L &&
     identical(substring(sequence, start, start + 2L), "ATG")
+  blocks <- list(list(partner = "5prime", transcript_id = left$model$transcript_id,
+    reference_coordinates = as.list(left_coords)))
+  if (n_inserted) blocks[[2L]] <- list(partner = "breakend_insertion", sequence = insertion)
+  blocks[[length(blocks) + 1L]] <- list(partner = "3prime",
+    transcript_id = right$model$transcript_id, reference_coordinates = as.list(right_coords))
   list(sequence = sequence, left_length = as.integer(a), coordinates = as.integer(coords),
-    contigs = c(rep(left$model$contig, a), rep(right$model$contig,
-      length(right$coordinates) - b + 1L)), coding_start = start,
+    contigs = c(rep(left$model$contig, a), rep(NA_character_, n_inserted),
+      rep(right$model$contig, length(right_coords))), coding_start = start,
     retained_start = retained,
     status = if (retained) "RECONSTRUCTED" else "ORF_UNAVAILABLE_START_LOST",
-    junction_nt = as.integer(a),
-    novel_nt_intervals = list(),
-    blocks = list(list(partner = "5prime", transcript_id = left$model$transcript_id,
-      reference_coordinates = as.list(left$coordinates[seq_len(a)])),
-      list(partner = "3prime", transcript_id = right$model$transcript_id,
-        reference_coordinates = as.list(right$coordinates[seq.int(b,
-          length(right$coordinates))]))),
-    source_models = list(left = left, right = right), source_start = b)
+    junction_nt = unique(as.integer(c(a, a + n_inserted))),
+    junction_basis = if (bnd) junction_basis else NULL,
+    source_resume_nt = if (bnd) as.integer(a + n_inserted + 1L) else NULL,
+    novel_nt_intervals = if (n_inserted) list(list(start_nt = a + 1L, end_nt = a + n_inserted,
+      sequence = insertion, reference_coordinates = list())) else list(),
+    blocks = blocks, source_models = list(left = left, right = right), source_start = b)
 }
 
 source_splice_structure <- function(event, model, reference) {
@@ -253,7 +284,8 @@ source_orf <- function(event, structure, hypothesis_id) {
   frame <- if (event$source_type == "fusion") {
     three <- structure$source_models$right
     original <- three$coding_start
-    new_three <- structure$left_length + 1L
+    new_three <- if (is.null(structure$source_resume_nt)) structure$left_length + 1L else
+      structure$source_resume_nt
     if ((new_three - start - (structure$source_start - original)) %% 3L == 0L)
       "in_frame" else "out_of_frame"
   } else {

@@ -23,17 +23,16 @@ default_runtime_adapter <- function(project) {
     extension <- source_stage_run(project)
     long_read <- long_read_stage_run(project)
     prediction_input <- peptide
-    if (!is.null(extension)) {
-      prediction_input$candidates <- c(peptide$candidates, extension$candidates)
-      if (length(prediction_input$candidates))
-        prediction_input$candidates <- prediction_input$candidates[
-          !duplicated(vapply(prediction_input$candidates, `[[`, "", "candidate_id"))]
-    }
-    if (!is.null(long_read)) {
-      prediction_input$candidates <- c(prediction_input$candidates, long_read$candidates)
-      if (length(prediction_input$candidates))
-        prediction_input$candidates <- prediction_input$candidates[
-          !duplicated(vapply(prediction_input$candidates, `[[`, "", "candidate_id"))]
+    candidates <- c(peptide$candidates, extension$candidates, long_read$candidates)
+    if (length(candidates) > length(peptide$candidates)) {
+      ids <- vapply(candidates, `[[`, "", "candidate_id")
+      shared <- split(which(duplicated(ids) | duplicated(ids, fromLast = TRUE)),
+        ids[duplicated(ids) | duplicated(ids, fromLast = TRUE)])
+      for (indices in shared) {
+        origin_ids <- unlist(lapply(candidates[indices], `[[`, "origin_ids"))
+        candidates[[indices[[1L]]]]$origin_ids <- as.list(sort(unique(origin_ids), method = "radix"))
+      }
+      prediction_input$candidates <- candidates[!duplicated(ids)]
     }
     prediction_stage_run(project, prediction_input)
     somatic <- somatic_stage_run(project, snapshot$events, peptide)

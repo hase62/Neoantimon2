@@ -22,9 +22,9 @@ PIRCHE-inspired indirect HLA class II analysis.
 Use **main, the latest development version**, for the current tutorials and offline
 viewer. [Record the exact source revision](#choose-a-version) for reproducible use.
 
-1. [Install](#installation), then run the [five-minute technical Quick Start](#quick-start).
-2. Continue to the [standard-length First Real-Data Workflow](docs/user/first-real-data-workflow.md): prepare inputs → diagnose → generate candidates → select one → inspect all Origins and evidence → reopen saved results.
-3. Open an [offline HTML report](#standard-length-tutorial-and-offline-results) to inspect candidates and their evidence. Use the [private candidate workflow](#supplied-peptides-external-scores-and-candidate-review) to record decisions and resume them later.
+1. Set up R and run the [offline standard-workflow example](docs/user/standard-workflow.md#start-with-an-offline-example).
+2. For your own data, follow the [standard workflow](docs/user/standard-workflow.md#prepare-a-real-run). Copy the [configuration example](config/standard-workflow.example.yaml), declare the reference and samples, and place the licensed predictor archives you obtained from DTU.
+3. Run `scripts/neoantimon2 prepare`, `preflight`, `run` and `reopen` with the same YAML. Open the report and per-stage status files under its `work_dir`. Use the [private candidate workflow](#supplied-peptides-external-scores-and-candidate-review) to save and resume decisions.
 
 ## Installation
 

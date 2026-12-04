@@ -9,6 +9,15 @@ current development 0.3.1.9000). The instructions work with
 an installed package; repository utilities are explicitly labeled. No specific
 home directory, development library or hidden environment variable is required.
 
+For a checkout with `scripts/neoantimon2`, use the
+[standard workflow](../user/standard-workflow.md) and
+[standard YAML](../../config/standard-workflow.example.yaml) for small
+variants, paired somatic breakends and explicit sequence inputs. Use
+`prepare`, `preflight`, `run` and `reopen` with that YAML. Preserve source
+VCF sample labels and record any explicit binding and its basis.
+If HLA is unavailable, explicit `sequence_only` mode keeps the Origins.
+The installed API examples below also apply to checkouts without the CLI.
+
 ## 1. Inspect and choose a mode
 
 Locate the manifest, configuration, reference provenance, VCFs and any completed
@@ -66,10 +75,10 @@ The package can retain events/origins without HLA and yield no candidates; this
 agent preflight intentionally stops rather than interpreting that as a negative.
 Require explicit supported Class II alpha~beta pairs. Do not type or guess HLA.
 
-Inspect VCF header sample columns and exact sample bindings; require one sample
-column per supported VCF. Reject a multi-sample file or request an explicitly
-provided, reproducibly extracted single-sample file. Do not rewrite the header
-or select a column silently. Check declared assembly, contig names and REF against
+Inspect VCF header sample columns and exact sample bindings. Current Core can
+read an explicitly selected `vcf_sample_id` with a `binding_reason`; support
+on older revisions may require a reproducibly extracted single-sample file.
+Do not rewrite the header or select a column silently. Check declared assembly, contig names and REF against
 the selected reference; parser errors must not be repaired by guessing an alias,
 assembly lift-over or alternative allele. See [input contract](../user/inputs.md)
 and [four executable cohort examples](../user/multi-sample-examples.md).

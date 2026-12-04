@@ -16,8 +16,17 @@ input_records <- function(inputs, config, samples) {
   if (!is.list(inputs) || !is.null(names(inputs))) stop("inputs must be a record array")
   out <- lapply(seq_along(inputs), function(i) {
     x <- inputs[[i]]
-    strict_keys(x, c("input_id", "input_role", "sample_id", "path", "checksum", "version"), "input")
+    strict_keys(x, c("input_id", "input_role", "sample_id", "path", "checksum", "version",
+      "vcf_sample_id", "binding_reason"), "input")
     scalar_text(x$input_role, "input_role")
+    binding <- x[intersect(c("vcf_sample_id", "binding_reason"), names(x))]
+    binding <- Filter(Negate(is.null), binding)
+    if (length(binding)) {
+      if (!x$input_role %in% c("somatic_vcf", "germline_vcf", "somatic_sv_vcf") ||
+          is.null(binding$vcf_sample_id) || is.null(binding$binding_reason))
+        stop("An explicit VCF column requires vcf_sample_id and binding_reason")
+      for (key in names(binding)) scalar_text(binding[[key]], key)
+    }
     if (!grepl("^[a-z][a-z0-9_]*$", x$input_role)) stop("Invalid input_role")
     scalar_text(x$input_id, "input_id"); scalar_text(x$sample_id, "sample_id")
     if (!x$sample_id %in% vapply(samples, `[[`, "", "sample_id"))
@@ -26,9 +35,9 @@ input_records <- function(inputs, config, samples) {
     path <- resolve_path(spec$path, config$paths$input_root)
     if (!file.exists(path) || dir.exists(path))
       stop("Required input file missing [inputs[[", i, "]]$path]. Expected an existing regular file; check file.exists() and file.access(..., 4) on this declared path. Private path omitted. See ?neo_project and the First Real-Data Workflow guide.", call. = FALSE)
-    list(input_id = x$input_id, input_role = x$input_role, sample_id = x$sample_id, declared_path = x$path,
+    c(list(input_id = x$input_id, input_role = x$input_role, sample_id = x$sample_id, declared_path = x$path,
       resolved_path = path, version = x$version,
-      integrity = integrity_record(path, if (x$input_role == "peptide_fasta") "sha256" else config$checksum, spec$checksum))
+      integrity = integrity_record(path, if (x$input_role == "peptide_fasta") "sha256" else config$checksum, spec$checksum)), binding)
   })
   if (anyDuplicated(vapply(out, `[[`, "", "input_id"))) stop("Duplicate input_id")
   sorted_records(out)
@@ -70,8 +79,9 @@ identity_records <- function(records) lapply(records, function(r) {
   observed <- r$integrity$observed
   content <- if (!is.null(checksum)) checksum else if (observed$algorithm == "sha256") observed else
     list(path = r$resolved_path, observed = observed)
-  if (!is.null(r$input_id)) return(list(sample_id = r$sample_id,
-    input_role = r$input_role, version = r$version, content = content))
+  if (!is.null(r$input_id)) return(c(list(sample_id = r$sample_id,
+    input_role = r$input_role, version = r$version, content = content),
+    r[intersect(c("vcf_sample_id", "binding_reason"), names(r))]))
   list(id = r$logical_name,
        sample_id = r$sample_id, resource_id = r$resource_id, version = r$version,
        type = r$type, required = r$required, exists = r$integrity$exists, content = content)

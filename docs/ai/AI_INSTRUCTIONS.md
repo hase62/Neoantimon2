@@ -15,6 +15,15 @@ Proceed when the user has already authorized that work and prerequisites pass.
 Ask only for genuinely missing essential information. Inspect existing manifests,
 configuration and completed projects before asking the user to repeat them.
 
+For a checkout with `scripts/neoantimon2`, use the
+[standard workflow](../user/standard-workflow.md) and
+[standard YAML](../../config/standard-workflow.example.yaml) for small
+variants, paired somatic breakends and explicit sequence inputs. Use
+`prepare`, `preflight`, `run` and `reopen` with that YAML. Preserve source
+VCF sample labels and record any explicit binding and its basis.
+If HLA is unavailable, explicit `sequence_only` mode keeps the Origins.
+The installed API examples below also apply to checkouts without the CLI.
+
 Preserve originals and completed runs. Use a new output location; never silently
 delete, overwrite or repair inputs. Do not upload patient data or commit it to
 Git. Keep identifiable inputs and detailed results in the user's local protected

@@ -1,5 +1,6 @@
 predictor_model_identity <- function(path) {
   if (is.null(path) || !dir.exists(path)) return(NULL)
+  path <- normalizePath(path, mustWork = TRUE)
   files <- sort(list.files(path, recursive = TRUE, full.names = TRUE,
     all.files = TRUE, no.. = TRUE), method = "radix")
   files <- files[!dir.exists(files)]
@@ -114,13 +115,25 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   dir.create(temp)
   on.exit(if (dir.exists(temp)) unlink(temp,recursive=TRUE),add=TRUE)
   raw <- list(); raw_refs <- list(); artifacts <- list(); commands <- list()
+  dtu_scratch <- NULL
+  if (is.null(fixture_raw) && isTRUE(prepared$capability$available) &&
+      prepared$provider %in% c("netmhcpan", "netmhciipan") && length(prepared$batches)) {
+    # Vendor csh launchers and native binaries can split or truncate long
+    # paths. Bind the project input bytes through a private short directory.
+    dtu_scratch <- tempfile("neo-dtu-", tmpdir = "/tmp")
+    if (!dir.create(dtu_scratch, mode = "0700")) stop("Cannot create DTU scratch directory")
+    on.exit(unlink(dtu_scratch, recursive = TRUE), add = TRUE)
+  }
   for (allele in names(prepared$batches)) {
     tag <- digest::digest(allele,algo="sha256",serialize=FALSE)
     input_name <- paste0("input-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     raw_name <- paste0("raw-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     input_path <- file.path(temp,input_name); output_path <- file.path(temp,raw_name)
     writeLines(predictor_input(prepared,allele),input_path,useBytes=TRUE)
-    command <- predictor_command(prepared,allele,input_path,output_path)
+    execute_input <- if (is.null(dtu_scratch)) input_path else file.path(dtu_scratch, "peptides.txt")
+    if (!is.null(dtu_scratch) && !file.copy(input_path, execute_input, overwrite = TRUE))
+      stop("Cannot stage DTU peptide input")
+    command <- predictor_command(prepared,allele,execute_input,output_path)
     # Only relative artifact names and a digest are stored; temp paths are
     # excluded from deterministic run identity and persisted command evidence.
     commands[[allele]] <- list(executable=command$executable,
@@ -139,11 +152,12 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
       if (prepared$provider=="mhcflurry") {
         if (isTRUE(options$affinity_only)) args <- c(args,"--affinity-only")
         if (!is.null(prepared$capability$model_identity))
-          args <- c(args,"--models",prepared$capability$model_identity$path)
+          args <- c(args,"--models",shQuote(prepared$capability$model_identity$path))
       }
       attempt <- tryCatch({
+        environment <- if (is.null(dtu_scratch)) character() else paste0("TMPDIR=", dtu_scratch)
         stdout <- suppressWarnings(system2(command$executable,args,stdout=TRUE,stderr=TRUE,
-          timeout=if (is.null(options$timeout_seconds)) 600 else options$timeout_seconds))
+          env=environment,timeout=if (is.null(options$timeout_seconds)) 600 else options$timeout_seconds))
         list(log=paste(stdout,collapse="\n"),
           exit_status=if (is.null(attr(stdout,"status"))) 0L else as.integer(attr(stdout,"status")))
       },error=function(e) list(log=conditionMessage(e),exit_status=1L))

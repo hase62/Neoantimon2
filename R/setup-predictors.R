@@ -29,6 +29,7 @@ setup_predictor_capability <- function(provider,executable,model_path,timeout) {
   if(is.null(path)) return(list(available=FALSE,availability_status='predictor_unavailable',executable_path=NULL))
   probe <- setup_command(path,if(provider=='mhcflurry') '--version' else '-h',timeout)
   version <- predictor_version_from_text(probe$output,provider)
+  version <- predictor_resolve_dtu_version(provider, path, model_path, version, timeout)
   identity <- predictor_model_identity(model_path)
   model_ok <- !spec$requires_models || (!is.null(identity) && length(identity$files)>0L)
   # Some vendor help commands return nonzero after printing their version.

@@ -1,5 +1,6 @@
 source_input_roles <- function() c("star_fusion", "arriba", "splice_structure",
-  "spliceai_vcf", "star_junction")
+  "spliceai_vcf", "star_junction", "somatic_sv_vcf",
+  "nucleic_acid_fragment", "transcript_scan")
 source_inputs <- function(project) Filter(function(x) x$input_role %in% source_input_roles(),
   project$inputs)
 source_artifacts <- function(project) lapply(source_inputs(project), function(input) {
@@ -28,7 +29,8 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
   sample_key <- biological_id("sample_peptide_id", list(context_id = ct$context_id,
     patient_id = ct$self_subject_id, sample_id = event$structure$sample_id,
     peptide_key = key), contract)
-  tx <- if (event$source_type == "fusion")
+  sequence_source <- event$source_type %in% c("nucleic_acid_fragment", "transcript_scan")
+  tx <- if (sequence_source) altered$transcript_id else if (event$source_type == "fusion")
     paste0(altered$source_models$left$model$transcript_id, "~",
       altered$source_models$right$model$transcript_id) else
     altered$source_models$reference$model$transcript_id
@@ -57,10 +59,10 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
     source_event_ids = list(), germline_context_ids = list(),
     mutation_positions_json = as.list(orf$novel_aa),
     junction_positions_json = as.list(orf$junction_aa),
-    wt_peptide_sequence = NULL,
+    wt_peptide_sequence = peptide$wt_sequence,
     wt_definition = orf$reference_comparison,
     wt_comparison_status = peptide$reference_comparison,
-    normal_comparison_status = "NO_SINGLE_COUNTERPART",
+    normal_comparison_status = if (sequence_source) "NOT_EVALUATED" else "NO_SINGLE_COUNTERPART",
     upstream_flank = if (peptide$start_aa > 1L) substring(orf$protein,
       max(1L, peptide$start_aa - 5L), peptide$start_aa - 1L) else NULL,
     downstream_flank = if (peptide$end_aa < nchar(orf$protein))
@@ -68,7 +70,8 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
         min(nchar(orf$protein), peptide$end_aa + 5L)) else NULL,
     mutant_sequence_ref = ref, normal_sequence_ref = NULL,
     haplotype_id = hypothesis, phase_status = "NOT_APPLICABLE",
-    sequence_certainty = "SOURCE_STRUCTURE_DETERMINISTIC",
+    sequence_certainty = if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"))
+      "STRUCTURAL_HYPOTHESIS" else "SOURCE_STRUCTURE_DETERMINISTIC",
     translation_status = orf$termination, isoform_source = "BOUND_REFERENCE",
     origin_validity = "VALID", origin_evidence_status = "NOT_EVALUATED",
     origin_evaluation_ref = paste0("intermediate/source_event_extension.rds#", id),
@@ -89,19 +92,23 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
 source_extension_construct <- function(project, bundle = reference_bundle(project,
   retain_indexes = TRUE)) {
   inputs <- source_inputs(project)
+  reference <- event_reference_open(bundle)
+  on.exit(event_reference_close(reference))
   events <- unlist(lapply(inputs, function(input) switch(input$input_role,
     star_fusion = source_fusion_rows(input, bundle$profile$assembly_release),
     arriba = source_fusion_rows(input, bundle$profile$assembly_release),
     splice_structure = source_splice_rows(input, bundle$profile$assembly_release),
-    spliceai_vcf = list(), star_junction = list())), recursive = FALSE)
+    spliceai_vcf = list(), star_junction = list(),
+    somatic_sv_vcf = source_bnd_rows(input, reference),
+    transcript_scan = source_sequence_rows(input, bundle),
+    nucleic_acid_fragment = source_sequence_rows(input, bundle))), recursive = FALSE)
   predictions <- unlist(lapply(Filter(function(x) x$input_role == "spliceai_vcf", inputs),
     source_spliceai_rows), recursive = FALSE)
   junctions <- unlist(lapply(Filter(function(x) x$input_role == "star_junction", inputs),
     source_star_junction_rows), recursive = FALSE)
   groups <- split(events, vapply(events, `[[`, "", "source_event_id"))
   models <- source_model_catalog(bundle, events)
-  reference <- event_reference_open(bundle)
-  on.exit(event_reference_close(reference))
+  resolve_sequence <- source_sequence_resolver(events, bundle)
   transcripts <- reconstruction_fasta_select(
     bundle$resources$transcript_fasta$resolved_path, names(models))
   model_seq <- lapply(models, source_model_sequence, bundle = bundle,
@@ -110,9 +117,23 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   hypotheses <- list(); origins <- list(); peptide_records <- list()
   for (group in groups) {
     event <- group[[1L]]
+    if (event$source_type == "breakend") next
+    supplied <- event$source_type %in% c("nucleic_acid_fragment", "transcript_scan")
     structures <- list()
-    if (event$source_type == "fusion") {
-      for (left in model_seq) for (right in model_seq) {
+    if (supplied) {
+      altered <- resolve_sequence(event)
+      if (is.null(altered$protein)) {
+        hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
+          status = altered$status, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")))
+        next
+      }
+      structures <- list(altered)
+    } else if (event$source_type == "fusion") {
+      eligible <- function(bp) Filter(function(model)
+        model$model$contig == bp$contig && model$model$strand == bp$strand &&
+          bp$position >= min(model$coordinates) && bp$position <= max(model$coordinates),
+        model_seq)
+      for (left in eligible(event$structure$left)) for (right in eligible(event$structure$right)) {
         altered <- source_fusion_structure(event, left, right, bundle)
         if (!is.null(altered)) structures[[length(structures) + 1L]] <- altered
       }
@@ -127,12 +148,13 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         event$structure$contig == "chrM"
       hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
         status = if (unsupported_mito) "UNSUPPORTED_MITOCHONDRIAL" else
-          "NO_COMPATIBLE_TRANSCRIPT", observation_ids = as.list(vapply(group,
+          if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"))
+            "NO_SUPPORTED_BND_TRANSCRIPT_PAIR" else "NO_COMPATIBLE_TRANSCRIPT", observation_ids = as.list(vapply(group,
           `[[`, "", "observation_id")))
       next
     }
     for (altered in structures) {
-      ids <- if (event$source_type == "fusion") c(
+      ids <- if (supplied) altered$transcript_id else if (event$source_type == "fusion") c(
         altered$source_models$left$model$transcript_id,
         altered$source_models$right$model$transcript_id) else
         altered$source_models$reference$model$transcript_id
@@ -140,7 +162,13 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         event = event$source_event_id, transcripts = as.list(ids),
         reference = bundle$resource_identity,
         policy = "source-reconstruction-v1"))
-      orf <- source_orf(event, altered, hypothesis)
+      orf <- if (supplied) list(status = altered$status,
+        protein_origin_id = source_id("protein_origin_id", list(hypothesis = hypothesis,
+          protein = altered$protein)), orf_hypothesis_id = hypothesis,
+        protein = altered$protein, frame_state = event$source_type,
+        termination = altered$termination, novel_aa = as.list(altered$differences),
+        junction_aa = list(), reference_comparison = altered$comparison) else
+        source_orf(event, altered, hypothesis)
       record <- list(source_event_id = event$source_event_id,
         transcript_structure_id = hypothesis,
         altered_transcript_id = if (is.null(altered$sequence)) NULL else
@@ -149,14 +177,18 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         transcript_ids = as.list(ids), status = orf$status,
         observation_ids = as.list(sort(vapply(group, `[[`, "", "observation_id"))),
         altered_transcript = c(altered[c("sequence", "coordinates", "contigs",
-          "coding_start", "junction_nt", "source_resume_nt", "blocks",
-          "novel_nt_intervals", "skipped_reference_coordinates", "retained_start", "status")],
+          "coding_start", "junction_nt", "source_resume_nt", "blocks", "junction_basis",
+          "novel_nt_intervals", "skipped_reference_coordinates", "retained_start", "status",
+          if (supplied) c("transcript_id", "reference", "comparison") else character())],
           list(reference_identity = bundle$resource_identity,
             reconstruction_policy = "source-reconstruction-v1",
             translation_policy = "fusion-splice-orf-v1")),
         orf = orf)
       hypotheses[[length(hypotheses) + 1L]] <- record
-      for (p in source_peptide_windows(orf, peptide_policy(project$config$peptides))) {
+      policy <- peptide_policy(project$config$peptides)
+      windows <- if (supplied) source_sequence_windows(orf, altered, policy) else
+        source_peptide_windows(orf, policy)
+      for (p in windows) {
         origin <- source_origin(project, event, hypothesis, altered, orf, p)
         origins[[length(origins) + 1L]] <- origin
         peptide_records[[length(peptide_records) + 1L]] <- list(
@@ -203,12 +235,11 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       id <- g[[1L]]$source_event_id
       mapped <- Filter(function(x) x$source_event_id == id, hypotheses)
       list(source_event_id = id, structure = g[[1L]]$structure,
-        mapping_status = if (length(mapped) && mapped[[1L]]$status %in%
-          c("NO_COMPATIBLE_TRANSCRIPT", "UNSUPPORTED_MITOCHONDRIAL"))
+        mapping_status = if (g[[1L]]$source_type == "breakend") g[[1L]]$mapping_status else
+          if (length(mapped) && is.null(mapped[[1L]]$transcript_structure_id))
           mapped[[1L]]$status else "MAPPED",
         transcript_hypothesis_status = if (length(mapped) > 1L) "AMBIGUOUS" else
-          if (length(mapped) == 1L && !mapped[[1L]]$status %in%
-              c("NO_COMPATIBLE_TRANSCRIPT", "UNSUPPORTED_MITOCHONDRIAL"))
+          if (length(mapped) == 1L && !is.null(mapped[[1L]]$transcript_structure_id))
             "RESOLVED" else "ABSENT",
         observation_ids = as.list(sort(vapply(g, `[[`, "", "observation_id"))))
     }),
@@ -312,7 +343,8 @@ source_result_metadata <- function(extension, candidate) {
   structures <- Filter(function(x) x$source_event_id %in% ids,
     extension$hypotheses)
   fusion <- Filter(function(x) x$structure$source_type == "fusion", canonical)
-  splice <- Filter(function(x) x$structure$source_type != "fusion", canonical)
+  splice <- Filter(function(x) x$structure$source_type %in% c("exon_skip",
+    "alternative_donor", "alternative_acceptor", "retained_intron", "novel_junction"), canonical)
   bp <- function(x) paste(x$contig, x$position, x$strand, sep = ":")
   list(source_type = paste(sort(unique(vapply(records, `[[`, "", "source_type"))),
     collapse = ";"), source_event_id = paste(sort(ids), collapse = ";"),
@@ -373,9 +405,16 @@ source_results_append <- function(out, project, filters) {
     out[[name]] <- added[[name]][rep(NA_integer_, nrow(out))]
   added <- added[names(out)]
   merged <- rbind(out, added)
-  all_rows <- c(lapply(out$candidate_id, function(id) {
-    hit <- Filter(function(x) x$candidate_id == id, all_source)
-    if (length(hit)) source_result_metadata(extension, hit[[1L]]) else NULL
+  source_by_candidate <- stats::setNames(all_source, vapply(all_source, `[[`, "", "candidate_id"))
+  all_rows <- c(lapply(seq_len(nrow(out)), function(i) {
+    hit <- source_by_candidate[[out$candidate_id[[i]]]]
+    if (is.null(hit)) return(NULL)
+    merged$origin_ids[[i]] <<- as.list(sort(unique(c(unlist(out$origin_ids[[i]]),
+      unlist(hit$origin_ids))), method = "radix"))
+    meta <- source_result_metadata(extension, hit)
+    # A coincident somatic origin keeps the Core's grade and grade reason.
+    meta$grade_reason <- if ("grade_reason" %in% names(out)) out$grade_reason[[i]] else NA_character_
+    meta
   }), lapply(rows,
     function(row) source_result_metadata(extension, row)))
   for (field in c("source_type", "source_event_id", "transcript_structure_id",

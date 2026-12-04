@@ -114,11 +114,9 @@ neo_events <- function(project, sample_id = NULL, event_id = NULL) {
 neo_origins <- function(project, sample_id = NULL, origin_id = NULL,
                         peptide = NULL) {
   snapshot <- read_runtime_snapshot(project)
-  rows <- snapshot$peptide_origins
-  if (length(long_read_inputs(project))) {
-    source <- source_read(project)
-    rows <- c(rows, source$origins, long_read_read(project)$origins)
-  }
+  rows <- c(snapshot$peptide_origins, source_read(project)$origins)
+  if (length(long_read_inputs(project)))
+    rows <- c(rows, long_read_read(project)$origins)
   rows <- filter_records(rows,
     list(sample_id = sample_id, origin_id = origin_id, peptide_sequence = peptide))
   schema_table_frame(rows, "peptide_origins", runtime_contract(snapshot))

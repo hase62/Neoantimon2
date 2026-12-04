@@ -585,6 +585,18 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
   if(is.null(raw))raw<-somatic_read_sidecar(project)$raw
   out<-report_construct(graph,native,runs,external,raw,yield_plan,candidate_id,
     external_channels,reference,endpoint,assay)
+  declared_source <- Filter(function(i) i$input_role %in%
+    c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
+  if (length(declared_source)) {
+    hypotheses <- external_annotation_records(graph, "source", "hypotheses")
+    if (!is.null(candidate_id)) {
+      visible <- report_chars(out$tables$origins$report_source_event_refs)
+      hypotheses <- Filter(function(h) report_event_ref("source", h$source_event_id) %in%
+        visible, hypotheses)
+    }
+    out$tables$source_hypotheses <- report_frame(hypotheses,
+      c("source_event_id", "transcript_structure_id", "status"))
+  }
   if (length(peptide_fasta_inputs(project))) {
     supplied <- readRDS(peptide_stage_path(project))
     status <- Filter(function(s) !is.null(s$input_id) &&

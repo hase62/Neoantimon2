@@ -569,3 +569,130 @@ test_that("frozen peptide grouping retains independent source origins", {
           ligand_sequence = sequence, mhc_key = "HLA-A*02:01"), contract)), contract)
   expect_identical(candidate(), candidate())
 })
+
+test_that("paired BND reaches the shared readback, origins and reporting route", {
+  input <- source_fixture_input("savana-bnd.vcf", "somatic_sv_vcf")
+  input$vcf_sample_id <- "fixture-tumor"
+  input$binding_reason <- "Author-declared synthetic sample mapping"
+  hla <- list("patient-1" = c("HLA-A*02:01", "HLA-DRA*01:01~HLA-DRB1*01:01"))
+  p <- neo_run(source_fixture_project(list(input), hla = hla))
+  x <- Neoantimon2:::source_read(p)
+  expect_equal(length(x$observations), 4L)
+  expect_setequal(vapply(x$observations, `[[`, "", "observed_status"),
+    c("STRUCTURAL_HYPOTHESIS", "UNPAIRED_BREAKEND", "UNSUPPORTED_SV_TYPE"))
+  translated <- Filter(function(z) identical(z$status, "TRANSLATED"), x$hypotheses)
+  expect_length(translated, 1L)
+  expect_identical(translated[[1L]]$orf$frame_state, "in_frame")
+  expect_identical(translated[[1L]]$altered_transcript$junction_nt, c(15L, 39L))
+  results <- neo_results(p)
+  expect_setequal(results$hla_class, c("I", "II"))
+  expect_true("MKPGKAAAAAAAAMK" %in% results$ligand_sequence)
+  expect_true("PGKAAAAA" %in% results$ligand_sequence)
+  expect_true(all(results$grading_status == "NOT_GRADED"))
+  origins <- neo_origins(p)
+  expect_gt(nrow(origins), 0L)
+  expect_true(all(origins$sequence_certainty == "STRUCTURAL_HYPOTHESIS"))
+  expect_setequal(unlist(results$origin_ids), origins$origin_id)
+  expect_identical(neo_results(neo_project(path = p$path)), results)
+  bundle <- neo_report_bundle(p)
+  expect_equal(nrow(bundle$tables$source_observations), 4L)
+})
+
+test_that("breakend ALT retains the correct sides and insertion direction", {
+  cases <- c("AGC[c:1[", "AGC]c:1]", "[c:1[GCA", "]c:1]GCA")
+  parsed <- lapply(cases, Neoantimon2:::source_bnd_alt, ref = "A")
+  expect_identical(vapply(parsed, `[[`, TRUE, "local_low"), c(TRUE, TRUE, FALSE, FALSE))
+  expect_identical(vapply(parsed, `[[`, TRUE, "mate_low"), c(FALSE, TRUE, FALSE, TRUE))
+  expect_identical(vapply(parsed, `[[`, "", "insertion"), rep("GC", 4L))
+  expect_null(Neoantimon2:::source_bnd_alt("A[c:1]", "A"))
+})
+
+test_that("sequence declarations retain reference and supplied window provenance", {
+  fragment <- tempfile(fileext = ".tsv")
+  writeLines(c("record_id\tgroup_id\tsequence\tstrand\treading_frame\treference_protein_id\treference_start_aa",
+    "matched\tgroup\tAUGAAACCUGGGAAACCUGGGAAACCU\t+\t1\tPF.1\t1",
+    "changed\tgroup\tATGAAACCTGGGAAACCAGGGAAATTT\t+\t1\tPF.1\t1",
+    "no-reference\tgroup\tGGGTTTCCCGGGTTTCCCGGGTTTCCCGGGTTTGGCCAT\t-\t1\t.\t.",
+    "ambiguous\tgroup\tNNNNNN\t+\t1\t.\t."), fragment)
+  scan <- tempfile(fileext = ".tsv")
+  writeLines(c("record_id\tgroup_id\ttranscript_id\tregion\tstart_nt\tend_nt\treading_frame",
+    "cds\tref\tTF.1\tCDS\t.\t.\t.",
+    "short\tref\tTA.1\tTRANSCRIPT\t1\t3\t1"), scan)
+  make_input <- function(path, role) list(input_id = role, input_role = role,
+    sample_id = "sample-1", version = "synthetic", path = path)
+  hla <- list("patient-1" = c("HLA-A*02:01", "HLA-DRA*01:01~HLA-DRB1*01:01"))
+  project <- neo_run(source_fixture_project(list(make_input(fragment, "nucleic_acid_fragment"),
+    make_input(scan, "transcript_scan")), hla = hla))
+  origins <- neo_origins(project)
+  expect_true("MKPGKPGK" %in% origins$peptide_sequence[origins$wt_definition == "REFERENCE_SCAN"])
+  expect_true("KPGKPGKF" %in% origins$peptide_sequence[origins$wt_definition == "REFERENCE_DIFFERENT"])
+  expect_true("KPGKPGKP" %in% origins$wt_peptide_sequence[origins$wt_definition == "REFERENCE_DIFFERENT"])
+  expect_true("MAKPGKPGKPGKP" %in% origins$peptide_sequence[
+    origins$wt_definition == "REFERENCE_UNCOMPARABLE"])
+  expect_false(any(origins$wt_definition == "REFERENCE_MATCH"))
+  ext <- Neoantimon2:::source_read(project)
+  expect_true("AMBIGUOUS_CODON" %in% vapply(ext$hypotheses, `[[`, "", "status"))
+  expect_true(any(vapply(ext$hypotheses, function(x)
+    identical(x$orf$reference_comparison, "REFERENCE_MATCH"), TRUE)))
+  expect_equal(nrow(neo_report_bundle(project)$tables$source_observations), 6L)
+  expect_identical(neo_origins(neo_project(path = project$path)), origins)
+})
+
+test_that("long reference scan enumerates all overlapping windows", {
+  reference <- paste0(strrep("MKPG", 600L), "ACDEFGHIKLMNPQR")
+  windows <- Neoantimon2:::source_sequence_windows(list(protein = reference),
+    list(comparison = "REFERENCE_SCAN", differences = integer()), list(class_ii_lengths = 15L))
+  expect_length(windows, 2401L)
+  expect_identical(windows[[2401L]]$sequence, "ACDEFGHIKLMNPQR")
+  expect_identical(windows[[2401L]]$start_aa, 2401L)
+})
+
+test_that("direct VCF indels retain translated peptides and WT comparison policy", {
+  cases <- list(
+    list(alt = "ACCC", ligand = "MKPPGKPG", frameshift = FALSE),
+    list(alt = "AA", ligand = "MKTRETRE", frameshift = TRUE))
+  for (case in cases) {
+    path <- tempfile(fileext = ".vcf")
+    writeLines(c("##fileformat=VCFv4.2", "##reference=GRCh38.p14",
+      "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tCONTROL\tTUMOR",
+      paste("chrW", 6, "indel", "A", case$alt, ".", "PASS", ".", "GT", "0/0", "0/1",
+        sep = "\t")), path)
+    input <- list(input_role = "somatic_vcf", input_id = "indel", sample_id = "sample-1",
+      path = path, vcf_sample_id = "TUMOR", binding_reason = "Fixed fixture's tumor column")
+    p <- neo_run(source_fixture_project(list(input), hla = list("patient-1" = "HLA-A*02:01")))
+    result <- neo_results(p)
+    match <- neo_origins(p, peptide = case$ligand)
+    expect_gt(nrow(match), 0L)
+    expect_true(case$ligand %in% result$ligand_sequence)
+    if (case$frameshift) {
+      expect_true(all(is.na(match$wt_peptide_sequence)))
+      expect_true(all(match$wt_comparison_status != "COORDINATE_ALIGNED"))
+    } else {
+      expect_true("KPGKPGKP" %in% neo_origins(p)$wt_peptide_sequence ||
+        "JUNCTION_INTERVAL" %in% match$wt_comparison_status)
+    }
+    expect_identical(neo_results(neo_project(path = p$path)), result)
+  }
+})
+
+test_that("opposite-strand BND introns use the retained annotated exon boundaries", {
+  left <- list(model = list(contig = "chrL", strand = "-"), sequence = "ATGAAACCC",
+    coordinates = c(30L:25L, 20L:18L), coding_start = 1L)
+  right <- list(model = list(contig = "chrR", strand = "+"), sequence = "ATGGGGTAA",
+    coordinates = c(40L:42L, 50L:55L), coding_start = 1L)
+  event <- list(source_type = "fusion", structure = list(evidence_type = "STRUCTURAL_HYPOTHESIS",
+    left = list(contig = "chrL", position = 22L, strand = "-"),
+    right = list(contig = "chrR", position = 45L, strand = "+"), insertion = ""))
+  transcript <- Neoantimon2:::source_fusion_structure(event, left, right, NULL)
+  expect_identical(transcript$junction_basis, "ANNOTATED_INTRON_BOUNDARIES")
+  expect_identical(transcript$sequence, "ATGAAAGGGTAA")
+  expect_identical(transcript$coordinates, c(30L:25L, 50L:55L))
+  orf <- Neoantimon2:::source_orf(event, transcript, "synthetic-test")
+  expect_identical(orf$protein, "MKG")
+  expect_identical(orf$frame_state, "in_frame")
+  event$structure$insertion <- "A"
+  expect_null(Neoantimon2:::source_fusion_structure(event, left, right, NULL))
+  event$structure$insertion <- ""
+  event$structure$right$position <- 50L
+  expect_null(Neoantimon2:::source_fusion_structure(event, left, right, NULL))
+})

@@ -33,9 +33,27 @@ predictor_version_from_text <- function(text, provider) {
   pattern <- if (provider == "netmhcpan") "NetMHCpan[^0-9]*([0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[A-Za-z][A-Za-z0-9._-]*)?)" else
     if (provider == "netmhciipan") "NetMHCIIpan[^0-9]*([0-9]+\\.[0-9]+[a-z]?)" else
       "[Mm][Hh][Cc]flurry[^0-9]*([0-9]+\\.[0-9]+(\\.[0-9]+)?[A-Za-z0-9.]*)"
-  m <- regexec(pattern, paste(text, collapse = "\n"), perl = TRUE)
+  m <- regexec(pattern, paste(text, collapse = "\n"), perl = TRUE, ignore.case = TRUE)
   hit <- regmatches(paste(text, collapse = "\n"), m)[[1L]]
   if (length(hit) < 2L) NULL else hit[[2L]]
+}
+
+# Some DTU help banners report the executable's major/minor while a
+# representative prediction prints the full build loaded from the model.
+predictor_resolve_dtu_version <- function(provider, path, model_path, version, timeout = 30) {
+  if (!provider %in% c("netmhcpan", "netmhciipan") || is.null(model_path) ||
+      is.null(version) || grepl("[a-z]$", version)) return(version)
+  tmp <- tempfile("neo-dtu-version-")
+  on.exit(unlink(tmp))
+  ii <- provider == "netmhciipan"
+  writeLines(if (ii) "ACDEFGHIKLMNPQR" else "ACDEFGHIK", tmp)
+  args <- if (ii) c("-inptype", "1", "-f", tmp, "-a", "DRB1_0101", "-BA") else
+    c("-p", tmp, "-a", "HLA-A02:01", "-BA")
+  probe <- setup_command(path, args, timeout)
+  pattern <- if (ii) "^#.*NetMHCIIpan version " else "^#.*NetMHCpan version "
+  exact <- predictor_version_from_text(grep(pattern, probe$output, value = TRUE,
+    ignore.case = TRUE), provider)
+  if (probe$status == 0L && !is.null(exact) && startsWith(exact, version)) exact else version
 }
 
 predictor_version_supported <- function(provider, version) {
@@ -68,6 +86,7 @@ predictor_capability <- function(provider, executable = NULL, model_path = NULL)
       error = function(e) character())
     version <- predictor_version_from_text(output, provider)
   }
+  if (!is.null(path)) version <- predictor_resolve_dtu_version(provider, path, model_path, version)
   supported_version <- predictor_version_supported(provider, version)
   c(spec, list(available = !is.null(path) && model_ok && !is.null(version) && supported_version,
     availability_status = if (is.null(path)) "predictor_unavailable" else
