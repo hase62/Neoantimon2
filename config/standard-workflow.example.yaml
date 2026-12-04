@@ -30,6 +30,12 @@ inputs:
   #   path: ./inputs/germline.vcf.gz
   #   vcf_sample_id: NormalColumn
   #   binding_reason: Site manifest establishes the matched normal.
+  # Optionally add a supported, coordinate/allele-bearing VEP export.
+  # - input_id: tumor-vep
+  #   input_role: somatic_vep
+  #   sample_id: tumor-1
+  #   path: ./inputs/tumor-vep.tsv
+  #   version: Replace with actual VEP release
   # Add a paired BND VCF, or replace the small-variant input for SV-only runs.
   # - input_id: tumor-savana
   #   input_role: somatic_sv_vcf
@@ -64,5 +70,5 @@ core:
   #     - {kind: rna_reads, sample_id: tumor-1, path: ./evidence/rna.tsv, source: local-counts, source_version: v1}
   #     - {kind: expression, sample_id: tumor-1, path: ./evidence/expression.tsv, source: local-expression, source_version: v1}
   #     - {kind: purity, sample_id: tumor-1, path: ./evidence/purity.tsv, source: local-estimates, source_version: v1}
-  #     - {kind: facets_cn, sample_id: tumor-1, path: ./evidence/facets.tsv, source: local-segments, source_version: v1}
+  #     - {kind: facets_cn, sample_id: tumor-1, path: ./evidence/facets.tsv, source: local-segments, source_version: v1, reference_build: GRCh38.p14}
   #     - {kind: ccf, sample_id: tumor-1, path: ./evidence/ccf.tsv, source: local-estimates, source_version: v1}
