@@ -117,10 +117,10 @@ download. Tables preserve observed/raw values and versioned provenance.
 
 | Category | Current entry / format | Native versus imported; absent input |
 | --- | --- | --- |
-| DNA/RNA read evidence | `neo_config(somatic_evidence = list(sources = ...))`, kinds `dna_reads` / `rna_reads`; CSV or TSV keyed by exact `event_id` | Imports counts; derives VAF/technical criteria. No raw BAM pileup in the R input API; missing counts remain unavailable/not evaluated |
-| Raw DNA/RNA BAM, FASTQ | Upstream provider inputs; optional repository shell workflows use explicit paths | Not accepted as ordinary `dna_bam`/`rna_bam` event input roles. Generate supported evidence externally; no automatic alignment/caller execution through `neo_run()` |
-| Expression | Somatic source kind `expression`; transcript/gene IDs, `transcript_tpm` / `gene_tpm` | Import; matching transcript links to origins. Missing source/match is distinct from measured zero TPM |
-| Purity/CN/CCF/generic LOH | Source kinds `purity`, `facets_cn`, `ccf`, `loh` | FACETS result import; conditional CCF derivation only when prerequisites exist. No automatic CN calling or clonal inference |
+| DNA/RNA read evidence | `neo_config(somatic_evidence = list(sources = ...))`, kinds `dna_reads` / `rna_reads`; CSV or TSV keyed by exact `event_id` or normalized variant coordinates | Imports counts and derives VAF/technical criteria. Missing counts remain unavailable/not evaluated |
+| Indexed DNA/RNA BAM | Somatic source kinds `dna_bam`, `normal_dna_bam`, `rna_bam`; explicit sample, build and readable BAI/CSI | Optional native allele support at identified Events. FASTQ remains an upstream input for separate alignment and calling. See [BAM allele evidence](source-evidence-and-priorities.md#optional-bam-allele-evidence) |
+| Expression | Somatic source kind `expression`; transcript/gene TPM tables or supported Salmon, RSEM and featureCounts output | Matches transcript/gene metadata to Origins and retains the source units. Missing source/match is distinct from measured zero TPM |
+| Purity/CN/CCF/generic LOH | Source kinds `purity`, `facets_cn`, `ascat`, `ccf`, `loh` | Imports segmented copy number and measured values. Derives conditional CCF when the declared prerequisites are available |
 | Fusion | Inputs `star_fusion` / `arriba`; native provider named-column output and explicit `version` | Import breakpoints/support; reconstruct compatible transcript structures/ORFs. No STAR-Fusion/Arriba execution; candidates stay source-specific `NOT_GRADED` |
 | Splice | `splice_structure` plus optional `spliceai_vcf`, `star_junction` evidence | Supplied structure enables reconstruction; SpliceAI/STAR support alone is not a fabricated splice structure |
 | Long-read | `long_read_gtf`, `sqanti3_gtf`, `flair_gtf`, `isoquant_gtf`; matching metadata roles, optional `long_read_fasta` / `long_read_settings` | Import explicit exon structure and version, reconstruct compatible isoforms/ORFs; no aligner/isoform-caller execution. Incomplete ends/evidence stay explicit; source-specific `NOT_GRADED` |
@@ -134,9 +134,10 @@ download. Tables preserve observed/raw values and versioned provenance.
 
 For somatic evidence each source has `kind`, `sample_id`, `path`, and optional
 `source`, `source_version`, `reference_build`, `checksum`. Do not declare two
-sources of the same kind/sample. Event tables join exact event IDs, not gene names
-or row order. You can first materialize/import events to inspect their IDs, then
-create a new project with a saved, explicitly mapped evidence table.
+sources of the same kind/sample. Event tables join by exact event ID or by an
+explicit build plus normalized chromosome, position, REF and ALT that resolve
+to one Event for the declared sample. See [source-file evidence](source-evidence-and-priorities.md)
+for the coordinate schema and evidence precedence.
 
 DNA columns include `event_id`, `tumor_ref_reads`, `tumor_alt_reads`, `tumor_depth`,
 `normal_ref_reads`, `normal_alt_reads`, `normal_depth`; corresponding RNA fields

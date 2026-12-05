@@ -155,6 +155,12 @@ def main():
                 pairs = report_rows(output, "snv_prediction_pairs")
                 assert pairs and all(p["status"] == "NOT_EVALUABLE" for p in pairs)
         assert candidate_ids["savana"] <= candidate_ids["severus"] == candidate_ids["joint"]
+        output, disabled = run_case(repo, evidence / "disabled-pairs", [snv],
+            {"netmhcpan": {"archive": str(archive), "options": {"snv_pairs": False}}}, CLASS_I[:1])
+        assert disabled["prediction"] == "SUCCESS"
+        assert disabled["snv_pairs"]["status"] == "NOT_REQUESTED"
+        assert not (output / "report" / "snv_prediction_pairs.tsv").exists()
+        results["disabled-pairs"] = disabled
         archive = evidence / "mock missing WT.zip"
         mock_archive(archive, "netMHCpan", "4.2f", False, omitted=("MKPGKPGK", "KPGKPGKP"))
         output, partial = run_case(repo, evidence / "missing-wt", [snv],

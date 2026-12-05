@@ -126,7 +126,9 @@ This imports all 41,072 original SEQC2 records. A per-import timeout defaults to
 600 seconds and can be set with `--timeout`; a timeout is a resource-limited
 unresolved result, not automatically a parser defect. Peak RSS includes R and
 package loading. It is an observation for that environment, not a guaranteed
-production resource bound.
+production resource bound. If the system resource timer is unavailable, the
+import and wall-clock measurement still run. Peak RSS is then null, and
+`environment.json` records the timing diagnostic.
 
 ## Selected public inputs and explicit preprocessing
 

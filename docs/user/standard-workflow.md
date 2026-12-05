@@ -248,9 +248,11 @@ the patient's genotype.
 Inspect `status-run.json` and `status-reopen.json` under `prediction.snv_pairs`.
 If a requested and evaluable pair is incomplete, the available scores are saved
 and the standard workflow exits 4. Sequence-only mode marks prediction as
+`NOT_REQUESTED`. Set `options.snv_pairs: false` under a predictor to disable
+pairs for that request. If every request disables pairing, the pair summary is
 `NOT_REQUESTED`. Reopening reads saved data and verifies report integrity.
-Completed runs created before this feature remain available for read-only
-reopening. Use a fresh `work_dir` to request new predictions.
+Completed runs with native predictions saved before pairing show
+`NOT_RECORDED` for pairs. Use a fresh `work_dir` to request new predictions.
 
 ## Verify Severus and SNV pairs with synthetic inputs
 
@@ -292,6 +294,23 @@ and group on each row. Set peptide lengths for
 each class in `core.peptides`. Counts in a study must preserve source labels
 when the same peptide–HLA candidate has multiple Origins. A missing or
 out-of-bounds comparison is not an observed sequence difference.
+
+To verify these inputs with both licensed DTU providers, use a fresh output
+directory outside the checkout. This example checks the translated fragment,
+CDS and transcript windows, candidate links, raw BA/EL values and read-only
+reopening. An indel is included as a separate molecular control.
+
+```sh
+check_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-sequence-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$check_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_standard_sequence_sources.py "$PWD" "$check_root/results" \
+  --netmhcpan "/path/to/licensed-4.2f-archive.tar.gz" \
+  --netmhciipan "/path/to/configured-4.3k"
+```
+
+The test writes its input TSVs, VCF, standard YAML and a `verification.json`
+summary in `results`.
 
 Existing MHCflurry **2.x** is an optional Class I provider. Use its verified
 environment, real model directory and full version in the YAML. Configure BA

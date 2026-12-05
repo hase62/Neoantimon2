@@ -303,7 +303,19 @@ def check_semantics(case,result,expected,defs,normalized):
     return sorted(set(errors))
 
 
-def evaluate(case,run_root,timeout):
+def resource_timer():
+    timer = Path('/usr/bin/time')
+    if not timer.is_file():
+        return [], 'System resource timer unavailable'
+    flag = '-l' if platform.system() == 'Darwin' else '-v'
+    prefix = [str(timer), flag]
+    probe = subprocess.run(prefix + ['/usr/bin/true'], capture_output=True, text=True)
+    if probe.returncode:
+        return [], probe.stderr.strip() or 'System resource timer failed'
+    return prefix, None
+
+
+def evaluate(case,run_root,timeout,timer):
     directory=run_root/case['id'];directory.mkdir(parents=True,exist_ok=True)
     record={k:v for k,v in case.items() if k not in ('path','reference')}
     record.update(path=case['path'],reference=case['reference'],scope='VCF component import, merge and per-source genotype/phase assertions; no peptide stages')
@@ -315,8 +327,8 @@ def evaluate(case,run_root,timeout):
         record['oracle_diagnostic']=str(error)
         if case['expected']=='SUPPORTED_PASS':record['outcome']='UNRESOLVED';return record
     request=directory/'request.json';request.write_text(json.dumps(case,indent=2)+'\n')
-    output=directory/'import.json';time_flag='-l' if platform.system()=='Darwin' else '-v'
-    cmd=['/usr/bin/time',time_flag,'Rscript',str(REPO/'scripts/development/vcf_compatibility_import.R'),str(REPO),str(request),str(output)]
+    output=directory/'import.json'
+    cmd=timer+['Rscript',str(REPO/'scripts/development/vcf_compatibility_import.R'),str(REPO),str(request),str(output)]
     started=time.monotonic()
     try:
         process=subprocess.run(cmd,cwd=REPO,capture_output=True,text=True,timeout=timeout)
@@ -365,12 +377,14 @@ def main():
         acquisition_script='scripts/development/validate_vcf_compatibility.py',
         source_artifacts=verified,derived_cases=cases))
     versions={tool:command([tool,'--version']).splitlines()[0] for tool in ['bcftools','samtools']}
-    ACQ.atomic_json(run/'environment.json',dict(versions=versions,python=sys.version,platform=platform.platform(),manifest_sha256=sha256(MANIFEST)))
+    timer, timer_diagnostic = resource_timer()
+    ACQ.atomic_json(run/'environment.json',dict(versions=versions,python=sys.version,platform=platform.platform(),manifest_sha256=sha256(MANIFEST),
+        resource_timer=timer,resource_timer_diagnostic=timer_diagnostic))
     if args.prepare_only:return
     results=[]
     for case in chosen:
         print('[case]',case['id'],flush=True)
-        record=evaluate(case,run,args.timeout)
+        record=evaluate(case,run,args.timeout,timer)
         if record['outcome']=='SUPPORTED_PASS' and case.get('equivalent_to'):
             prior=next((r for r in results if r['id']==case['equivalent_to']),None)
             if prior and prior['outcome']=='SUPPORTED_PASS':

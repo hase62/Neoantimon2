@@ -356,7 +356,10 @@ prediction_summary <- function(project, results) {
       "PARTIAL_SUCCESS" else "FAILED"
   pairs <- unlist(lapply(stored, `[[`, "snv_pairs"), recursive = FALSE)
   pair_states <- table(vapply(pairs, `[[`, "", "status"))
-  pair_status <- if (!any(vapply(stored, function(run) !is.null(run$snv_pairs), TRUE)))
+  pairs_disabled <- all(vapply(requests, function(request)
+    identical(request$options$snv_pairs, FALSE), TRUE))
+  pair_status <- if (pairs_disabled) "NOT_REQUESTED" else
+    if (!any(vapply(stored, function(run) !is.null(run$snv_pairs), TRUE)))
     "NOT_RECORDED" else if (!length(pairs)) "NO_SNV_ORIGINS" else
     if (any(names(pair_states) %in% c("FAILED", "UNSUPPORTED", "PARTIAL_SUCCESS")))
       "INCOMPLETE" else if ("SUCCESS" %in% names(pair_states)) "SUCCESS" else "NOT_EVALUABLE"
