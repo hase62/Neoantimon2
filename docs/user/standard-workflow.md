@@ -10,7 +10,7 @@ the R-only APIs and optional dependencies. [Setup](setup.md) · [Input contracts
 ## Start with an offline example
 
 R 4.1 or later is required. Keep the R already used on your machine or HPC;
-load your site's R module if needed. The first command builds Core into
+load your site's R module if needed. `bootstrap` builds Core into
 `NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). If an import
 is missing, rerun with `bootstrap --install-deps` on a node with access to the
 R repository. This installs into your user library. A compiled dependency
@@ -71,8 +71,8 @@ no archive, executable or model into the checkout.
    and resolves its relative paths from the YAML's directory. Providers are
    a named map under `predictors`. The separate R API uses
    [its own array of requests and path roots](inputs.md#optional-predictor-and-quantitative-evidence-configuration). Set `work_dir`, VCF paths, the
-   tumor-to-patient relationship, and an explicit list of confirmed HLA alleles
-   and Class II alpha~beta pairs. For a VCF column label that differs from the
+   tumor-to-patient relationship, and confirmed HLA for each requested class.
+   For Class II, supply explicit alpha~beta pairs. For a VCF column label that differs from the
    project sample ID, declare both `vcf_sample_id` and `binding_reason`.
    Multi-sample VCFs require those explicit fields. Inspect the `#CHROM`
    header in the original file to find its columns, then confirm the mapping
