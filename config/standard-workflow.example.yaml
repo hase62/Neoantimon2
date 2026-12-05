@@ -44,8 +44,11 @@ inputs:
   #   version: Replace with actual caller version
   #   vcf_sample_id: SVTumorColumn
   #   binding_reason: Site manifest identifies SVTumorColumn as tumor-1.
+# Select only the requested classes. For Class I alone, omit the netmhciipan block
+# and use the verified Class I HLA declaration above; Class II needs a confirmed pair.
 predictors:
   netmhcpan:
+    # Use the actual licensed archive for the running OS/CPU; this is an example path.
     archive: ./licensed/netMHCpan-4.2f.tar.gz
     version: 4.2f
   netmhciipan:

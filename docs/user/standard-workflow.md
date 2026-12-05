@@ -2,9 +2,10 @@
 
 Use a fixed development checkout on Linux or macOS. Record its commit, OS,
 CPU, R version, each provider's build, and its model identity. Run the CLI from
-the checkout. The commands call the normal Core APIs and use an isolated R
-library and result directory. The setup guide also documents the R-only APIs
-and optional dependencies. [Setup](setup.md) · [Input contracts](inputs.md)
+the repository root. Verify the checkout with `git rev-parse HEAD` and confirm
+the CLI with `scripts/neoantimon2 --help`. This guide requires a revision that
+contains the CLI. The commands call the Core APIs. The setup guide documents
+the R-only APIs and optional dependencies. [Setup](setup.md) · [Input contracts](inputs.md)
 
 ## Start with an offline example
 
@@ -17,8 +18,10 @@ may need your site's compiler and system libraries. Select a local
 `NEO_WORKFLOW_R_LIB` when you need separate revisions.
 
 ```sh
+demo_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-demo.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$demo_root/R"
 scripts/neoantimon2 bootstrap
-demo="$(mktemp -d "${TMPDIR:-/tmp}/neo-demo.XXXXXX")/standard.yaml"
+demo="$demo_root/standard.yaml"
 scripts/neoantimon2 demo-config "$demo"
 scripts/neoantimon2 prepare "$demo"
 scripts/neoantimon2 preflight "$demo"
@@ -30,14 +33,50 @@ The small synthetic reference and VCF travel with the installed package. This
 example makes 65 candidates and 65 Origins with predictions `NOT_REQUESTED`.
 Its fixture does not represent real patients, a full genome or predictor accuracy.
 
+## Check a licensed Class I archive with synthetic inputs
+
+Obtain NetMHCpan **4.2f** directly from DTU. Use `uname -s`, `uname -m`, and
+`Rscript --vanilla -e 'cat(R.version$platform, "\n")'` to confirm your platform.
+For native R and shell on Apple Silicon, select `Darwin_arm64` from DTU's
+Downloads section. Use the distribution for your running OS/CPU on other
+systems. Keep the archive intact in a local directory of your choice. Record
+its SHA-256 and keep licensed files out of Git. [DTU NetMHCpan downloads](https://services.healthtech.dtu.dk/services/NetMHCpan-4.2/)
+
+From the repository root, set `archive` to the actual local file. The verifier
+writes a standard YAML outside the checkout and invokes the same four CLI
+commands as a user run. It uses the committed synthetic reference, a synthetic
+SNV, and the [synthetic SAVANA paired BND](../../tests/fixtures/source/savana-bnd.vcf).
+Its HLA-A, -B and -C assignments and VCF bindings apply to this fixture only.
+
+```sh
+archive="/absolute/path/to/the/licensed-NetMHCpan-archive.tar.gz"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-dtu-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$fixture_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_standard_workflow.py "$PWD" "$fixture_root/check" \
+  --real-i-archive "$archive"
+```
+
+Open `check/matrix.json` and `check/real-i-mixed/standard.yaml` under
+`fixture_root`. The four CLI logs are beside the YAML and the saved project
+and report are under its `work_dir`. The verifier checks that every reported
+candidate joins to its sequence, HLA and Origins, has all four finite DTU
+measures, and retains the saved prediction artifacts on `reopen`. It writes
+no archive, executable or model into the checkout.
+
 ## Prepare a real run
 
 1. Copy the [standard workflow YAML](../../config/standard-workflow.example.yaml)
-   to a private location outside the checkout. Set `work_dir`, VCF paths, the
+   to a private location outside the checkout. The CLI reads this file directly
+   and resolves its relative paths from the YAML's directory. Providers are
+   a named map under `predictors`. The separate R API uses
+   [its own array of requests and path roots](inputs.md#optional-predictor-and-quantitative-evidence-configuration). Set `work_dir`, VCF paths, the
    tumor-to-patient relationship, and an explicit list of confirmed HLA alleles
    and Class II alpha~beta pairs. For a VCF column label that differs from the
    project sample ID, declare both `vcf_sample_id` and `binding_reason`.
-   Multi-sample VCFs require those explicit fields. For an 8-column SV VCF,
+   Multi-sample VCFs require those explicit fields. Inspect the `#CHROM`
+   header in the original file to find its columns, then confirm the mapping
+   against the site manifest. For an 8-column SV VCF,
    assign the file to the sample using the callset provenance and omit
    `vcf_sample_id`. A matched normal or germline VCF is an additional input, with
    its own binding. Phase sets from different callsets are not reconciled by
@@ -70,18 +109,21 @@ Its fixture does not represent real patients, a full genome or predictor accurac
    `allow_missing_aux_contigs: true` puts a scoped GTF and a receipt of excluded
    contigs in the work directory. Catalogs remain available for self-comparison.
    No contig aliases, assembly lift-over or replacement REF alleles are inferred.
-5. Run the four commands below. Use `prepare --download` only when download is
+5. Bootstrap the R package, then run the four workflow steps below. Use `prepare --download` only when download is
    intended. Inputs, models, installed R library and work directory must be
    visible at the same paths on an offline compute node. Submit these ordinary
    shell commands with the site's scheduler and keep job stdout/stderr with the
-   private run. An HPC operator must verify callset paths, sample bindings,
-   exact HLA and reference on the cluster before submitting.
+   private run. Confirm the scheduler, queue, modules, mount visibility,
+   read/write permissions, callset paths, sample bindings, exact HLA and
+   reference with the site operator before submission.
 
 ```sh
-scripts/neoantimon2 prepare /path/to/private/standard.yaml
-scripts/neoantimon2 preflight /path/to/private/standard.yaml
-scripts/neoantimon2 run /path/to/private/standard.yaml
-scripts/neoantimon2 reopen /path/to/private/standard.yaml
+config="/path/to/private/standard.yaml"
+scripts/neoantimon2 bootstrap
+scripts/neoantimon2 prepare "$config"
+scripts/neoantimon2 preflight "$config"
+scripts/neoantimon2 run "$config"
+scripts/neoantimon2 reopen "$config"
 ```
 
 When HLA is unknown, explicitly set `mode: sequence_only`, omit predictors and
@@ -107,6 +149,13 @@ report table hashes. See the [offline viewer and report contract](result-reporti
 for sharing and private review. Raw provider records, execution logs, model
 identity and query hashes are in the project's prediction artifacts. BA nM and
 rank, EL score and rank, and optional MHCflurry signals remain distinct.
+Start with `report/pmhc_candidates.tsv` and join `pmhc_predictions.tsv` by
+`candidate_id` to inspect `BA_nM`, `BA_rank`, `EL_score` and `EL_rank`.
+Follow `candidate_origin_links.tsv` to `origins.tsv`. For BNDs,
+`source_observations.tsv` preserves the original records and
+`source_hypotheses.tsv` links the reconstructed transcript and ORF to the
+source event. Inspect `native_run_statuses.tsv` for predictor diagnostics.
+The report manifest binds saved table hashes and native model metadata.
 
 `SUCCESS` requires all four finite DTU measures for each candidate in the
 requested class. `NO_CANDIDATES`, `SEQUENCE_ONLY`, `NOT_REQUESTED`,
@@ -115,7 +164,11 @@ requested class. `NO_CANDIDATES`, `SEQUENCE_ONLY`, `NOT_REQUESTED`,
 sequence-only, or successful completion. Exit 2 indicates input/configuration
 failure after a work path is established, exit 3 execution/integrity failure
 and exit 4 incomplete requested prediction. Provider diagnostics are retained
-locally; a zero score is a valid observation.
+locally; a zero score is a valid observation. Inspect `status-prepare.json`
+for a missing or incompatible archive/model and `status-preflight.json` for
+sample/HLA bindings and BND diagnostics. Use the CLI error when a configuration
+fails before the work directory can be created. Unresolved BND observations
+remain in the report even if they yield no peptide.
 
 ## Paired breakends
 

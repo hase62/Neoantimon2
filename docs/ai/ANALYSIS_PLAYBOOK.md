@@ -26,10 +26,11 @@ Check `packageVersion("Neoantimon2")` and `getNamespaceExports("Neoantimon2")`.
 Record the source commit if available, R/platform and `sessionInfo()`.
 The current and released exports are listed in [API reference](../user/api-reference.md).
 
-The YAML example is an **agent declaration**. The agent translates it into the
-real API: samples data frame, patient-keyed HLA list, unnamed list of input
-records and an explicit `neo_config()`. `neo_project()` does not accept this
-manifest file. Do not invent `neo_run(samples=..., hla=..., inputs=...)`.
+The standard workflow CLI reads [its own YAML](../../config/standard-workflow.example.yaml).
+The [AI manifest](INPUT_MANIFEST.example.yaml) belongs to the conservative
+R walkthrough below. The agent translates that manifest into samples, a
+patient-keyed HLA list, input records and an explicit `neo_config()` for
+`neo_project()`. Call `neo_run()` with the resulting project.
 
 | Mode | Procedure |
 | --- | --- |
@@ -71,8 +72,9 @@ were requested. Completion does not imply predictor success or immunogenicity.
 
 Verify each sample has exactly one patient and a unique sample ID. HLA must be
 keyed by patient and explicitly supplied; ask about absent/ambiguous declarations.
-The package can retain events/origins without HLA and yield no candidates; this
-agent preflight intentionally stops rather than interpreting that as a negative.
+When the user requests prediction, stop on missing HLA for a requested class.
+If the user chooses sequence generation, set `mode: sequence_only` in the
+standard workflow YAML to retain Origins without HLA.
 Require explicit supported Class II alpha~beta pairs. Do not type or guess HLA.
 
 Inspect VCF header sample columns and exact sample bindings. Current Core can

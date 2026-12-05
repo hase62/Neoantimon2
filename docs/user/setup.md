@@ -5,7 +5,9 @@
 
 Version 0.3.0 includes these four R setup functions. They are absent from the
 immutable v0.2.0 release. No development repository is needed at runtime.
-Existing configurations and `neo_run()` work independently.
+Existing configurations and `neo_run()` work independently. For CLI setup
+from a locally obtained DTU archive, use the checkout's
+[standard workflow](standard-workflow.md).
 
 ## Install the development package or v0.3.0
 

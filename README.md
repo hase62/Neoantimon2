@@ -9,8 +9,8 @@ peptide-window phase evidence, then save review decisions for later confirmation
 
 The [Converter Registry](https://github.com/hase62/Neoantimon2-Converters)
 adapts output from supported external BA, EL and IM predictors. The Core imports
-those scores with their task, model, units and provenance. Prediction engines
-run separately. Optional workflows cover experimental planning and
+those scores with their task, model, units and provenance. The standard workflow
+can also run configured native predictors locally. Optional workflows cover experimental planning and
 PIRCHE-inspired indirect HLA class II analysis.
 
 [Reproduce the paper results](docs/reproducibility/paper/README.md) ·
@@ -22,9 +22,9 @@ PIRCHE-inspired indirect HLA class II analysis.
 Use **main, the latest development version**, for the current tutorials and offline
 viewer. [Record the exact source revision](#choose-a-version) for reproducible use.
 
-1. Set up R and run the [offline standard-workflow example](docs/user/standard-workflow.md#start-with-an-offline-example).
-2. For your own data, follow the [standard workflow](docs/user/standard-workflow.md#prepare-a-real-run). Copy the [configuration example](config/standard-workflow.example.yaml), declare the reference and samples, and place the licensed predictor archives you obtained from DTU.
-3. Run `scripts/neoantimon2 prepare`, `preflight`, `run` and `reopen` with the same YAML. Open the report and per-stage status files under its `work_dir`. Use the [private candidate workflow](#supplied-peptides-external-scores-and-candidate-review) to save and resume decisions.
+1. Open a checkout containing `scripts/neoantimon2`. Record its commit and run the [offline example](docs/user/standard-workflow.md#start-with-an-offline-example).
+2. To verify a local DTU installation with synthetic SNV and BND inputs, follow the [licensed Class I check](docs/user/standard-workflow.md#check-a-licensed-class-i-archive-with-synthetic-inputs).
+3. For your own data, copy the [standard YAML](config/standard-workflow.example.yaml) and follow the [configuration steps](docs/user/standard-workflow.md#prepare-a-real-run). Run `prepare`, `preflight`, `run` and `reopen` with the same YAML. Find the report and status files under `work_dir`.
 
 ## Installation
 
@@ -126,11 +126,12 @@ Human review records and comments stay in private review files.
 
 ## Inputs and reconstruction
 
-Declare sample/patient identity, single-sample tumor VCFs, patient HLA and verified
-assembly-compatible reference resources with `neo_config()` and `neo_project()`;
-`p <- neo_run(p)` returns a saved project. `neo_results(p)` reads its results.
-One sample column per VCF is supported; do not silently rewrite names or invent GT.
-Multiple samples use separate declarations, including samples of the same patient.
+Declare sample/patient identity, tumor VCFs, patient HLA and verified
+assembly-compatible reference resources. With the R API, configure them with
+`neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
+Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
+for explicit column bindings and paired somatic BNDs. Multiple samples use
+separate declarations, including samples of the same patient.
 
 For a real analysis, explicitly configure desired lengths, for example:
 

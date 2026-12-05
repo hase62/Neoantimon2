@@ -17,14 +17,14 @@ one genotype per subject across its samples.
 
 See the [four executable multi-patient/multi-sample examples](multi-sample-examples.md)
 for complete declarations, offline setup and sample-specific result selection.
-Multiple separately bound single-sample VCFs can be processed in one project;
-this does not enable multiple sample columns inside a VCF or automatically
-create longitudinal summaries.
+Each VCF input binds one sample. The current [standard workflow](standard-workflow.md)
+also permits one explicitly selected column from a multi-sample VCF for each
+input record. Longitudinal summaries require their own configuration.
 
 Each `inputs` record needs `input_id`, `input_role`, `sample_id` and `path`.
 `sample_id` must belong to the project. `input_id` is a unique instance label;
 `input_role` chooses the actual parser/meaning. Optional `version` records the
-provider/parser release; fusion/splice and long-read inputs require it. Optional
+provider/parser release. Paired BND, fusion/splice, long-read and supplied sequence extensions require it. Optional
 file checksum is `list(algorithm = "sha256", scope = "file", value = ...)`, with
 64 lowercase hexadecimal characters. Source-specific configuration records may
 instead accept a plain SHA256 string; follow the relevant format.
@@ -79,18 +79,22 @@ primary profile for a new analysis.
 | Input | Requirement / format | Computation and missingness |
 | --- | --- | --- |
 | Somatic variants | For the ordinary somatic example: `somatic_vcf`; VCF plain/gzip, explicit sample binding | Native REF validation, small-variant normalization, phase/reconstruction; no event input yields a failed ordinary production run |
+| Paired somatic breakends | `somatic_sv_vcf`; explicit caller version and sample binding | SAVANA or compatible reciprocal paired BNDs. Compatible transcript/ORF reconstructions are structural hypotheses. See [paired breakends](standard-workflow.md#paired-breakends). |
 | Germline variants | Optional `germline_vcf`; same reference/sample semantics, genotype/phase retained | Germline context can affect reconstruction and comparison; absence does not mean a fully observed germline genome |
 | MAF | `somatic_maf` / `germline_maf`; named coordinates/alleles, optional declared build/sample | Imported alleles are reference-validated; imported consequence labels do not replace selected reference reconstruction |
 | ANNOVAR output | `somatic_annovar` / `germline_annovar`; TSV `Chr`, `Start`, `End`, `Ref`, `Alt` | Import only; no ANNOVAR installation/execution. Indels require REF-validatable anchor/interval semantics; `Ref=0` is rejected |
 | VEP output | `somatic_vep` / `germline_vep`; supported named-coordinate/allele table | Import only; not general automatic VEP execution |
 | Other event representations | `canonical_events`, `germline_snp_table`, `somatic_bnd_table`, `sequence_fragment`, `sequence_entire_region` | Dedicated parsers, not arbitrary free-form inputs. BND/SV retention does not guarantee peptide reconstruction; sequence provenance/coverage limits remain explicit |
+| Nucleic acid fragments and reference scans | `nucleic_acid_fragment` / `transcript_scan`; explicit format or source version | Declared orientation, frame and reference comparison/scan. See [fragment and scan contracts](standard-workflow.md#supplied-fragments-transcript-scans-and-optional-evidence). |
 | Supplied peptide sequences | `peptide_fasta` | Plain/gzip multiline FASTA; each full record is one supplied peptide. Uses configured Class I/II candidate lengths and assigned HLA without slicing, translation or inferred molecular support. See [FASTA and candidate review](candidate-review-and-reference-percentiles.md). |
 | HLA declaration | Needed to create peptide–presenter candidates; `hla = list("subject-1" = c(...))` | Literal declared alleles normalized to supported presenter identities; no typing inference. Omitted/unresolved HLA can yield no candidates despite retained events/origins |
 
 The supported VCF has standard `#CHROM POS ID REF ALT QUAL FILTER INFO` fields;
-when a sample column exists it must match the bound `sample_id`. Multi-sample
-VCFs are rejected: supply a separately selected single-sample input. Number=A/R
-fields preserve their selected ALT relation. See the [VCF scope and compatibility suite](vcf-compatibility.md)
+For a single sample column, its label must match `sample_id` or the explicit
+`vcf_sample_id`. A different label or a multi-sample VCF requires both
+`vcf_sample_id` and `binding_reason` in the current standard workflow.
+A sites-only VCF uses the file-to-sample binding without a genotype column.
+Number=A/R fields preserve their selected ALT relation. See the [VCF scope and compatibility suite](vcf-compatibility.md)
 for genotype selection, missingness, parser limits and reproducible public-input tests. GT/PS and PID/PGT phase evidence are
 source/sample/contig-scoped; missing/conflicting phase is not resolved by guessing.
 Declarations of reference/contig build and contig length must match the selected
