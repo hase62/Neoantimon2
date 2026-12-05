@@ -589,11 +589,18 @@ event_parse_sequence <- function(project, input) {
 
 event_parse_vep <- function(project, input, reference) {
   con <- reference_connection(input$resolved_path); on.exit(close(con))
-  header <- strsplit(readLines(con, n = 1L, warn = FALSE), "\t", fixed = TRUE)[[1L]]
+  header <- readLines(con, n = 1L, warn = FALSE)
+  line_number <- length(header)
+  while (length(header) && startsWith(header, "##")) {
+    header <- readLines(con, n = 1L, warn = FALSE)
+    line_number <- line_number + length(header)
+  }
+  fields <- strsplit(sub("^#", "", header), "\t", fixed = TRUE)
+  header <- unlist(fields, use.names = FALSE)
   required <- c("Uploaded_variation", "Location", "Allele", "Consequence")
   if (anyDuplicated(header) || length(setdiff(required, header)))
     stop("Unsupported VEP table: required columns missing")
-  rows <- list(); n <- 0L; line_number <- 1L
+  rows <- list(); n <- 0L
   repeat {
     chunk <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(chunk)) break

@@ -317,7 +317,9 @@ environment, real model directory and full version in the YAML. Configure BA
 with `mhc1_binding` and `options.affinity_only: true`; use
 `mhc1_presentation` for BA and presentation. MHCflurry presentation is a
 separate result from DTU EL. To add the upstream VEP table, declare
-`somatic_vep` or `germline_vep` with its sample and schema. To add measured
+`somatic_vep` or `germline_vep` with its sample and caller version. Use VEP's
+`--tab` output and the [required fields and reference bindings](inputs.md#genomic-and-hla-input).
+To add measured
 DNA/RNA counts, expression, FACETS segments, purity, CCF, or LOH, use
 `core.somatic_evidence.sources` with each source kind, sample, path and
 provenance. For optional paper-method numeric priorities with external WT
