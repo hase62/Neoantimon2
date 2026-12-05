@@ -1,8 +1,10 @@
 # A retained low-coordinate flank is traversed forward when leaving a
 # breakend and backward when entering it. Insertions below are stored in
 # the direction of traversal from the local record to its mate.
-source_bnd_alt <- function(alt, ref) {
-  m <- regexec("^([ACGT]*)([][])([^][,:]+):([1-9][0-9]*)\\2([ACGT]*)$", alt,
+source_bnd_alt <- function(alt, ref, severus = FALSE) {
+  alphabet <- if (severus) "ACGTN" else "ACGT"
+  position <- if (severus) "(0|[1-9][0-9]*)" else "([1-9][0-9]*)"
+  m <- regexec(paste0("^([", alphabet, "]*)([][])([^][,:]+):", position,"\\2([", alphabet, "]*)$"), alt,
     perl = TRUE)
   p <- regmatches(alt, m)[[1L]]
   if (!length(p) || nzchar(p[[2L]]) == nzchar(p[[6L]])) return(NULL)
@@ -15,6 +17,52 @@ source_bnd_alt <- function(alt, ref) {
     local_low = local_low, mate_low = p[[3L]] == "]",
     insertion = if (local_low || !nzchar(insertion)) insertion else
       reconstruction_reverse_complement(insertion))
+}
+
+# Severus 1.7 writes interbase BAM boundaries. The retained lower flank
+# ends at the boundary's 1-based position. The higher flank starts one later.
+source_bnd_anchor <- function(row, alt, reference, severus) {
+  pos <- row$pos
+  if (severus && !alt$local_low && !is.na(pos)) pos <- pos + 1
+  contig <- match(row$contig, reference$fai$contig)
+  if (is.na(contig) || is.na(pos) || pos < 1 || pos > reference$fai$length[[contig]])
+    return(list(reason = "BREAKEND_OUTSIDE_REFERENCE"))
+  base <- event_reference_fetch(reference, row$contig, pos, pos)
+  if (!grepl("^[ACGT]$", base)) return(list(reason = "UNRESOLVED_REFERENCE_ANCHOR"))
+  if (row$ref != base && !(severus && row$ref == "N"))
+    return(list(reason = "REFERENCE_ANCHOR_MISMATCH"))
+  list(contig = row$contig, reported_position = row$pos, reported_ref = row$ref,
+    position = as.integer(pos), reference_base = base, reference_build = reference$assembly,
+    coordinate_basis = if (severus) "SEVERUS_INTERBASE" else "VCF_ANCHOR")
+}
+
+source_severus_insertion <- function(a, b, p, q) {
+  # The writer copies the same read-derived INSSEQ into both mates, without
+  # tying the read traversal to the ordered endpoints. Only an invariant
+  # sequence has a determined orientation from these records alone.
+  values <- lapply(list(a$info, b$info), function(info) {
+    length <- info$INSLEN
+    sequence <- info$INSSEQ
+    if (is.null(length) && is.null(sequence)) return(list(length = 0L, sequence = ""))
+    if (!is.character(length) || !grepl("^[1-9][0-9]*$", length))
+      return(list(reason = "INVALID_SEVERUS_INSERTION_LENGTH"))
+    length <- suppressWarnings(as.integer(length))
+    if (is.na(length)) return(list(reason = "INVALID_SEVERUS_INSERTION_LENGTH"))
+    if (is.null(sequence) || identical(sequence, "."))
+      return(list(reason = "INSERTION_SEQUENCE_UNAVAILABLE"))
+    if (!is.character(sequence) || !grepl("^[ACGT]+$", sequence) || nchar(sequence) != length)
+      return(list(reason = "INVALID_SEVERUS_INSERTION_SEQUENCE"))
+    list(length = length, sequence = sequence)
+  })
+  if (nzchar(p$insertion) || nzchar(q$insertion))
+    return(list(reason = "UNSUPPORTED_SEVERUS_ALT_INSERTION"))
+  for (value in values) if (!is.null(value$reason)) return(value)
+  if (!identical(values[[1L]], values[[2L]]))
+    return(list(reason = "INCONSISTENT_INSERTION"))
+  sequence <- values[[1L]]$sequence
+  if (nzchar(sequence) && sequence != reconstruction_reverse_complement(sequence))
+    return(list(reason = "SEVERUS_INSERTION_ORIENTATION_UNRESOLVED"))
+  list(sequence = sequence)
 }
 
 source_bnd_rows <- function(input, reference) {
@@ -48,26 +96,34 @@ source_bnd_rows <- function(input, reference) {
       stop("SV VCF contig length mismatch: ", d$ID)
   }
   caller_header <- grep("^##(source|SAVANA|savana)", meta, value = TRUE)
+  severus_header <- grep("^##source=Severus", caller_header, value = TRUE)
+  severus <- length(severus_header) > 0L
+  if (severus && (!identical(severus_header, "##source=Severus_v1.7") ||
+      !identical(sub("^v", "", input$version), "1.7")))
+    stop("Severus requires the supported 1.7 source header and declared caller version")
+  if (severus && (is.na(column) || is.null(input$vcf_sample_id)))
+    stop("Severus requires explicit selection of the tumor VCF column and its binding reason")
   savana <- any(grepl("savana", caller_header, ignore.case = TRUE))
-  provider <- if (savana) "SAVANA" else "paired_breakend_vcf"
+  provider <- if (severus) "Severus" else if (savana) "SAVANA" else "paired_breakend_vcf"
   hash <- digest::digest(file = input$resolved_path, algo = "sha256", serialize = FALSE)
   rows <- lapply(seq_along(lines)[seq_along(lines) > h], function(i) {
     f <- strsplit(lines[[i]], "\t", fixed = TRUE)[[1L]]
     if (length(f) != length(header) || any(!nzchar(f))) stop("Malformed SV VCF row ", i)
     info <- event_vcf_info_map(f[[8L]])
-    gt <- if (is.na(column)) NULL else event_vcf_format(list(keys = f[[9L]],
-      sample = f[[column]]))$GT
+    format <- if (is.na(column)) NULL else event_vcf_format(list(keys = f[[9L]],
+      sample = f[[column]]))
+    gt <- format$GT
     list(line = i, contig = f[[1L]], pos = suppressWarnings(as.integer(f[[2L]])),
       id = f[[3L]], ref = f[[4L]], alt = f[[5L]], filter = f[[7L]], info = info,
-      gt = gt, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
+      gt = gt, format = format, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
   })
   ids <- split(seq_along(rows), vapply(rows, `[[`, "", "id"))
   valid <- function(r) {
     type <- if (is.null(r$info$SVTYPE)) r$info$SV_TYPE else r$info$SVTYPE
-    if (grepl("^<", r$alt) || (!is.null(type) && !identical(type, "BND")))
-      return("UNSUPPORTED_SV_TYPE")
     if (startsWith(r$alt, ".") || endsWith(r$alt, "."))
       return("UNPAIRED_BREAKEND")
+    if (grepl("^<", r$alt) || (!is.null(type) && !identical(type, "BND")))
+      return("UNSUPPORTED_SV_TYPE")
     if (r$filter != "PASS") return("FILTER_EXCLUDED")
     if (!is.null(r$info$IMPRECISE) || any(vapply(r$info[c("CIPOS", "CIEND")],
         function(x) !is.null(x) && !identical(x, "0,0"), TRUE)))
@@ -79,16 +135,31 @@ source_bnd_rows <- function(input, reference) {
         as.numeric(reads) < 1)) return("INSUFFICIENT_TUMOR_SUPPORT")
     if (!is.null(r$info$CLASS) && !identical(r$info$CLASS, "SOMATIC"))
       return("CLASSIFICATION_EXCLUDED")
-    if (is.na(r$pos) || r$pos < 1L || !grepl("^[ACGT]$", r$ref))
+    if (severus) {
+      if (is.null(r$info$PRECISE)) return("BREAKEND_PRECISION_UNDECLARED")
+      if (is.null(r$gt)) return("GENOTYPE_ALT_NOT_CONFIRMED")
+      counts <- r$format[c("DR", "DV")]
+      if (!all(vapply(counts, function(x) is.character(x) && grepl("^[0-9]+$", x) &&
+          is.finite(as.numeric(x)), TRUE))) return("INVALID_SEVERUS_READ_SUPPORT")
+      if (as.numeric(counts$DV) < 1) return("INSUFFICIENT_TUMOR_SUPPORT")
+      fractions <- c(r$format$VAF, strsplit(if (is.null(r$format$hVAF)) "" else
+        r$format$hVAF, ",", fixed = TRUE)[[1L]])
+      fractions <- suppressWarnings(as.numeric(fractions))
+      if (length(fractions) != 4L || any(!is.finite(fractions) | fractions < 0 | fractions > 1))
+        return("INVALID_SEVERUS_ALLELE_FRACTION")
+    }
+    if (is.na(r$pos) || r$pos < if (severus) 0L else 1L)
+      return("INVALID_REFERENCE_ANCHOR")
+    if (!grepl(if (severus) "^[ACGTN]$" else "^[ACGT]$", r$ref))
       return("INVALID_REFERENCE_ANCHOR")
     contig <- match(r$contig, reference$fai$contig)
     if (is.na(contig) || r$pos > reference$fai$length[[contig]])
       return("BREAKEND_OUTSIDE_REFERENCE")
-    if (event_reference_fetch(reference, r$contig, r$pos, r$pos) != r$ref)
+    if (!severus && event_reference_fetch(reference, r$contig, r$pos, r$pos) != r$ref)
       return("REFERENCE_ANCHOR_MISMATCH")
     NULL
   }
-  record <- function(a, b = NULL, structure = NULL, reason = NULL) {
+  record <- function(a, b = NULL, structure = NULL, reason = NULL, anchors = NULL) {
     artifact <- list(input_id = input$input_id, sha256 = hash)
     lines <- c(a$line, b$line)
     raw <- lapply(Filter(Negate(is.null), list(a, b)), function(r)
@@ -97,7 +168,7 @@ source_bnd_rows <- function(input, reference) {
     if (is.null(structure)) structure <- list(sample_id = input$sample_id,
       reference_build = reference$assembly, source_type = "breakend",
       contig = a$contig, position = a$pos)
-    list(source_type = structure$source_type,
+    out <- list(source_type = structure$source_type,
       source_event_id = if (is.null(reason)) source_id("bnd_fusion_event_id", structure) else
         source_id("unresolved_breakend_id", list(observation = obs)),
       structure = structure, observation_id = obs, provider = provider,
@@ -113,11 +184,19 @@ source_bnd_rows <- function(input, reference) {
       mapping_status = if (is.null(reason)) "PENDING" else reason,
       observed_status = if (is.null(reason)) "STRUCTURAL_HYPOTHESIS" else reason,
       tumor_specificity = "normal_not_evaluated")
+    if (severus) {
+      out$support <- list(tumor_reads = a$format$DV, tumor_ref_reads = a$format$DR,
+        tumor_af = a$format$VAF, tumor_haplotype_af = a$format$hVAF,
+        tumor_genotype = a$format$GT, mate_sample_format = b$format)
+      out$reference_anchors <- anchors
+    }
+    out
   }
+  mate_id <- function(r) if (severus) r$info$MATE_ID else r$info$MATEID
   lapply(rows, function(a) {
     reason <- valid(a)
     if (!is.null(reason)) return(record(a, reason = reason))
-    mate <- a$info$MATEID
+    mate <- mate_id(a)
     if (a$id != "." && length(ids[[a$id]]) != 1L)
       return(record(a, reason = "DUPLICATE_BREAKEND_ID"))
     if (a$id == "." || !is.character(mate) || mate == "." || grepl(",", mate) ||
@@ -126,23 +205,42 @@ source_bnd_rows <- function(input, reference) {
     b <- rows[[ids[[mate]]]]
     reason <- valid(b)
     if (!is.null(reason)) return(record(a, b, reason = paste0("MATE_", reason)))
-    p <- source_bnd_alt(a$alt, a$ref)
-    q <- source_bnd_alt(b$alt, b$ref)
+    p <- source_bnd_alt(a$alt, a$ref, severus)
+    q <- source_bnd_alt(b$alt, b$ref, severus)
     if (is.null(p) || is.null(q)) return(record(a, b, reason = "UNSUPPORTED_BREAKEND_ALT"))
-    if (a$id == b$id || !identical(b$info$MATEID, a$id) ||
+    if (a$id == b$id || !identical(mate_id(b), a$id) ||
         p$contig != b$contig || q$contig != a$contig ||
         !identical(p$position, b$pos) || !identical(q$position, a$pos) ||
         p$mate_low != q$local_low || q$mate_low != p$local_low)
       return(record(a, b, reason = "INCONSISTENT_MATE"))
-    reverse <- if (nzchar(q$insertion)) reconstruction_reverse_complement(q$insertion) else ""
-    if (!identical(p$insertion, reverse))
-      return(record(a, b, reason = "INCONSISTENT_INSERTION"))
+    if (severus) {
+      signs <- function(x) paste0(if (x$local_low) "+" else "-", if (x$mate_low) "+" else "-")
+      if (!identical(a$info$STRANDS, signs(p)) || !identical(b$info$STRANDS, signs(q)))
+        return(record(a, b, reason = "INCONSISTENT_BREAKEND_STRANDS"))
+    }
+    left <- source_bnd_anchor(a, p, reference, severus)
+    right <- source_bnd_anchor(b, q, reference, severus)
+    anchors <- if (severus) list(local = left, mate = right) else NULL
+    if (!is.null(left$reason) || !is.null(right$reason))
+      return(record(a, b, reason = if (is.null(left$reason)) right$reason else left$reason,
+        anchors = anchors))
+    if (severus) {
+      insertion <- source_severus_insertion(a, b, p, q)
+      if (!is.null(insertion$reason))
+        return(record(a, b, reason = insertion$reason, anchors = anchors))
+      insertion <- insertion$sequence
+    } else {
+      reverse <- if (nzchar(q$insertion)) reconstruction_reverse_complement(q$insertion) else ""
+      if (!identical(p$insertion, reverse))
+        return(record(a, b, reason = "INCONSISTENT_INSERTION"))
+      insertion <- p$insertion
+    }
     structure <- list(sample_id = input$sample_id, reference_build = reference$assembly,
       source_type = "fusion", evidence_type = "STRUCTURAL_HYPOTHESIS",
-      left = list(contig = a$contig, position = a$pos, strand = if (p$local_low) "+" else "-"),
-      right = list(contig = b$contig, position = b$pos, strand = if (q$local_low) "-" else "+"),
+      left = list(contig = a$contig, position = left$position, strand = if (p$local_low) "+" else "-"),
+      right = list(contig = b$contig, position = right$position, strand = if (q$local_low) "-" else "+"),
       genes = list(list(name = "UNRESOLVED"), list(name = "UNRESOLVED")),
-      insertion = p$insertion)
-    record(a, b, structure)
+      insertion = insertion)
+    record(a, b, structure, anchors = anchors)
   })
 }

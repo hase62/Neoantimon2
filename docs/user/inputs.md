@@ -79,7 +79,7 @@ primary profile for a new analysis.
 | Input | Requirement / format | Computation and missingness |
 | --- | --- | --- |
 | Somatic variants | For the ordinary somatic example: `somatic_vcf`; VCF plain/gzip, explicit sample binding | Native REF validation, small-variant normalization, phase/reconstruction; no event input yields a failed ordinary production run |
-| Paired somatic breakends | `somatic_sv_vcf`; explicit caller version and sample binding | SAVANA or compatible reciprocal paired BNDs. Compatible transcript/ORF reconstructions are structural hypotheses. See [paired breakends](standard-workflow.md#paired-breakends). |
+| Paired somatic breakends | `somatic_sv_vcf`; explicit caller version and sample binding | SAVANA, Severus 1.7 or compatible reciprocal paired BNDs. Compatible transcript/ORF reconstructions are structural hypotheses. See [paired breakends](standard-workflow.md#paired-breakends). |
 | Germline variants | Optional `germline_vcf`; same reference/sample semantics, genotype/phase retained | Germline context can affect reconstruction and comparison; absence does not mean a fully observed germline genome |
 | MAF | `somatic_maf` / `germline_maf`; named coordinates/alleles, optional declared build/sample | Imported alleles are reference-validated; imported consequence labels do not replace selected reference reconstruction |
 | ANNOVAR output | `somatic_annovar` / `germline_annovar`; TSV `Chr`, `Start`, `End`, `Ref`, `Alt` | Import only; no ANNOVAR installation/execution. Indels require REF-validatable anchor/interval semantics; `Ref=0` is rejected |
@@ -106,6 +106,9 @@ for example `HLA-DRA*01:01~HLA-DRB1*04:01` or a supplied DQ/DP pair. A beta chai
 alone does not infer an alpha chain or cis/trans pairing. Expression suffixes and
 typing ambiguity must not be silently erased. A molecularly resolved presenter
 can still be unsupported by a particular predictor's narrower scope.
+
+In the standard CLI, configured native predictors assess eligible SNV mutant–WT
+pairs with one shared predictor run per request. See [SNV pair predictions](standard-workflow.md#snv-mutant-and-wild-type-predictions).
 
 ## Optional evidence and source extensions
 

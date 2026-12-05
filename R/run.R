@@ -34,7 +34,7 @@ default_runtime_adapter <- function(project) {
       }
       prediction_input$candidates <- candidates[!duplicated(ids)]
     }
-    prediction_stage_run(project, prediction_input)
+    prediction_stage_run(project, prediction_input, snapshot$events)
     somatic <- somatic_stage_run(project, snapshot$events, peptide)
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
     mutate_manifest(project, function(m) {

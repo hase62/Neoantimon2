@@ -31,16 +31,18 @@ if {class_ii}:
 else:
     print("Pos HLA Peptide Score_EL %Rank_EL Score_BA Aff(nM) %Rank_BA")
 for index, peptide in enumerate(peptides, 1):
+    if peptide in {omitted!r}:
+        continue
     core = " 0 " + peptide[:9] if {class_ii} else ""
     print(f"{{index}} {{allele}} {{peptide}}{{core}} 0.5 1.2 0.42 123.0 {rank}")
 """
 
-def mock_archive(path, program, version, class_ii, rank="2.0"):
+def mock_archive(path, program, version, class_ii, rank="2.0", omitted=()):
     files = {
         program: LAUNCHER,
         "mock-provider": PROVIDER.format(
             program=program, version=version, file_option="-f" if class_ii else "-p",
-            class_ii=class_ii, rank=rank,
+            class_ii=class_ii, rank=rank, omitted=omitted,
         ).encode(),
         "data/version": f"{program} version {version}\n".encode(),
     }

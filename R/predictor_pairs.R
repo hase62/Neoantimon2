@@ -1,0 +1,104 @@
+# A comparison query uses the existing predictor adapter. Its ID is never
+# materialized as a biological candidate.
+predictor_comparison_query <- function(candidate, sequence, id, origins) {
+  candidate$candidate_id <- id
+  candidate$sample_peptide_id <- id
+  candidate$ligand_sequence <- sequence
+  candidate$peptide_sequence <- sequence
+  candidate$origin_ids <- as.list(origins)
+  candidate
+}
+
+snv_pair_plan <- function(candidates, origins, events, task) {
+  class <- if (startsWith(task, "mhc2_")) "II" else "I"
+  candidates <- Filter(function(c) c$hla_class == class, candidates)
+  by_origin <- stats::setNames(origins, vapply(origins, `[[`, "", "origin_id"))
+  somatic <- Filter(function(e) e$event_role == "somatic", events)
+  by_event <- stats::setNames(somatic, vapply(somatic, `[[`, "", "event_id"))
+  queries <- list()
+  pairs <- list()
+  for (candidate in candidates) for (oid in unlist(candidate$origin_ids)) {
+    origin <- by_origin[[oid]]
+    ids <- unlist(origin$phase_causal_event_ids)
+    if (!length(ids)) ids <- unlist(origin$source_event_ids)
+    if (!length(ids)) next
+    snvs <- ids[vapply(ids, function(id) identical(by_event[[id]]$event_type, "SNV"), TRUE)]
+    if (!length(snvs)) next
+    wt <- origin$wt_peptide_sequence
+    mutant <- candidate$ligand_sequence
+    reason <- if (length(ids) != 1L) "COMPOUND_SOMATIC_ORIGIN" else
+      if (!isTRUE(peptide_phase_resolved(origin$peptide_phase_status)))
+        "PEPTIDE_PHASE_UNRESOLVED" else
+      if (is.null(wt) || nchar(wt) != nchar(mutant) || identical(wt, mutant))
+        "NO_DISTINCT_EQUAL_LENGTH_WT" else NULL
+    query_id <- NULL
+    if (is.null(reason)) {
+      query_id <- paste0("snv-wt:", infra_hash(list(context = candidate$analysis_context,
+        sample = candidate$sample_id, sequence = wt, hla = candidate$mhc_key)))
+      query <- queries[[query_id]]
+      if (is.null(query)) query <- predictor_comparison_query(candidate, wt, query_id, character())
+      query$origin_ids <- as.list(sort(unique(c(unlist(query$origin_ids), oid)), method = "radix"))
+      queries[[query_id]] <- query
+    }
+    pairs[[length(pairs) + 1L]] <- list(candidate_id = candidate$candidate_id,
+      origin_id = oid, sample_id = candidate$sample_id, mhc_key = candidate$mhc_key,
+      somatic_event_ids = as.list(ids), mutant_sequence = mutant,
+      wild_type_sequence = wt, wild_type_query_id = query_id,
+      wild_type_basis = if (length(origin$germline_context_ids))
+        "PATIENT_NORMAL_RECONSTRUCTION" else "REFERENCE_BASED_NORMAL",
+      wild_type_source = origin$normal_sequence_ref,
+      germline_context_ids = origin$germline_context_ids,
+      wild_type_mapping = origin$wt_comparison_status, reason = reason)
+  }
+  list(pairs = pairs, queries = unname(queries))
+}
+
+snv_pair_evidence <- function(pairs, result) {
+  ids <- function(x) vapply(x, function(row) {
+    if (is.null(row$candidate_id)) "" else row$candidate_id
+  }, "")
+  by_query <- split(result$evidence, ids(result$evidence))
+  by_status <- split(result$statuses, ids(result$statuses))
+  expected <- c("BA_nM", "BA_rank", if (result$provider %in% c("netmhcpan", "netmhciipan"))
+    c("EL_score", "EL_rank"))
+  read_side <- function(query_id) {
+    scores <- Filter(function(row) row$metric %in% expected, by_query[[query_id]])
+    metrics <- vapply(scores, `[[`, "", "metric")
+    statuses <- by_status[[query_id]]
+    reasons <- unique(vapply(statuses, `[[`, "", "reason"))
+    state <- if (all(expected %in% metrics) && !length(reasons)) "SUCCESS" else
+      if (length(scores)) "PARTIAL_SUCCESS" else
+      if (any(vapply(statuses, function(s) s$status == "unsupported", TRUE)))
+        "UNSUPPORTED" else "FAILED"
+    if (state != "SUCCESS" && !length(reasons))
+      reasons <- "REQUIRED_SCORE_MISSING"
+    list(status = state, reasons = as.list(reasons), scores = scores)
+  }
+  lapply(pairs, function(pair) {
+    pair$prediction_run_id <- result$run_id
+    pair$provider <- result$provider
+    pair$task <- result$task
+    pair$predictor_version <- result$predictor_version
+    pair$model_version <- result$model_version
+    if (!is.null(pair$reason)) {
+      pair$status <- "NOT_EVALUABLE"
+      return(pair)
+    }
+    mutant <- read_side(pair$candidate_id)
+    wt <- read_side(pair$wild_type_query_id)
+    pair$status <- if (mutant$status == "SUCCESS" && wt$status == "SUCCESS") "SUCCESS" else
+      if (length(mutant$scores) || length(wt$scores)) "PARTIAL_SUCCESS" else
+      if (mutant$status == "UNSUPPORTED" || wt$status == "UNSUPPORTED") "UNSUPPORTED" else "FAILED"
+    for (side in c("mutant", "wild_type")) {
+      value <- if (side == "mutant") mutant else wt
+      pair[[paste0(side, "_status")]] <- value$status
+      pair[[paste0(side, "_reasons")]] <- value$reasons
+      pair[[paste0(side, "_evidence")]] <- lapply(value$scores, function(row)
+        row[c("metric", "unit", "task", "raw_score", "raw_output_ref",
+              "raw_row_index", "predictor_column")])
+      for (row in value$scores)
+        pair[[paste0(side, "_", row$metric)]] <- row$raw_score
+    }
+    pair
+  })
+}

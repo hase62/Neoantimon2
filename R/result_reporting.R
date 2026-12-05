@@ -585,6 +585,13 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
   if(is.null(raw))raw<-somatic_read_sidecar(project)$raw
   out<-report_construct(graph,native,runs,external,raw,yield_plan,candidate_id,
     external_channels,reference,endpoint,assay)
+  if (any(vapply(runs, function(run) !is.null(run$snv_pairs), TRUE))) {
+    pairs <- unlist(lapply(runs, `[[`, "snv_pairs"), recursive = FALSE)
+    pairs <- Filter(function(row) row$candidate_id %in% out$tables$pmhc_candidates$candidate_id, pairs)
+    out$tables$snv_prediction_pairs <- report_frame(pairs,
+      c("candidate_id", "origin_id", "status", "reason", "mutant_sequence",
+        "wild_type_sequence", "mhc_key", "prediction_run_id"))
+  }
   declared_source <- Filter(function(i) i$input_role %in%
     c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
   if (length(declared_source)) {

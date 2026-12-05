@@ -12,7 +12,9 @@ home directory, development library or hidden environment variable is required.
 For a checkout with `scripts/neoantimon2`, use the
 [standard workflow](../user/standard-workflow.md) and
 [standard YAML](../../config/standard-workflow.example.yaml) for small
-variants, paired somatic breakends and explicit sequence inputs. Use
+variants, paired somatic breakends from SAVANA or Severus 1.7 and explicit sequence inputs.
+For native predictions, inspect the saved [SNV pair report](../user/standard-workflow.md#snv-mutant-and-wild-type-predictions)
+when reviewing normal-side comparison evidence. Use
 `prepare`, `preflight`, `run` and `reopen` with that YAML. Preserve source
 VCF sample labels and record any explicit binding and its basis.
 If HLA is unavailable, explicit `sequence_only` mode keeps the Origins.

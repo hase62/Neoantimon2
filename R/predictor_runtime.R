@@ -15,17 +15,20 @@ predictor_run_identity <- function(prepared, options = list()) {
   inputs <- lapply(prepared$candidates, function(x) list(candidate_id=x$candidate_id,
     peptide_id=x$sample_peptide_id, sequence=x$ligand_sequence, presenter=x$mhc_key,
     analysis_context=x$analysis_context, sample_id=x$sample_id))
-  paste0("predictor-run-", infra_hash(list(candidates=inputs, provider=prepared$provider,
+  identity <- list(candidates=inputs, provider=prepared$provider,
     requested_task=prepared$task, predictor_version=cap$predictor_version,
     model_version=cap$model_version, model_identity=cap$model_identity,
     executable_checksum=cap$executable_checksum, availability=cap$availability_status,
     adapter_version=predictor_adapter_version(),
-    evidence_schema_version=predictor_evidence_schema_version(), options=options)))
+    evidence_schema_version=predictor_evidence_schema_version(), options=options)
+  if (!is.null(prepared$snv_pairs)) identity$snv_pairs <- prepared$snv_pairs
+  paste0("predictor-run-", infra_hash(identity))
 }
 
 predictor_options_validate <- function(provider, task, options) {
   if (!is.list(options)) stop("predictor options must be a record")
-  strict_keys(options,c("affinity_only","timeout_seconds","retry_token"),"predictor options")
+  strict_keys(options,c("affinity_only","timeout_seconds","retry_token","snv_pairs"),"predictor options")
+  if (!is.null(options$snv_pairs)) setup_flag(options$snv_pairs, "snv_pairs")
   if (!is.null(options$affinity_only)) {
     if (!is.logical(options$affinity_only) || length(options$affinity_only)!=1L ||
         is.na(options$affinity_only)) stop("Invalid affinity_only")
@@ -70,8 +73,9 @@ predictor_output_record <- function(project, run_id) {
 }
 
 predictor_fingerprints <- function(project, prepared, options) checkpoint_fingerprints(
-  inputs=list(peptide_artifact=peptide_stage_output(project),
+  inputs=c(list(peptide_artifact=peptide_stage_output(project),
     candidates=lapply(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
+    if (!is.null(prepared$snv_pairs)) list(snv_pairs=prepared$snv_pairs)),
   config=list(provider=prepared$provider, task=prepared$task, options=options,
     adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version()),
@@ -191,6 +195,13 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     commands=commands, raw_artifacts=artifacts, adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(),
     options=options),normalized)
+  if (!is.null(prepared$snv_pairs)) {
+    result$snv_pairs <- snv_pair_evidence(prepared$snv_pairs, result)
+    native <- function(id) is.null(id) || !startsWith(id, "snv-wt:")
+    result$candidate_ids <- Filter(native, result$candidate_ids)
+    for (field in c("evidence", "core_evidence", "statuses"))
+      result[[field]] <- Filter(function(row) native(row$candidate_id), result[[field]])
+  }
   predictor_validate_result(result)
   saveRDS(result,file.path(temp,"result.rds"),version=3L)
   writeLines(digest::digest(file=file.path(temp,"result.rds"),algo="sha256",
@@ -199,14 +210,18 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   result
 }
 
-prediction_stage_run <- function(project, peptide_result) {
+prediction_stage_run <- function(project, peptide_result, events = list()) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
   out <- list()
   for (request in policy) {
     cap <- predictor_capability(request$provider,request$executable,request$model_path)
-    prepared <- predictor_prepare(peptide_result$candidates,request$provider,request$task,cap)
+    candidates <- peptide_result$candidates
     options <- request$options
+    plan <- if (isTRUE(options$snv_pairs))
+      snv_pair_plan(candidates, peptide_result$origins, events, request$task) else NULL
+    prepared <- predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap)
+    if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
     run_id <- predictor_run_identity(prepared,options)
     step <- paste0("prediction_",sub("^predictor-run-","",run_id))
     fp <- predictor_fingerprints(project,prepared,options)

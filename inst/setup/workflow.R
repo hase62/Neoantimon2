@@ -4,7 +4,10 @@ usage <- paste(
   "scripts/neoantimon2 bootstrap [--install-deps]",
   "scripts/neoantimon2 demo-config CONFIG.yaml",
   "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
-  "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml", sep = "\n")
+  "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
+  "somatic_sv_vcf: SAVANA or Severus 1.7 paired BND; bind the tumor column.",
+  "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
+  "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
 if (!length(args) || identical(args, "--help")) {
   cat(usage, "\n")
   quit(status = 0L)
@@ -223,8 +226,10 @@ provider_requests <- function() {
       stop("Declare the installed model_path for ", provider)
     task <- if (!is.null(entry$task)) entry$task else if (provider == "netmhciipan")
       "mhc2_presentation" else "mhc1_presentation"
+    options <- entry$options
+    if (is.null(options$snv_pairs)) options$snv_pairs <- TRUE
     list(request = list(provider = provider, task = task, executable = relative(entry$executable),
-      model_path = relative(entry$model_path), options = entry$options), version = expected,
+      model_path = relative(entry$model_path), options = options), version = expected,
       installation = installation)
   })
 }
@@ -317,8 +322,10 @@ check_predictors <- function(config, providers, smoke) {
 
 prediction_summary <- function(project, results) {
   requests <- project$config$predictors
-  if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list()))
-  if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list()))
+  if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list(),
+    snv_pairs = list(status = "NOT_REQUESTED")))
+  if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list(),
+    snv_pairs = list(status = "NO_CANDIDATES")))
   stored <- internal("somatic_prediction_runs")(project)
   detail <- lapply(requests, function(request) {
     ii <- startsWith(request$task, "mhc2_")
@@ -347,7 +354,15 @@ prediction_summary <- function(project, results) {
   overall <- if (!length(evaluated)) "NO_CANDIDATES" else if (length(evaluated) == 1L)
     evaluated[[1L]] else if (any(evaluated %in% c("SUCCESS", "PARTIAL_SUCCESS")))
       "PARTIAL_SUCCESS" else "FAILED"
-  list(status = overall, requests = detail)
+  pairs <- unlist(lapply(stored, `[[`, "snv_pairs"), recursive = FALSE)
+  pair_states <- table(vapply(pairs, `[[`, "", "status"))
+  pair_status <- if (!any(vapply(stored, function(run) !is.null(run$snv_pairs), TRUE)))
+    "NOT_RECORDED" else if (!length(pairs)) "NO_SNV_ORIGINS" else
+    if (any(names(pair_states) %in% c("FAILED", "UNSUPPORTED", "PARTIAL_SUCCESS")))
+      "INCOMPLETE" else if ("SUCCESS" %in% names(pair_states)) "SUCCESS" else "NOT_EVALUABLE"
+  if (overall == "SUCCESS" && pair_status == "INCOMPLETE") overall <- "PARTIAL_SUCCESS"
+  list(status = overall, requests = detail,
+    snv_pairs = list(status = pair_status, counts = as.list(pair_states)))
 }
 
 phase <- "INPUT_INSUFFICIENT"
@@ -386,6 +401,11 @@ tryCatch({
       status("READY", reference_scope = refs$scope, reference = refs_check,
         predictors = checks)
       quit(status = 0L)
+    }
+    if (dir.exists(project_path)) {
+      saved <- internal("read_manifest")(project_path)$config$predictors
+      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
     }
     phase <- "EXECUTION_FAILED"
     project <- neo_run(declare_project(config, project_path))

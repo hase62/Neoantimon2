@@ -1,0 +1,25 @@
+##fileformat=VCFv4.2
+##source=Severus_v1.7
+##contig=<ID=chrW,length=42>
+##INFO=<ID=MATE_ID,Number=1,Type=String,Description="ID of mate breakend">
+##INFO=<ID=INSLEN,Number=1,Type=Integer,Description="Inserted sequence length">
+##INFO=<ID=INSSEQ,Number=1,Type=String,Description="Inserted sequence">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	severus-normal	severus-tumor
+chrF	15	severus_BND_shared_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_shared_2;INSLEN=24;INSSEQ=ACGTACGTACGTACGTACGTACGT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_shared_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_shared_1;INSLEN=24;INSSEQ=ACGTACGTACGTACGTACGTACGT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrR	37	severus_BND_reverse_1	N	[chrW:3[N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=--;MATE_ID=severus_BND_reverse_2	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_reverse_2	N	[chrR:37[N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=--;MATE_ID=severus_BND_reverse_1	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	14	severus_BND_nearby_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_nearby_2;INSLEN=24;INSSEQ=ACGTACGTACGTACGTACGTACGT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_nearby_2	N	]chrF:14]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_nearby_1;INSLEN=24;INSSEQ=ACGTACGTACGTACGTACGTACGT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_BND_length_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_length_2;INSLEN=24	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_length_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_length_1;INSLEN=24	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_BND_asymmetric_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_asymmetric_2;INSLEN=3;INSSEQ=GCT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_asymmetric_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_asymmetric_1;INSLEN=3;INSSEQ=GCT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_BND_discordant_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_discordant_2;INSLEN=4;INSSEQ=ACGT	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_discordant_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_discordant_1;INSLEN=4;INSSEQ=TGCA	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_BND_badmate_1	N	N[chrW:3[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_badmate_2	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	3	severus_BND_badmate_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_badmate_missing	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_BND_outside_1	N	N[chrW:42[	50	PASS	PRECISE;SVTYPE=BND;STRANDS=+-;MATE_ID=severus_BND_outside_2	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrW	42	severus_BND_outside_2	N	]chrF:15]N	50	PASS	PRECISE;SVTYPE=BND;STRANDS=-+;MATE_ID=severus_BND_outside_1	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_sBND_single	N	N.	50	PASS	PRECISE;SVTYPE=sBND;STRANDS=+	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10
+chrF	15	severus_INS_symbolic	N	<INS>	50	PASS	PRECISE;SVTYPE=INS	GT:VAF:hVAF:DR:DV	./.:0:0,0,0:20:0	0/1:0.40:0,0.40,0:15:10

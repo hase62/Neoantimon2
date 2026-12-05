@@ -23,7 +23,7 @@ Use **main, the latest development version**, for the current tutorials and offl
 viewer. [Record the exact source revision](#choose-a-version) for reproducible use.
 
 1. Open a checkout containing `scripts/neoantimon2`. Record its commit and run the [offline example](docs/user/standard-workflow.md#start-with-an-offline-example).
-2. To verify a local DTU installation with synthetic SNV and BND inputs, follow the [licensed Class I check](docs/user/standard-workflow.md#check-a-licensed-class-i-archive-with-synthetic-inputs).
+2. To verify a local DTU installation, try the [licensed Class I check](docs/user/standard-workflow.md#check-a-licensed-class-i-archive-with-synthetic-inputs) or the [Severus and SNV pair check](docs/user/standard-workflow.md#verify-severus-and-snv-pairs-with-synthetic-inputs).
 3. For your own data, copy the [standard YAML](config/standard-workflow.example.yaml) and follow the [configuration steps](docs/user/standard-workflow.md#prepare-a-real-run). Run `prepare`, `preflight`, `run` and `reopen` with the same YAML. Find the report and status files under `work_dir`.
 
 ## Installation
@@ -130,7 +130,9 @@ Declare sample/patient identity, tumor VCFs, patient HLA and verified
 assembly-compatible reference resources. With the R API, configure them with
 `neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
 Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
-for explicit column bindings and paired somatic BNDs. Multiple samples use
+for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.7.
+The standard prediction workflow evaluates eligible SNV mutant and wild-type
+peptides together. Multiple samples use
 separate declarations, including samples of the same patient.
 
 For a real analysis, explicitly configure desired lengths, for example:

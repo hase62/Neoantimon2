@@ -44,6 +44,15 @@ inputs:
   #   version: Replace with actual caller version
   #   vcf_sample_id: SVTumorColumn
   #   binding_reason: Site manifest identifies SVTumorColumn as tumor-1.
+  # Or add an independent Severus 1.7 somatic VCF for the verified same sample.
+  # - input_id: tumor-severus
+  #   input_role: somatic_sv_vcf
+  #   sample_id: tumor-1
+  #   path: ./inputs/severus_somatic.vcf
+  #   version: '1.7'
+  #   vcf_sample_id: SeverusTumorColumn
+  #   binding_reason: Site manifest identifies SeverusTumorColumn as tumor-1.
+# Predict mode automatically measures eligible SNV mutant and WT pairs.
 # Select only the requested classes. For Class I alone, omit the netmhciipan block
 # and use the verified Class I HLA declaration above; Class II needs a confirmed pair.
 predictors:

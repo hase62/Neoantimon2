@@ -172,7 +172,7 @@ remain in the report even if they yield no peptide.
 
 ## Paired breakends
 
-Use `somatic_sv_vcf` for SAVANA somatic paired BNDs. It can be the only
+Use `somatic_sv_vcf` for SAVANA or Severus 1.7 somatic paired BNDs. It can be the only
 genomic input or accompany a `somatic_vcf`. Keep the original file, caller
 version, sample mapping, and all ALT/REF records. The parser requires
 compatible reciprocal endpoints including MATEID, reference anchors, exact
@@ -191,6 +191,92 @@ observed RNA, expression evidence or a small-variant Native grade. BEDPE and
 insertion FASTA are not used to fill missing BND relationships. The RNA fusion
 and splice adapters have their own input contracts.
 [Source and evidence contracts](source-evidence-and-priorities.md)
+
+### Severus 1.7
+
+Use the original `severus_somatic.vcf` with its `##source=Severus_v1.7` header
+and set the input's `version: '1.7'`. Set `vcf_sample_id` to the verified
+tumor column and give its `binding_reason`, even for a single sampled column.
+Use a distinct input ID for each caller. If SAVANA and Severus describe the
+same tumor, bind both inputs to that one project sample using the verified
+mapping. The canonical fusion uses the normalized retained anchors, sides and
+inserted sequence. Equivalent junctions share hypotheses and candidates while
+preserving each caller's observations. Nearby junctions retain distinct source
+identities and can converge on the same peptide–HLA candidate.
+
+Severus writes interbase alignment boundaries. For the retained lower flank
+the 1-based anchor is the boundary value; for the retained upper flank it is
+the boundary plus one. The pipeline checks reciprocal `MATE_ID`, ALT orientation,
+`STRANDS`, precision, filter and the selected tumor's `GT:VAF:hVAF:DR:DV`.
+A placeholder `N` is resolved from the bound reference FASTA. The report
+preserves the original reference field, coordinates, FASTA anchors and
+sample-specific support. A supplied concrete anchor is checked against FASTA.
+The complete selected input and reference digests are stored in the project.
+
+Severus 1.7 writes the same read-derived `INSSEQ` into both mates. The VCF alone
+does not establish the read traversal relative to the ordered anchors. The
+pipeline inserts a sequence once when its orientation is invariant under
+reverse-complement and both `INSLEN`/`INSSEQ` declarations agree. Other cases
+retain diagnostic reasons such as `INSERTION_SEQUENCE_UNAVAILABLE`,
+`INCONSISTENT_INSERTION` or `SEVERUS_INSERTION_ORIENTATION_UNRESOLVED`.
+BND hypotheses are DNA reconstructions. Unpaired breakends, symbolic SVs and
+unsupported Severus versions remain outside the supported reconstruction path.
+[Severus 1.7 writer at a fixed revision](https://github.com/KolmogorovLab/Severus/blob/7301b90b69b8da2061d3985d8b3428008b352a54/severus/vcf_output.py)
+
+## SNV mutant and wild-type predictions
+
+Predict mode automatically adds eligible SNV WT queries for the configured
+Class I or II provider. With each candidate–Origin link, the pipeline uses
+the existing equal-length normal-side peptide correspondence and phase
+information. An origin whose peptide has a single causal SNV and a resolved
+or invariant peptide window can be compared when its WT sequence is distinct
+and equal in length. An unresolved phase, compound somatic cause, or unavailable
+WT correspondence is recorded as `NOT_EVALUABLE` with its reason. Other
+variant types, including BND-only candidates, do not initiate SNV pair requests.
+
+The same allele and native predictor run applies to both sides. The adapter
+deduplicates physical peptide–HLA requests and keeps each Origin's pair
+mapping. WT comparisons do not add candidate IDs to the biological candidate
+table. `report/snv_prediction_pairs.tsv` records both sequences, HLA,
+candidate and Origin IDs, predictor and run ID, status per side, BA nM and BA
+rank, and DTU EL score and rank. Evidence columns include the native raw file
+and row. The report distinguishes a reference-based normal comparator from a
+patient-normal reconstruction using declared germline context. Either is
+computed from the available inputs; absent germline observations do not establish
+the patient's genotype.
+
+Inspect `status-run.json` and `status-reopen.json` under `prediction.snv_pairs`.
+If a requested and evaluable pair is incomplete, the available scores are saved
+and the standard workflow exits 4. Sequence-only mode marks prediction as
+`NOT_REQUESTED`. Reopening reads saved data and verifies report integrity.
+Completed runs created before this feature remain available for read-only
+reopening. Use a fresh `work_dir` to request new predictions.
+
+## Verify Severus and SNV pairs with synthetic inputs
+
+From the repository root, the verifier generates the standard YAML and runs
+`prepare`, `preflight`, `run` and `reopen`. It checks both sequences and
+their four DTU measures against the raw predictor rows, and verifies the
+reported Origin links, both caller observations and unchanged files on reopen.
+Set `archive` to the licensed local NetMHCpan 4.2f archive for your platform.
+
+```sh
+archive="/absolute/path/to/the/licensed-NetMHCpan-archive.tar.gz"
+check_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-severus-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$check_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_severus_snv.py "$PWD" "$check_root/check" \
+  --netmhcpan "$archive"
+```
+
+An already configured NetMHCIIpan 4.3k directory containing its launcher and
+`data` can be included using `--netmhciipan`. Running without either license
+option tests the software path with a synthetic mock, including single-caller,
+joint and phase-conditional inputs. Open `check/verification.json` and
+`check/mixed/standard.yaml`. The generated YAML points to the private work
+directory holding the saved project, report and status files.
+[Severus fixture](../../tests/fixtures/source/severus_somatic.vcf) ·
+[SAVANA fixture for the same junction](../../tests/fixtures/source/savana-severus-shared.vcf)
 
 ## Supplied fragments, transcript scans and optional evidence
 
@@ -215,9 +301,9 @@ separate result from DTU EL. To add the upstream VEP table, declare
 `somatic_vep` or `germline_vep` with its sample and schema. To add measured
 DNA/RNA counts, expression, FACETS segments, purity, CCF, or LOH, use
 `core.somatic_evidence.sources` with each source kind, sample, path and
-provenance. A WT comparator peptide in an Origin can be exported for
-corresponding predictor runs; standardize the WT scores with the external
-converter contract and supply them to the scoped numeric priority API's
+provenance. For optional paper-method numeric priorities with external WT
+scores, standardize the scores with the external converter contract and supply
+them to the scoped numeric priority API's
 `wild_type_predictions` argument. Check the existing [WT join contract](source-evidence-and-priorities.md) and its
 [sourceable paired BA helper](../../inst/examples/paper-binding.R)
 before interpreting a pair. Missing, conflicting, and measured-zero evidence retain

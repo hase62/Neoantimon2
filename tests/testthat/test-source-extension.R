@@ -696,3 +696,45 @@ test_that("opposite-strand BND introns use the retained annotated exon boundarie
   event$structure$right$position <- 50L
   expect_null(Neoantimon2:::source_fusion_structure(event, left, right, NULL))
 })
+
+test_that("Severus 1.7 recovers oriented anchors and shares the exact SAVANA junction", {
+  sev <- source_fixture_input("severus_somatic.vcf", "somatic_sv_vcf")
+  sev$version <- "1.7"
+  sev$vcf_sample_id <- "severus-tumor"
+  sev$binding_reason <- "Author-declared tumor-to-sample mapping"
+  sav <- source_fixture_input("savana-severus-shared.vcf", "somatic_sv_vcf")
+  sav$vcf_sample_id <- "fixture-tumor"
+  sav$binding_reason <- "Author-declared matching tumor sample"
+  hla <- list("patient-1" = c("HLA-A*02:01", "HLA-DRA*01:01~HLA-DRB1*01:01"))
+  p <- neo_run(source_fixture_project(list(sev, sav), hla = hla))
+  x <- Neoantimon2:::source_read(p)
+  valid <- Filter(function(x) x$observed_status == "STRUCTURAL_HYPOTHESIS", x$observations)
+  expect_length(valid, 8L)
+  matched <- Filter(function(z) z$source_record_id %in% c("SA", "severus_BND_shared_1"), valid)
+  expect_length(unique(vapply(matched, `[[`, "", "source_event_id")), 1L)
+  expect_setequal(vapply(matched, `[[`, "", "provider"), c("SAVANA", "Severus"))
+  s <- Filter(function(z) z$provider == "Severus", matched)[[1L]]
+  expect_identical(s$reference_anchors$mate$reported_position, 3L)
+  expect_identical(s$reference_anchors$mate$position, 4L)
+  expect_identical(s$reference_anchors$mate$reported_ref, "N")
+  expect_identical(s$reference_anchors$mate$reference_base, "A")
+  expect_identical(s$support$tumor_reads, "10")
+  expect_identical(s$support$tumor_af, "0.40")
+  failures <- vapply(x$observations, `[[`, "", "observed_status")
+  expect_true(all(c("INSERTION_SEQUENCE_UNAVAILABLE", "SEVERUS_INSERTION_ORIENTATION_UNRESOLVED",
+    "INCONSISTENT_INSERTION", "INCONSISTENT_MATE", "UNPAIRED_BREAKEND", "UNSUPPORTED_SV_TYPE",
+    "BREAKEND_OUTSIDE_REFERENCE") %in% failures))
+  expected <- Filter(function(h) h$source_event_id == s$source_event_id &&
+    h$status == "TRANSLATED", x$hypotheses)[[1L]]
+  expect_identical(expected$orf$protein, "MKPGKTYVRTYVRKPGKPGKP")
+  expect_identical(expected$orf$frame_state, "in_frame")
+  expect_identical(expected$altered_transcript$junction_nt, c(15L, 39L))
+  expect_true(any(vapply(x$hypotheses, function(h)
+    identical(h$orf$protein, "MKPGKKPGKPGKP"), TRUE)))
+  observed <- neo_results(p)
+  expect_true(all(c("MKPGKTYV", "MKPGKTYVRTYVRKP") %in% observed$ligand_sequence))
+  expect_identical(neo_results(neo_project(path = p$path)), observed)
+  expect_gt(nrow(neo_report_bundle(p)$tables$source_hypotheses), 0L)
+  sev$vcf_sample_id <- "wrong-sample"
+  expect_error(neo_run(source_fixture_project(list(sev), hla = hla)), "explicitly bound sample column")
+})
