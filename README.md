@@ -209,6 +209,25 @@ probabilities. BA, EL and IM scales are not interchangeable and are not combined
 into a universal score. The Registry supplies converters, not predictor engines.
 See the [external contract and offline example](docs/user/external-predictions.md). Optional [reference percentiles for matched external scores](docs/user/candidate-review-and-reference-percentiles.md#optional-local-reference-percentile) remain a separate measurement.
 
+For existing NetMHCpan 4.1b or NetMHCIIpan 3.2 output, use a reviewed converter
+that supports the exact source format and preserves the original score, unit,
+version and query identity. Those two legacy formats require a custom adapter
+under the external contract at the
+[verified Registry revision](https://github.com/hase62/Neoantimon2-Converters/tree/8523eb4525f94f2f3f40a42dcbed575cd74b4d62).
+The legacy indirect-HLA route also requires the
+[strict versioned BA binding contract](docs/user/indirect-autorun.md#legacy-compatibility-and-reopening)
+for candidate and self-scope matching.
+
+## HLA loss of heterozygosity
+
+Use the [LOHHLA workflow](docs/user/inputs.md#lohhla-standalone-and-import) to
+check the standalone environment and import its output. Select an upstream
+revision with extraction intervals for your BAM reference build. The published
+MSKCC example is a legacy-build control. Its allele-level output has been
+verified through import and reload. Standalone coverage computation and reload
+were also checked on prealigned synthetic GRCh38 inputs. Full GRCh38 mapping
+with Novoalign remains unverified.
+
 ## Experimental Yield Estimation
 
 `neo_yield_evidence()` describes experimental-reference evidence for each exact
@@ -344,8 +363,9 @@ Counts retain exact core/orientation/presenter and every source Origin/link.
 Incomplete results expose NULL counts and reasons; DQ/DP are never a pooled risk.
 
 This is not official PIRCHE v4/Frost, PIRCHE-I or B-cell matching, and no clinical
-or official numerical equivalence is established. The [legacy DRB1 autorun](docs/user/indirect-autorun.md)
-remains unchanged, including explicit NetMHCIIpan 3.2 support. The installed
+or official numerical equivalence is established. For a saved NetMHCIIpan 3.2
+result, use the [legacy DRB1 BA contract](docs/user/indirect-autorun.md#legacy-compatibility-and-reopening).
+The installed
 `examples/indirect-class2.R` provides a clearly labeled synthetic mock workflow.
 
 <a id="reproducibility-snapshot"></a>

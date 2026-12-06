@@ -124,7 +124,7 @@ download. Tables preserve observed/raw values and versioned provenance.
 | Fusion | Inputs `star_fusion` / `arriba`; native provider named-column output and explicit `version` | Import breakpoints/support; reconstruct compatible transcript structures/ORFs. No STAR-Fusion/Arriba execution; candidates stay source-specific `NOT_GRADED` |
 | Splice | `splice_structure` plus optional `spliceai_vcf`, `star_junction` evidence | Supplied structure enables reconstruction; SpliceAI/STAR support alone is not a fabricated splice structure |
 | Long-read | `long_read_gtf`, `sqanti3_gtf`, `flair_gtf`, `isoquant_gtf`; matching metadata roles, optional `long_read_fasta` / `long_read_settings` | Import explicit exon structure and version, including FLAIR GTF with bare integer `exon_number`. Reconstruct compatible isoforms/ORFs. Incomplete ends/evidence stay explicit; source-specific `NOT_GRADED` |
-| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import with `hla_loh$sources`. Optional `hla_loh$execution` checks local dependencies and records readiness. Run LOHHLA separately to generate output. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
+| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import with `hla_loh$sources`. Optional `hla_loh$execution` checks local dependencies and records readiness. See [standalone and import](#lohhla-standalone-and-import) for the upstream run. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
 | Processing/stability | `presentation_settings` + `processing_output` | Imports supported MHCflurry/NetChop/NetCTLpan/NetMHCstabpan output. Independent origin/flank or peptide–presenter scope; no automatic real-provider runner |
 | MS ligands | `immunopeptidomics_psm` TSV or `immunopeptidomics_mzidentml` XML, with experiment scope in presentation settings | Imports PSMs/assay observations; no search engine execution. Missing MS is not evidence of absent presentation |
 | HLA/APM expression | `hla_expression`, `arcas_hla_quant`, `apm_evidence` with named measurements | Import only; genotype, expression, allele loss and APM remain independent |
@@ -145,6 +145,50 @@ For IsoQuant ungrouped transcript counts (`feature_id`, `count`), supply the
 native table as `isoquant_metadata`. The reserved `__ambiguous`, `__no_feature`
 and `__not_aligned` integer totals describe the run. Transcript metadata is
 matched to model IDs in the paired GTF, and the full counts file is hashed.
+
+### LOHHLA standalone and import
+
+1. Pin the upstream revision and run `Rscript "$lohhla_script" --help` in its
+   compatible R environment. Match the command to the installed script. The
+   pinned MSKCC script accepts `--tumorBAMfile` and `--normalBAMfile`
+   (`paired_bam_v1` in Core). Its historical example script shows the
+   `--BAMDir` interface from another revision. The pinned script uses legacy
+   chromosome 6 extraction intervals and is unsuitable for the GRCh38 mapping
+   step. Its multi-character short flags are incompatible with current optparse.
+   The unmodified pinned script ran the coverage replay with optparse 1.3.2.
+   Check long-option availability before using another upstream revision.
+2. Before launching the standalone analysis, check both BAM indexes, contig
+   names and lengths against the reference and the intervals used by that exact
+   upstream script. Bind both BAMs, HLA typing and allele FASTA, and copy-number,
+   purity and ploidy records to the same sample. Confirm the applicable Novoalign
+   binaries and license, Picard components and R dependencies. Retain the
+   upstream command, log and original result in a dedicated output directory.
+3. Import the generated allele-level result with `hla_loh$sources` under the
+   matching sample and an explicit `supportive_sites_unit` when applicable.
+   Verify the allele rows using `neo_explain()` and reopen the saved project with
+   `neo_project(path = ...)`. The optional `hla_loh$execution` settings record
+   readiness alongside the import. The standalone command runs separately.
+
+For a coverage-only replay, use the exact input and allele-reference alignment
+artifacts from the same sample and upstream run. With those prerequisites, the
+paired-BAM interface uses the following standalone command. Keep the BAM names
+in the form expected by the selected script and record the original run's
+coverage filter and allele reference.
+
+```sh
+Rscript "$lohhla_script" --patientId "$sample_id" --outputDir "$lohhla_output" \
+  --normalBAMfile "$normal_bam" --tumorBAMfile "$tumor_bam" \
+  --hlaPath "$hla_calls" --HLAfastaLoc "$hla_fasta" --CopyNumLoc "$copy_number" \
+  --novoDir "$novoalign_dir" --gatkDir "$picard_dir" \
+  --mappingStep FALSE --fishingStep FALSE --coverageStep TRUE \
+  --plottingStep FALSE --cleanUp FALSE --minCoverageFilter "$minimum_coverage"
+```
+
+The synthetic replay used prealigned reads to check this coverage stage,
+including allele-level output and Core readback. Full upstream mapping requires
+an independently compatible reference, revision and licensed runtime.
+
+[MSKCC LOHHLA example and dependencies](https://github.com/mskcc/lohhla/tree/b3972227b27b092c0a90e9afa40e71b1d017e900)
 
 For somatic evidence each source has `kind`, `sample_id`, `path`, and optional
 `source`, `source_version`, `reference_build`, `checksum`. Do not declare two

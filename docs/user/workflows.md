@@ -52,6 +52,16 @@ preserves the index and original HLA value in the raw fields. It accepts exact
 two-field alleles such as `A*02:01` and `HLA-A02:01`. TCR predictor output is matched
 within its declared sample using the configured peptide, receptor features and HLA scope.
 
+For the NetTCR 2.0 CSV contract, declare `provider="nettcr_2_0"`, the
+provider version, and model `paired` or `beta_only` in the recognition settings.
+Bind the result by `output_input_id` to a `recognition_output` for the same
+sample. Use `peptide`, `CDR3b` and `prediction`, plus `CDR3a` in paired mode.
+The supported scope is a human Class I nine-mer with HLA-A*02:01. Keep the
+original CSV, exact submitted chain strings, selected peptide and run record.
+Core compares the recorded strings literally. If the provider used a trimmed
+form, keep a verified, explicit mapping from the submitted form to the source
+receptor. The documented alpha-only service mode is outside this import contract.
+
 Use installed versioned schemas for exact settings shapes and the
 [provider table](resources-and-tools.md#external-tools-and-provider-inputs) for
 accepted provider families. These independent dimensions are neither a universal
