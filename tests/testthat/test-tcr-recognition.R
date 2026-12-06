@@ -543,6 +543,20 @@ test_that("intrinsic fixture scope requires no receptor feature and is not repli
   expect_length(Neoantimon2:::recognition_predict(prepared, cap)$evidence, 1L)
 })
 
+test_that("pMTnet accepts and preserves its native CSV index", {
+  path <- tempfile(fileext = ".csv")
+  cap <- recognition_test_cap("pmtnet")
+  header <- ",CDR3,Antigen,HLA,Rank"
+  row <- "7,CASSLGQETQYF,ACDEFGHIK,HLA-A02:01,0.03"
+  writeLines(c(header, row), path)
+  records <- Neoantimon2:::recognition_parse(path, cap)
+  expect_identical(records[[1L]]$raw$pmtnet_row_index, "7")
+  expect_identical(records[[1L]]$metrics[[1L]]$rank, 0.03)
+  expect_error(Neoantimon2:::recognition_output_table(path, "ergo_ii"), "Duplicate recognition output column")
+  writeLines(c(header, row, row), path)
+  expect_error(Neoantimon2:::recognition_parse(path, cap), "Invalid pMTnet CSV index")
+})
+
 test_that("AIRR functional evidence gates every TCR-specific provider without deleting observations", {
   for (case in recognition_functionality_cases()) {
     r <- recognition_functionality_repertoire(case$flags)

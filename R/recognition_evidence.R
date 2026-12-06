@@ -16,7 +16,7 @@ recognition_evidence <- function(candidate_id, profile_id = NULL, scope, provide
       run_id = NULL, fingerprint = infra_hash(list(identity = identity, query_fingerprint = query$fingerprint,
         artifact = artifact, metadata = metadata)), raw_artifact = artifact, metadata = metadata))
 }
-recognition_output_table <- function(path) {
+recognition_output_table <- function(path, provider) {
   lines <- reference_lines(path)
   lines <- lines[nzchar(lines) & !startsWith(lines, "#")]
   if (!length(lines)) stop("Empty recognition provider output")
@@ -24,11 +24,17 @@ recognition_output_table <- function(path) {
   frame <- utils::read.table(text = paste(lines, collapse = "\n"), sep = sep, header = TRUE,
     quote = if (sep == ",") '"' else "", comment.char = "", check.names = FALSE,
     colClasses = "character", na.strings = NULL, fill = FALSE, stringsAsFactors = FALSE)
+  if (provider == "pmtnet" && sep == "," && length(names(frame)) && names(frame)[[1L]] == "") {
+    index <- frame[[1L]]
+    if (anyNA(index) || any(!grepl("^[0-9]+$", index)) || anyDuplicated(index))
+      stop("Invalid pMTnet CSV index")
+    names(frame)[[1L]] <- "pmtnet_row_index"
+  }
   if (anyDuplicated(names(frame)) || any(!nzchar(names(frame)))) stop("Duplicate recognition output column")
   lapply(seq_len(nrow(frame)), function(i) lapply(frame, `[[`, i))
 }
 recognition_parse <- function(path, cap) {
-  rows <- recognition_output_table(path)
+  rows <- recognition_output_table(path, cap$provider)
   lapply(rows, function(r) {
     require_columns <- function(fields) if (!all(fields %in% names(r))) stop("Unsupported recognition output header")
     feature <- list(); presenter <- NULL; peptide <- NULL; metrics <- list()

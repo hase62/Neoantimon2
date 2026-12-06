@@ -47,6 +47,8 @@ combinations and batch size 256. Import supported AIRR/repertoire/assay/provider
 records; do not infer chain pairing, receptor functionality, recognition or
 assay completeness from missing data. These providers do not have automatic real
 execution through the current recognition interface.
+Native pMTnet CSV output may include an unnamed leading integer index. The import
+preserves this index in the raw fields and matches evidence by the declared features.
 
 Use installed versioned schemas for exact settings shapes and the
 [provider table](resources-and-tools.md#external-tools-and-provider-inputs) for
