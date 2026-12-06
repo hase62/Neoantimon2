@@ -6,13 +6,19 @@ recognition_candidates <- function(project, snapshot) {
   if (length(candidates)) candidates <- candidates[!duplicated(vapply(candidates, `[[`, "", "candidate_id"))]
   recognition_sort(candidates, "candidate_id")
 }
-recognition_fingerprints <- function(project, candidates) checkpoint_fingerprints(
-  inputs = list(artifacts = sorted_records(recognition_artifacts(project)),
-    candidates = lapply(candidates, function(c) c[c("candidate_id", "sample_id", "ligand_sequence", "mhc_key", "hla_class")])),
-  config = list(contract = recognition_version(), identities = recognition_id_versions(),
-    settings = recognition_settings(project), parser = "recognition-provider-parser-v1"),
-  dependencies = list(providers = lapply(recognition_settings(project)$providers, recognition_capability,
-    base = project$config$paths$input_root)))
+recognition_fingerprints <- function(project, candidates, legacy = FALSE) {
+  settings <- recognition_settings(project)
+  has_tcr_output <- any(vapply(settings$providers, function(x)
+    !is.null(x$output_input_id) && x$provider %in% c("pmtnet", "ergo_ii", "nettcr_2_0"), TRUE))
+  parser <- if (has_tcr_output && !legacy) "recognition-provider-parser-v2" else "recognition-provider-parser-v1"
+  checkpoint_fingerprints(
+    inputs = list(artifacts = sorted_records(recognition_artifacts(project)),
+      candidates = lapply(candidates, function(c) c[c("candidate_id", "sample_id", "ligand_sequence", "mhc_key", "hla_class")])),
+    config = list(contract = recognition_version(), identities = recognition_id_versions(),
+      settings = settings, parser = parser),
+    dependencies = list(providers = lapply(settings$providers, recognition_capability,
+      base = project$config$paths$input_root)))
+}
 recognition_construct <- function(project, candidates) {
   settings <- recognition_settings(project)
   repertoire <- tcr_import(project, settings$max_pairing_hypotheses)
@@ -113,9 +119,15 @@ recognition_root <- function(project, fp) file.path(project$path, "results", "re
 recognition_read <- function(project, snapshot = NULL) {
   if (!length(recognition_inputs(project))) return(NULL)
   if (is.null(snapshot)) snapshot <- read_runtime_snapshot(project)
-  fp <- recognition_fingerprints(project, recognition_candidates(project, snapshot))
+  candidates <- recognition_candidates(project, snapshot)
+  fp <- recognition_fingerprints(project, candidates)
   root <- recognition_root(project, fp)
   path <- file.path(root, "checkpoint.json")
+  if (!file.exists(path)) {
+    fp <- recognition_fingerprints(project, candidates, legacy = TRUE)
+    root <- recognition_root(project, fp)
+    path <- file.path(root, "checkpoint.json")
+  }
   if (!file.exists(path)) stop("Recognition sidecar missing; run neo_run")
   cp <- jsonlite::read_json(path)
   if (!identical(cp$fingerprints, fp) || !identical(cp$schema_version, recognition_version())) stop("Recognition fingerprint mismatch")

@@ -53,7 +53,10 @@ recognition_parse <- function(path, cap) {
     }
     if (cap$provider == "pmtnet") {
       require_columns(c("CDR3", "Antigen", "HLA", "Rank"))
-      peptide <- r$Antigen; presenter <- r$HLA; feature <- list(beta_cdr3_aa = r$CDR3)
+      peptide <- r$Antigen
+      presenter <- sub("^(?:HLA-)?([ABC])\\*?([0-9]{2,3}:[0-9]{2,3})$",
+        "HLA-\\1\\2", r$HLA, perl = TRUE)
+      feature <- list(beta_cdr3_aa = r$CDR3)
       metrics <- list(list(metric = "pMTnet.rank", rank = value("Rank"), direction = "lower"))
     } else if (cap$provider == "ergo_ii") {
       require_columns(c("TRB", "Peptide", "Score")); peptide <- r$Peptide; presenter <- recognition_nullable(r$MHC)
@@ -84,7 +87,8 @@ recognition_predict <- function(prepared, cap, output = NULL) {
       metrics <- list(list(metric = "fixture.score", raw_score = score, direction = "higher"))
       raw <- list(synthetic_fixture = TRUE); status <- "available"
     } else if (status == "supported" && !is.null(output)) {
-      match <- Filter(function(r) identical(r$peptide, q$peptide) &&
+      same_sample <- cap$scope != "tcr_specific" || identical(output$sample_id, q$sample_id)
+      match <- Filter(function(r) same_sample && identical(r$peptide, q$peptide) &&
         (q$mhc_conditioning == "absent" || identical(r$provider_hla, q$provider_hla)) &&
         all(vapply(names(q$features_used), function(f) identical(r$features[[f]], q$features_used[[f]]), TRUE)), records)
       if (length(match) > 1L) stop("Ambiguous recognition provider output for query")

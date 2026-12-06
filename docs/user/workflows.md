@@ -48,7 +48,9 @@ records; do not infer chain pairing, receptor functionality, recognition or
 assay completeness from missing data. These providers do not have automatic real
 execution through the current recognition interface.
 Native pMTnet CSV output may include an unnamed leading integer index. The import
-preserves this index in the raw fields and matches evidence by the declared features.
+preserves the index and original HLA value in the raw fields. It accepts exact
+two-field alleles such as `A*02:01` and `HLA-A02:01`. TCR predictor output is matched
+within its declared sample using the configured peptide, receptor features and HLA scope.
 
 Use installed versioned schemas for exact settings shapes and the
 [provider table](resources-and-tools.md#external-tools-and-provider-inputs) for

@@ -199,7 +199,8 @@ recognition_provider_input <- function(queries, cap) {
   rows <- lapply(accepted, function(q) {
     f <- q$features_used
     if (cap$provider == "prime") return(list(Peptide = q$peptide, Allele = q$provider_hla))
-    if (cap$provider == "pmtnet") return(list(CDR3 = f$beta_cdr3_aa, Antigen = q$peptide, HLA = q$provider_hla))
+    if (cap$provider == "pmtnet") return(list(CDR3 = f$beta_cdr3_aa, Antigen = q$peptide,
+      HLA = sub("^HLA-", "", q$presenter)))
     if (cap$provider == "ergo_ii") return(list(TRA = f$alpha_cdr3_aa, TRB = f$beta_cdr3_aa,
       TRAV = f$alpha_v_call, TRAJ = f$alpha_j_call, TRBV = f$beta_v_call, TRBJ = f$beta_j_call,
       `T-Cell-Type` = f$t_cell_type, Peptide = q$peptide, MHC = q$provider_hla))
