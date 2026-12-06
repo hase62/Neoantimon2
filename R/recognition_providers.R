@@ -21,7 +21,7 @@ recognition_provider_config <- function(x) {
     "options", "model_files", "background_files", "supported_presenters", "output_input_id",
     "executable", "dependencies", "license_status", "fixture", "scope"), "recognition provider")
   if (!x$provider %in% names(recognition_registry())) stop("Unknown recognition provider")
-  if (is.null(x$model)) x$model <- if (x$provider == "prime") "prime-2.1" else "beta_only"
+  if (is.null(x[["model"]])) x$model <- if (x$provider == "prime") "prime-2.1" else "beta_only"
   if (!x$model %in% c("prime-2.1", "beta_only", "paired", "beta_vj", "paired_vj", "custom"))
     stop("Unsupported recognition feature configuration")
   if (x$provider == "prime" && x$model != "prime-2.1") stop("PRIME model must be prime-2.1")

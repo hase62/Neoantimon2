@@ -160,6 +160,8 @@ test_that("pMTnet rank remains rank and beta-only consumed features are explicit
   expect_match(result$metadata$ranking_background, "no probability")
   expect_identical(recognition_test_cap("pmtnet")$required_features, list("beta_cdr3_aa"))
   expect_error(recognition_test_cap("pmtnet", "paired"), "beta CDR3 only")
+  expect_identical(Neoantimon2:::recognition_capability(list(provider = "pmtnet",
+    model_version = "publisher-weights"))$model, "beta_only")
 })
 test_that("ERGO-II configurations never fall back silently", {
   p <- recognition_paired_profile(); c <- recognition_test_candidate()
