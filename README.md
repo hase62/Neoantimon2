@@ -217,6 +217,9 @@ under the external contract at the
 The legacy indirect-HLA route also requires the
 [strict versioned BA binding contract](docs/user/indirect-autorun.md#legacy-compatibility-and-reopening)
 for candidate and self-scope matching.
+The current Core verification scope excludes both legacy standalone engines
+and new comparisons against archived NetMHCIIpan 3.2 BA output. The 4.3k
+workflow has separate verification evidence.
 
 ## HLA loss of heterozygosity
 

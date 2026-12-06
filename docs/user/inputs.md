@@ -161,7 +161,11 @@ matched to model IDs in the paired GTF, and the full counts file is hashed.
    names and lengths against the reference and the intervals used by that exact
    upstream script. Bind both BAMs, HLA typing and allele FASTA, and copy-number,
    purity and ploidy records to the same sample. Confirm the applicable Novoalign
-   binaries and license, Picard components and R dependencies. Retain the
+   binaries and license, Picard components and R dependencies. Use
+   `samtools quickcheck -v` on the BAMs and `samtools view -c` on an exact
+   extraction interval from the selected script to check indexed read access.
+   Confirm Java by running `java -version`. Check whether the selected revision
+   also expects `novoindex` on `PATH`. Retain the
    upstream command, log and original result in a dedicated output directory.
 3. Import the generated allele-level result with `hla_loh$sources` under the
    matching sample and an explicit `supportive_sites_unit` when applicable.
