@@ -132,6 +132,7 @@ hla_loh_capability <- function(execution=NULL) {
       dependencies))
     missing <- c(missing,dependencies[!nzchar(unlist(dependency_paths))])
     if (identical(execution$interface,"bam_directory_v1") &&
+        !any(c("tumor_bam", "normal_bam") %in% missing) &&
         !identical(dirname(normalizePath(execution$tumor_bam,mustWork=TRUE)),
           dirname(normalizePath(execution$normal_bam,mustWork=TRUE))))
       missing <- c(missing,"bam_directory_mismatch")

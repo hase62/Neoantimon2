@@ -252,6 +252,11 @@ test_that("paired BAM options reach the command and validate strictly", {
   expect_error(Neoantimon2:::hla_loh_config(list(execution=c(execution,
     list(interface="bam_directory_v1",options=list(fishing_step=FALSE))))),
     "does not support execution options")
+  missing_bam <- c(execution, list(interface="bam_directory_v1"))
+  missing_bam$tumor_bam <- tempfile(fileext=".bam")
+  not_ready <- Neoantimon2:::hla_loh_capability(missing_bam)
+  expect_identical(not_ready$execution_status,"not_available")
+  expect_true("tumor_bam" %in% unlist(not_ready$missing))
   expect_identical(command(list(fishing_step=FALSE))$capability$options$fishing_step,FALSE)
   testthat::local_mocked_bindings(hla_loh_r_packages=function(rscript)
     list(status="missing",missing="Biostrings"),.package="Neoantimon2")
