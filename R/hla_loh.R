@@ -10,7 +10,7 @@ hla_loh_config <- function(x) {
   for (i in seq_along(sources)) {
     s <- sources[[i]]
     strict_keys(s,c("sample_id","path","checksum","provider_version","run_id",
-      "context_type","inputs","provider_status","failure_reason"),"LOHHLA source")
+      "context_type","inputs","provider_status","failure_reason","supportive_sites_unit"),"LOHHLA source")
     scalar_text(s$sample_id,"LOHHLA sample_id")
     if (is.null(s$provider_status)) s$provider_status <- "completed"
     if (!s$provider_status %in% c("completed","failed"))
@@ -22,6 +22,11 @@ hla_loh_config <- function(x) {
     if (!is.null(s$checksum) && !grepl("^[a-fA-F0-9]{64}$",s$checksum))
       stop("LOHHLA checksum must be SHA256 hex")
     if (is.null(s$context_type)) s$context_type <- "somatic"
+    if (!is.null(s$supportive_sites_unit)) {
+      scalar_text(s$supportive_sites_unit,"LOHHLA supportive_sites_unit")
+      if (!s$supportive_sites_unit %in% c("percent","fraction"))
+        stop("LOHHLA supportive_sites_unit must be percent or fraction")
+    }
     if (!is.null(s$failure_reason)) scalar_text(s$failure_reason,"LOHHLA failure_reason")
     if (is.null(s$inputs)) s$inputs <- list()
     strict_keys(s$inputs,c("tumor_bam","normal_bam","hla_genotype","hla_fasta",
@@ -320,8 +325,7 @@ hla_loh_interpret <- function(record,policy) {
     record$evaluation_status <- "not_evaluable"; record$loh_call <- "not_evaluable"
     record$loh_reason <- "no_provider_row"; return(record)
   }
-  if (any(vapply(record[c("allele_copy_number","pval_unique")],
-    function(v) inherits(v,"hla_loh_invalid"),TRUE))) {
+  if (any(c("allele_copy_number","pval_unique") %in% unlist(record$invalid_numeric_fields))) {
     record$evaluation_status <- "not_evaluable"; record$loh_call <- "not_evaluable"
     record$loh_reason <- "malformed_numeric"; return(record)
   }

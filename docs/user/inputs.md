@@ -132,6 +132,15 @@ download. Tables preserve observed/raw values and versioned provenance.
 | Longitudinal/clonal prevalence | `longitudinal_settings`, `clonal_evidence`, `pyclone_vi`, `clonal_mapping` | Subject-scoped overlay/import; exact mapping required. Provider prevalence is separate from event CCF; no averaging or inferred global clone |
 | Allo/indirect-HLA | `allo`, `indirect_hla`, optional `allo_native_evidence` config | Explicit context, typing, normalized literal HLA reference and pinned provider JSON. Raw IMGTHLA alone is insufficient; see workflows |
 
+For the native LOHHLA writer that emits `propSupportiveSites` on a 0–100
+scale, set `supportive_sites_unit = "percent"` within the corresponding
+`hla_loh$sources` record. The result stores the original field and a 0–1
+proportion. For existing fractional inputs, omit this option or declare
+`"fraction"`. Malformed numeric observations retain their original fields and
+an explicit diagnostic. Only valid copy number and p-value feed the existing
+loss criteria.
+[Pinned LOHHLA output writer](https://github.com/mskcc/lohhla/blob/b3972227b27b092c0a90e9afa40e71b1d017e900/LOHHLAscript.R)
+
 For somatic evidence each source has `kind`, `sample_id`, `path`, and optional
 `source`, `source_version`, `reference_build`, `checksum`. Do not declare two
 sources of the same kind/sample. Event tables join by exact event ID or by an

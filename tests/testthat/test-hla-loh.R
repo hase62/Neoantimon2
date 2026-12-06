@@ -103,6 +103,33 @@ test_that("strict thresholds and changed policy preserve provider values", {
     other,"potential_loss",base)$loh_reason,"malformed_numeric")
 })
 
+test_that("LOHHLA percentages and malformed numeric fields survive a saved run", {
+  raw <- read.delim(hla_loh_fixture("lohhla-standard.HLAlossPrediction_CI.xls"),
+    check.names=FALSE,colClasses="character")
+  raw <- raw[1L,,drop=FALSE]
+  raw$propSupportiveSites <- "100"
+  raw$Pval_unique <- "out-of-range"
+  path <- tempfile(fileext=".tsv")
+  write.table(raw,path,sep="\t",quote=FALSE,row.names=FALSE,na="NA")
+  peptide <- tempfile(fileext=".fa")
+  writeLines(c(">query","ACDEFGHIK"),peptide)
+  cfg <- neo_config(env=character(),paths=list(run_root=tempfile()),peptides=list(class_i_lengths=9L),
+    hla_loh=list(sources=list(list(sample_id="region-1",path=path,supportive_sites_unit="percent"))))
+  p <- neo_run(neo_project(config=cfg,samples=data.frame(sample_id="region-1",patient_id="subject"),
+    hla=list(subject=c("HLA-A*02:01","HLA-A*24:02")),
+    inputs=list(list(input_id="peptides",input_role="peptide_fasta",sample_id="region-1",path=peptide))))
+  a <- Neoantimon2:::hla_loh_read(p)
+  expect_length(a$evidence,2L)
+  for (row in a$evidence) {
+    expect_identical(row$proportion_supportive_sites,1)
+    expect_identical(row$raw_values$propSupportiveSites,"100")
+    expect_identical(row$invalid_numeric_fields,list("pval_unique"))
+    expect_null(row$pval_unique)
+    expect_identical(row$loh_reason,"malformed_numeric")
+  }
+  expect_identical(a,Neoantimon2:::hla_loh_read(neo_project(path=p$path)))
+})
+
 test_that("mapping ambiguity, absent genotype and homozygosity remain explicit", {
   match <- Neoantimon2:::hla_loh_match
   genotype <- c("HLA-A*02:01:01","HLA-A*02:01:02","HLA-A*24:02")
