@@ -25,6 +25,9 @@ long_read_attributes <- function(text) {
     if (grepl("=", field, fixed = TRUE)) {
       k <- regexpr("=", field, fixed = TRUE)[[1L]]
       key <- substring(field, 1L, k - 1L); value <- utils::URLdecode(substring(field, k + 1L))
+    } else if (grepl("^exon_number +[1-9][0-9]*$", field)) {
+      # FLAIR emits a bare positive integer for this GTF attribute.
+      key <- "exon_number"; value <- sub("^exon_number +", "", field)
     } else {
       match <- stringi::stri_match_first_regex(field, '^([^ ]+) +"([^"]*)"$')
       if (is.na(match[1L, 2L])) stop("Malformed long-read GTF attribute")

@@ -33,6 +33,19 @@ test_that("malformed models fail rather than invent exon sequence", {
   expect_error(Neoantimon2:::long_read_models(bad, "GRCh38"), "Invalid")
 })
 
+test_that("FLAIR GTF accepts its unquoted exon number without changing the structure", {
+  path <- tempfile(fileext = ".gtf")
+  exon <- 'chrLR\tFLAIR\texon\t1\t30\t.\t+\t.\tgene_id "G"; transcript_id "T"; exon_number '
+  writeLines(paste0(exon, '1'), path)
+  bare <- Neoantimon2:::long_read_models(path, "GRCh38.p14")[[1L]]
+  writeLines(paste0(exon, '"1";'), path)
+  quoted <- Neoantimon2:::long_read_models(path, "GRCh38.p14")[[1L]]
+  expect_identical(bare, quoted)
+  expect_identical(bare$attributes$exon_number, "1")
+  writeLines(paste0(exon, 'first'), path)
+  expect_error(Neoantimon2:::long_read_models(path, "GRCh38.p14"), "Malformed long-read GTF attribute")
+})
+
 test_that("SQANTI3 FLAIR and IsoQuant observations share one structure", {
   inputs <- unlist(lapply(c("sqanti3", "flair", "isoquant"), function(p) list(
     long_read_fixture_input(paste0(p, ".gtf"), paste0(p, "_gtf"), p),
