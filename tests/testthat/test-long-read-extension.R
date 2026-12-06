@@ -80,6 +80,20 @@ test_that("provider metadata uses headers and preserves group-specific support",
   expect_error(Neoantimon2:::long_read_metadata(list(input_role = "sqanti3_metadata", resolved_path = bad)), "Unsupported")
 })
 
+test_that("native IsoQuant counts omit only reserved run totals from model metadata", {
+  model <- long_read_fixture_input("isoquant.gtf", "isoquant_gtf")
+  meta <- long_read_fixture_input("isoquant.tsv", "isoquant_metadata", "metadata")
+  original <- c("feature_id\tcount", "isoquant-isoform\t14")
+  counts <- tempfile(fileext = ".tsv")
+  writeLines(c(original, "__ambiguous\t2", "__no_feature\t0", "__not_aligned\t1"), counts)
+  meta$path <- counts
+  result <- long_read_fixture_construct(list(model, meta))
+  expect_length(result$observations[[1L]]$metadata, 1L)
+  expect_identical(result$observations[[1L]]$metadata[[1L]]$raw_fields$count, "14")
+  writeLines(c(original, "__unknown\t2"), counts)
+  expect_error(long_read_fixture_construct(list(model, meta)), "absent structural model: __unknown")
+})
+
 test_that("biological IDs ignore provider evidence and additive schema fields", {
   s <- Filter(function(o) o$provider_transcript_id == "fsm", lr_all()$observations)[[1L]]$model$structure
   original <- Neoantimon2:::long_read_structure_id(s)

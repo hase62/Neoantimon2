@@ -124,7 +124,7 @@ download. Tables preserve observed/raw values and versioned provenance.
 | Fusion | Inputs `star_fusion` / `arriba`; native provider named-column output and explicit `version` | Import breakpoints/support; reconstruct compatible transcript structures/ORFs. No STAR-Fusion/Arriba execution; candidates stay source-specific `NOT_GRADED` |
 | Splice | `splice_structure` plus optional `spliceai_vcf`, `star_junction` evidence | Supplied structure enables reconstruction; SpliceAI/STAR support alone is not a fabricated splice structure |
 | Long-read | `long_read_gtf`, `sqanti3_gtf`, `flair_gtf`, `isoquant_gtf`; matching metadata roles, optional `long_read_fasta` / `long_read_settings` | Import explicit exon structure and version, including FLAIR GTF with bare integer `exon_number`. Reconstruct compatible isoforms/ORFs. Incomplete ends/evidence stay explicit; source-specific `NOT_GRADED` |
-| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import by default; optional explicit execution wrapper has additional dependencies. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
+| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import with `hla_loh$sources`. Optional `hla_loh$execution` checks local dependencies and records readiness. Run LOHHLA separately to generate output. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
 | Processing/stability | `presentation_settings` + `processing_output` | Imports supported MHCflurry/NetChop/NetCTLpan/NetMHCstabpan output. Independent origin/flank or peptide–presenter scope; no automatic real-provider runner |
 | MS ligands | `immunopeptidomics_psm` TSV or `immunopeptidomics_mzidentml` XML, with experiment scope in presentation settings | Imports PSMs/assay observations; no search engine execution. Missing MS is not evidence of absent presentation |
 | HLA/APM expression | `hla_expression`, `arcas_hla_quant`, `apm_evidence` with named measurements | Import only; genotype, expression, allele loss and APM remain independent |
@@ -140,6 +140,11 @@ proportion. For existing fractional inputs, omit this option or declare
 an explicit diagnostic. Only valid copy number and p-value feed the existing
 loss criteria.
 [Pinned LOHHLA output writer](https://github.com/mskcc/lohhla/blob/b3972227b27b092c0a90e9afa40e71b1d017e900/LOHHLAscript.R)
+
+For IsoQuant ungrouped transcript counts (`feature_id`, `count`), supply the
+native table as `isoquant_metadata`. The reserved `__ambiguous`, `__no_feature`
+and `__not_aligned` integer totals describe the run. Transcript metadata is
+matched to model IDs in the paired GTF, and the full counts file is hashed.
 
 For somatic evidence each source has `kind`, `sample_id`, `path`, and optional
 `source`, `source_version`, `reference_build`, `checksum`. Do not declare two

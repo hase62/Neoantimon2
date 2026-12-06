@@ -126,6 +126,12 @@ long_read_metadata <- function(input) {
   sq <- input$input_role == "sqanti3_metadata"
   rows <- source_table(input$resolved_path, if (sq) c("isoform", "chrom", "strand",
     "length", "exons", "structural_category") else character(), "long-read metadata")
+  if (input$input_role == "isoquant_metadata") {
+    # IsoQuant appends these run totals to its ungrouped feature counts.
+    totals <- c("__ambiguous", "__no_feature", "__not_aligned")
+    rows <- Filter(function(r) !(identical(names(r), c("feature_id", "count")) &&
+      r$feature_id %in% totals && grepl("^[0-9]+$", r$count)), rows)
+  }
   lapply(rows, function(r) {
     keys <- intersect(c("isoform", "transcript_id", "feature_id", "ids"), names(r))
     if (length(keys) != 1L || !nzchar(r[[keys[[1L]]]]))
