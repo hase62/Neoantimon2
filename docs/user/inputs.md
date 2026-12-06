@@ -152,7 +152,9 @@ DNA columns include `event_id`, `tumor_ref_reads`, `tumor_alt_reads`, `tumor_dep
 `normal_ref_reads`, `normal_alt_reads`, `normal_depth`; corresponding RNA fields
 use `rna_`. Missing values are null/NA, not invented zeros. Purity is a fraction;
 CCF is not VAF. FACETS requires declared `reference_build` and named `chrom`,
-`loc.start`, `loc.end`, `tcn.em`, `lcn.em`; optional `normal_cn`, `purity`, `ploidy`
+`tcn.em`, `lcn.em`, with 1-based inclusive coordinates in `start` and `end`
+from native `emcncf()` output or `loc.start` and `loc.end`. If both coordinate
+pairs are present, they must agree. Optional `normal_cn`, `purity`, `ploidy`
 support scoped derivation. Only a unique segment fully containing the event can
 be assigned. No assumed diploidy, purity of one or mutated-copy multiplicity.
 
