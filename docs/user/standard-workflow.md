@@ -7,6 +7,11 @@ the CLI with `scripts/neoantimon2 --help`. This guide requires a revision that
 contains the CLI. The commands call the Core APIs. The setup guide documents
 the R-only APIs and optional dependencies. [Setup](setup.md) · [Input contracts](inputs.md)
 
+The licensed DTU runs for this workflow were verified on macOS arm64. Two
+follow-up checks remain outside the 68-item verification matrix: running
+the current licensed DTU builds on Linux, and having a first-time AI operator
+follow the public GitHub instructions in an HPC environment.
+
 ## Start with an offline example
 
 R 4.1 or later is required. Keep the R already used on your machine or HPC;

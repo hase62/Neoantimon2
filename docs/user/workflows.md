@@ -61,6 +61,9 @@ original CSV, exact submitted chain strings, selected peptide and run record.
 Core compares the recorded strings literally. If the provider used a trimmed
 form, keep a verified, explicit mapping from the submitted form to the source
 receptor. The documented alpha-only service mode is outside this import contract.
+Verification covered paired-chain matching, sample binding and project reload
+with a synthetic CSV. Comparison with an attributable prediction CSV from
+NetTCR 2.0 is pending.
 
 Use installed versioned schemas for exact settings shapes and the
 [provider table](resources-and-tools.md#external-tools-and-provider-inputs) for

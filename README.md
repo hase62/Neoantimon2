@@ -215,20 +215,26 @@ version and query identity. Those two legacy formats require a custom adapter
 under the external contract at the
 [verified Registry revision](https://github.com/hase62/Neoantimon2-Converters/tree/8523eb4525f94f2f3f40a42dcbed575cd74b4d62).
 The legacy indirect-HLA route also requires the
-[strict versioned BA binding contract](docs/user/indirect-autorun.md#legacy-compatibility-and-reopening)
+[strict versioned BA binding contract](docs/user/workflows.md#allo-contexts-and-strict-indirect-hla)
 for candidate and self-scope matching.
 The current Core verification scope excludes both legacy standalone engines
 and new comparisons against archived NetMHCIIpan 3.2 BA output. The 4.3k
 workflow has separate verification evidence.
+
+For [NetTCR 2.0 recognition output](docs/user/workflows.md#presentation-and-recognition-evidence),
+paired-chain matching, sample binding and project reload were checked with a
+synthetic CSV. Comparison against an attributable NetTCR 2.0 prediction CSV is
+pending.
 
 ## HLA loss of heterozygosity
 
 Use the [LOHHLA workflow](docs/user/inputs.md#lohhla-standalone-and-import) to
 check the standalone environment and import its output. Select an upstream
 revision with extraction intervals for your BAM reference build. The published
-MSKCC example is a legacy-build control. Its allele-level output has been
-verified through import and reload. Standalone coverage computation and reload
-were also checked on prealigned synthetic GRCh38 inputs. Full GRCh38 mapping
+MSKCC example uses legacy extraction intervals. On synthetic GRCh38 inputs,
+verification started with reads already aligned to allele coordinates and
+covered upstream coverage calculation, allele-level import and project reload.
+The documented GRCh38 preflight stopped before upstream alignment; full mapping
 with Novoalign remains unverified.
 
 ## Experimental Yield Estimation
@@ -367,7 +373,7 @@ Incomplete results expose NULL counts and reasons; DQ/DP are never a pooled risk
 
 This is not official PIRCHE v4/Frost, PIRCHE-I or B-cell matching, and no clinical
 or official numerical equivalence is established. For a saved NetMHCIIpan 3.2
-result, use the [legacy DRB1 BA contract](docs/user/indirect-autorun.md#legacy-compatibility-and-reopening).
+result, use the [legacy DRB1 BA contract](docs/user/workflows.md#allo-contexts-and-strict-indirect-hla).
 The installed
 `examples/indirect-class2.R` provides a clearly labeled synthetic mock workflow.
 

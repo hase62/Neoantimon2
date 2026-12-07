@@ -188,9 +188,11 @@ Rscript "$lohhla_script" --patientId "$sample_id" --outputDir "$lohhla_output" \
   --plottingStep FALSE --cleanUp FALSE --minCoverageFilter "$minimum_coverage"
 ```
 
-The synthetic replay used prealigned reads to check this coverage stage,
-including allele-level output and Core readback. Full upstream mapping requires
-an independently compatible reference, revision and licensed runtime.
+The synthetic GRCh38 replay started with reads already aligned to allele
+coordinates. It verified upstream coverage calculation, Core import and reload
+of the allele-level results. The documented preflight stopped before upstream
+alignment. Full GRCh38 mapping remains unverified and requires a compatible
+LOHHLA revision, reference and licensed runtime.
 
 [MSKCC LOHHLA example and dependencies](https://github.com/mskcc/lohhla/tree/b3972227b27b092c0a90e9afa40e71b1d017e900)
 
