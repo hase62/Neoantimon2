@@ -111,6 +111,17 @@ test_that("FACETS segment mapping preserves boundaries, ambiguity, and build saf
   source$resolved_path <- path
   source$rows <- Neoantimon2:::somatic_read_table(source)
   segments <- Neoantimon2:::somatic_facets_segments(source)
+  native <- source
+  native$rows <- lapply(source$rows,function(row) {
+    names(row)[match(c("loc.start","loc.end"),names(row))] <- c("start","end")
+    row
+  })
+  expect_identical(Neoantimon2:::somatic_facets_segments(native),segments)
+  native$rows <- Map(function(row,original) c(row,original[c("loc.start","loc.end")]),
+    native$rows,source$rows)
+  expect_identical(Neoantimon2:::somatic_facets_segments(native),segments)
+  native$rows[[1L]]$start <- "30"
+  expect_error(Neoantimon2:::somatic_facets_segments(native),"Conflicting FACETS segment coordinate columns")
   expect_length(segments,3L)
   expect_equal(segments[[1L]]$total_cn,2)
   expect_equal(segments[[1L]]$minor_cn,0)

@@ -9,6 +9,17 @@ current development 0.3.1.9000). The instructions work with
 an installed package; repository utilities are explicitly labeled. No specific
 home directory, development library or hidden environment variable is required.
 
+For a checkout with `scripts/neoantimon2`, use the
+[standard workflow](../user/standard-workflow.md) and
+[standard YAML](../../config/standard-workflow.example.yaml) for small
+variants, paired somatic breakends from SAVANA or Severus 1.7 and explicit sequence inputs.
+For native predictions, inspect the saved [SNV pair report](../user/standard-workflow.md#snv-mutant-and-wild-type-predictions)
+when reviewing normal-side comparison evidence. Use
+`prepare`, `preflight`, `run` and `reopen` with that YAML. Preserve source
+VCF sample labels and record any explicit binding and its basis.
+If HLA is unavailable, explicit `sequence_only` mode keeps the Origins.
+The installed API examples below also apply to checkouts without the CLI.
+
 ## 1. Inspect and choose a mode
 
 Locate the manifest, configuration, reference provenance, VCFs and any completed
@@ -17,10 +28,11 @@ Check `packageVersion("Neoantimon2")` and `getNamespaceExports("Neoantimon2")`.
 Record the source commit if available, R/platform and `sessionInfo()`.
 The current and released exports are listed in [API reference](../user/api-reference.md).
 
-The YAML example is an **agent declaration**. The agent translates it into the
-real API: samples data frame, patient-keyed HLA list, unnamed list of input
-records and an explicit `neo_config()`. `neo_project()` does not accept this
-manifest file. Do not invent `neo_run(samples=..., hla=..., inputs=...)`.
+The standard workflow CLI reads [its own YAML](../../config/standard-workflow.example.yaml).
+The [AI manifest](INPUT_MANIFEST.example.yaml) belongs to the conservative
+R walkthrough below. The agent translates that manifest into samples, a
+patient-keyed HLA list, input records and an explicit `neo_config()` for
+`neo_project()`. Call `neo_run()` with the resulting project.
 
 | Mode | Procedure |
 | --- | --- |
@@ -62,14 +74,15 @@ were requested. Completion does not imply predictor success or immunogenicity.
 
 Verify each sample has exactly one patient and a unique sample ID. HLA must be
 keyed by patient and explicitly supplied; ask about absent/ambiguous declarations.
-The package can retain events/origins without HLA and yield no candidates; this
-agent preflight intentionally stops rather than interpreting that as a negative.
+When the user requests prediction, stop on missing HLA for a requested class.
+If the user chooses sequence generation, set `mode: sequence_only` in the
+standard workflow YAML to retain Origins without HLA.
 Require explicit supported Class II alpha~beta pairs. Do not type or guess HLA.
 
-Inspect VCF header sample columns and exact sample bindings; require one sample
-column per supported VCF. Reject a multi-sample file or request an explicitly
-provided, reproducibly extracted single-sample file. Do not rewrite the header
-or select a column silently. Check declared assembly, contig names and REF against
+Inspect VCF header sample columns and exact sample bindings. Current Core can
+read an explicitly selected `vcf_sample_id` with a `binding_reason`; support
+on older revisions may require a reproducibly extracted single-sample file.
+Do not rewrite the header or select a column silently. Check declared assembly, contig names and REF against
 the selected reference; parser errors must not be repaired by guessing an alias,
 assembly lift-over or alternative allele. See [input contract](../user/inputs.md)
 and [four executable cohort examples](../user/multi-sample-examples.md).

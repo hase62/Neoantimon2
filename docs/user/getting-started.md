@@ -2,7 +2,8 @@
 
 Follow this page from installation to a saved analysis, interpretation and optional
 external prediction. The default route below is somatic analysis with separate
-single-sample VCFs. Advanced input/analysis modes have their own contracts.
+single-sample VCFs. For the checkout-based CLI, licensed archives and paired
+BNDs, start with the [standard workflow](standard-workflow.md).
 
 [Install and demo](#install-and-run-the-offline-example) →
 [Prepare references](#use-r-based-setup) → [Declare and run](#configure-your-own-project) →
@@ -53,7 +54,7 @@ Declare who each sample belongs to, independently of filenames:
 | P1 | S1, S2 | Both S1 and S2 |
 | P2 | S3 | S3 only |
 
-Each supported VCF has a single sample column matching its `sample_id`. A minimal
+This R example uses one VCF sample column matching its `sample_id`. A minimal
 synthetic VCF looks like this (**tabs**, not spaces, separate its fields):
 
 ```vcf
@@ -64,10 +65,9 @@ chr1	4	.	G	A	.	PASS	.	GT	0/1
 ```
 
 This tiny record is illustrative; the assembly, contig and REF base must actually
-agree with the selected genome. Do not silently fix mismatches or rewrite a
-multi-sample VCF header. If you begin with a multi-sample file, select each sample
-with an appropriate upstream tool, preserve provenance and bind the resulting
-single-sample files separately.
+agree with the selected genome. Preserve the original VCF. For a different
+or multi-sample header, follow the [standard workflow's explicit binding](standard-workflow.md#prepare-a-real-run)
+on a revision that supports it.
 
 Supply HLA from your typing/declaration. Class I uses e.g. `HLA-A*02:01`;
 Class II requires a full alpha~beta pair, e.g.

@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+NEO_WORKFLOW_R_LIB=${NEO_WORKFLOW_R_LIB:-"$HOME/.local/share/Neoantimon2/R"}
+export NEO_WORKFLOW_R_LIB
+if [ "${1:-}" = bootstrap ]; then
+    shift
+    if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --install-deps ]; }; then
+        printf '%s\n' 'Usage: scripts/neoantimon2 bootstrap [--install-deps]' >&2
+        exit 64
+    fi
+    mkdir -p "$NEO_WORKFLOW_R_LIB"
+    Rscript --vanilla - "$root" "${1:-}" <<'RS'
+args <- commandArgs(TRUE)
+lib <- normalizePath(Sys.getenv("NEO_WORKFLOW_R_LIB"), mustWork = TRUE)
+.libPaths(c(lib, .libPaths()))
+desc <- read.dcf(file.path(args[1L], "DESCRIPTION"))[1L, "Imports"]
+pkgs <- trimws(strsplit(desc, ",", fixed = TRUE)[[1L]])
+missing <- pkgs[!vapply(pkgs, requireNamespace, quietly = TRUE, FUN.VALUE = TRUE)]
+if (length(missing) && args[2L] == "--install-deps")
+  install.packages(missing, lib = lib, repos = "https://cloud.r-project.org")
+missing <- pkgs[!vapply(pkgs, requireNamespace, quietly = TRUE, FUN.VALUE = TRUE)]
+if (length(missing)) stop("Missing R packages: ", paste(missing, collapse = ", "))
+RS
+    R_LIBS_USER="$NEO_WORKFLOW_R_LIB${R_LIBS_USER:+:$R_LIBS_USER}" \
+        R CMD INSTALL --library="$NEO_WORKFLOW_R_LIB" "$root"
+    # Record source provenance separately from the R package version.
+    if command -v git >/dev/null 2>&1 && git -C "$root" rev-parse HEAD >/dev/null 2>&1; then
+        {
+            git -C "$root" rev-parse HEAD
+            git -C "$root" status --porcelain --untracked-files=no
+        } > "$NEO_WORKFLOW_R_LIB/Neoantimon2/setup/workflow-source.txt"
+    fi
+    exit 0
+fi
+exec Rscript --vanilla "$root/inst/setup/workflow.R" "$@"

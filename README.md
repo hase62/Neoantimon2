@@ -9,8 +9,8 @@ peptide-window phase evidence, then save review decisions for later confirmation
 
 The [Converter Registry](https://github.com/hase62/Neoantimon2-Converters)
 adapts output from supported external BA, EL and IM predictors. The Core imports
-those scores with their task, model, units and provenance. Prediction engines
-run separately. Optional workflows cover experimental planning and
+those scores with their task, model, units and provenance. The standard workflow
+can also run configured native predictors locally. Optional workflows cover experimental planning and
 PIRCHE-inspired indirect HLA class II analysis.
 
 [Reproduce the paper results](docs/reproducibility/paper/README.md) ·
@@ -22,9 +22,9 @@ PIRCHE-inspired indirect HLA class II analysis.
 Use **main, the latest development version**, for the current tutorials and offline
 viewer. [Record the exact source revision](#choose-a-version) for reproducible use.
 
-1. [Install](#installation), then run the [five-minute technical Quick Start](#quick-start).
-2. Continue to the [standard-length First Real-Data Workflow](docs/user/first-real-data-workflow.md): prepare inputs → diagnose → generate candidates → select one → inspect all Origins and evidence → reopen saved results.
-3. Open an [offline HTML report](#standard-length-tutorial-and-offline-results) to inspect candidates and their evidence. Use the [private candidate workflow](#supplied-peptides-external-scores-and-candidate-review) to record decisions and resume them later.
+1. Open a checkout containing `scripts/neoantimon2`. Record its commit and run the [offline example](docs/user/standard-workflow.md#start-with-an-offline-example).
+2. To verify a local DTU installation, try the [licensed Class I check](docs/user/standard-workflow.md#check-a-licensed-class-i-archive-with-synthetic-inputs) or the [Severus and SNV pair check](docs/user/standard-workflow.md#verify-severus-and-snv-pairs-with-synthetic-inputs).
+3. For your own data, copy the [standard YAML](config/standard-workflow.example.yaml) and follow the [configuration steps](docs/user/standard-workflow.md#prepare-a-real-run). Run `prepare`, `preflight`, `run` and `reopen` with the same YAML. Find the report and status files under `work_dir`.
 
 ## Installation
 
@@ -126,11 +126,14 @@ Human review records and comments stay in private review files.
 
 ## Inputs and reconstruction
 
-Declare sample/patient identity, single-sample tumor VCFs, patient HLA and verified
-assembly-compatible reference resources with `neo_config()` and `neo_project()`;
-`p <- neo_run(p)` returns a saved project. `neo_results(p)` reads its results.
-One sample column per VCF is supported; do not silently rewrite names or invent GT.
-Multiple samples use separate declarations, including samples of the same patient.
+Declare sample/patient identity, tumor VCFs, patient HLA and verified
+assembly-compatible reference resources. With the R API, configure them with
+`neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
+Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
+for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.7.
+The standard prediction workflow evaluates eligible SNV mutant and wild-type
+peptides together. Multiple samples use
+separate declarations, including samples of the same patient.
 
 For a real analysis, explicitly configure desired lengths, for example:
 
@@ -205,6 +208,34 @@ Native results. Raw BigMHC-IM scores are not calibrated experimental positive
 probabilities. BA, EL and IM scales are not interchangeable and are not combined
 into a universal score. The Registry supplies converters, not predictor engines.
 See the [external contract and offline example](docs/user/external-predictions.md). Optional [reference percentiles for matched external scores](docs/user/candidate-review-and-reference-percentiles.md#optional-local-reference-percentile) remain a separate measurement.
+
+For existing NetMHCpan 4.1b or NetMHCIIpan 3.2 output, use a reviewed converter
+that supports the exact source format and preserves the original score, unit,
+version and query identity. Those two legacy formats require a custom adapter
+under the external contract at the
+[verified Registry revision](https://github.com/hase62/Neoantimon2-Converters/tree/8523eb4525f94f2f3f40a42dcbed575cd74b4d62).
+The legacy indirect-HLA route also requires the
+[strict versioned BA binding contract](docs/user/workflows.md#allo-contexts-and-strict-indirect-hla)
+for candidate and self-scope matching.
+The current Core verification scope excludes both legacy standalone engines
+and new comparisons against archived NetMHCIIpan 3.2 BA output. The 4.3k
+workflow has separate verification evidence.
+
+For [NetTCR 2.0 recognition output](docs/user/workflows.md#presentation-and-recognition-evidence),
+paired-chain matching, sample binding and project reload were checked with a
+synthetic CSV. Comparison against an attributable NetTCR 2.0 prediction CSV is
+pending.
+
+## HLA loss of heterozygosity
+
+Use the [LOHHLA workflow](docs/user/inputs.md#lohhla-standalone-and-import) to
+check the standalone environment and import its output. Select an upstream
+revision with extraction intervals for your BAM reference build. The published
+MSKCC example uses legacy extraction intervals. On synthetic GRCh38 inputs,
+verification started with reads already aligned to allele coordinates and
+covered upstream coverage calculation, allele-level import and project reload.
+The documented GRCh38 preflight stopped before upstream alignment; full mapping
+with Novoalign remains unverified.
 
 ## Experimental Yield Estimation
 
@@ -341,8 +372,9 @@ Counts retain exact core/orientation/presenter and every source Origin/link.
 Incomplete results expose NULL counts and reasons; DQ/DP are never a pooled risk.
 
 This is not official PIRCHE v4/Frost, PIRCHE-I or B-cell matching, and no clinical
-or official numerical equivalence is established. The [legacy DRB1 autorun](docs/user/indirect-autorun.md)
-remains unchanged, including explicit NetMHCIIpan 3.2 support. The installed
+or official numerical equivalence is established. For a saved NetMHCIIpan 3.2
+result, use the [legacy DRB1 BA contract](docs/user/workflows.md#allo-contexts-and-strict-indirect-hla).
+The installed
 `examples/indirect-class2.R` provides a clearly labeled synthetic mock workflow.
 
 <a id="reproducibility-snapshot"></a>

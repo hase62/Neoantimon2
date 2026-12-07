@@ -4,10 +4,11 @@
 [Longitudinal workflows](workflows.md#longitudinal-and-multi-sample-analysis)
 
 One somatic project can declare several patients and samples. Each sample has
-one explicit patient, each patient's HLA is declared once, and each input file is
-bound to a sample. `neo_run()` processes all these declared inputs in one run.
-This guide uses **separate single-sample VCF files**. A VCF containing multiple
-sample columns is rejected; this guide does not add support for it.
+one explicit patient, each patient's HLA is declared once, and each input record
+binds one sample. `neo_run()` processes all these declared inputs in one run.
+These examples use **separate single-sample VCF files**. To select a verified
+column in a multi-sample file on a current checkout, use the
+[standard workflow's explicit binding](standard-workflow.md#prepare-a-real-run).
 
 ## Run the examples
 

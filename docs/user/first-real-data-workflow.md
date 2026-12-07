@@ -72,9 +72,10 @@ reference and model directories; this training temp directory disappears later.
 # a$config <- your_compatible_reference_and_output_config
 ```
 
-HLA is keyed by patient, inputs by sample. A sampled VCF must have exactly one
-matching sample column. A supported sites-only VCF can instead use its explicit
-input binding; that is **not** measured GT, AD or VAF. Do not rename headers,
+HLA is keyed by patient, inputs by sample. This introductory helper checks one
+exactly matching column per sampled VCF. To bind a differently named column
+or to use paired BNDs, follow the [standard workflow](standard-workflow.md).
+A supported sites-only VCF can use its explicit input binding; that is **not** measured GT, AD or VAF. Do not rename headers,
 invent genotype/counts, liftover or repair REF values to suppress an error.
 Class II requires an explicit alpha~beta pair, such as
 `HLA-DRA*01:01~HLA-DRB1*01:01`. The package retains unresolved HLA states;

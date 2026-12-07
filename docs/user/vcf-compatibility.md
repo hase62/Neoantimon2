@@ -3,19 +3,20 @@
 [Inputs](inputs.md#genomic-and-hla-input) · [Multiple samples](multi-sample-examples.md) ·
 [Methods and limitations](methods-and-limitations.md)
 
-This guide describes the implemented VCF contract and the development validation
-suite. **It is an input-compatibility test, not a peptide reconstruction or
-neoantigen prediction benchmark.** No HLA typing, known peptides, licensed
-predictors or immunogenicity measurements are required.
+This guide records the small-variant VCF contract and the original input
+compatibility suite. That suite requires no HLA typing, licensed predictors or
+immunogenicity measurements. The current [standard workflow](standard-workflow.md)
+documents paired somatic BND reconstruction and native prediction.
 
 ## Implemented input contract
 
-- Use tab-separated, site-only VCFs (eight fixed columns) or separately bound
-  single-sample VCFs (the fixed columns, `FORMAT`, and one sample). The fixed
-  column names/order are required. Any sample column must match the input's
-  authoritative `sample_id`; filenames do not assign identity. Multiple sample
-  columns are rejected, including tumor/normal pairs. Several separate files can
-  share one ordinary project as described in the [cohort guide](multi-sample-examples.md).
+- Use a tab-separated sites-only VCF (eight fixed columns) or a VCF with the
+  fixed columns, `FORMAT` and sample columns. Each input binds one sample.
+  A single column may match its `sample_id`; a different label or a
+  multi-sample VCF requires explicit `vcf_sample_id` and `binding_reason` in
+  the current standard workflow. Filenames do not assign identity. The original
+  compatibility suite predates explicit column selection. Several separate
+  files can share a project as described in the [cohort guide](multi-sample-examples.md).
 - Plain VCF and gzip/BGZF files ending in `.gz` are accepted. Extension and magic
   bytes must agree. BCF is not an input format. A readable file is not a promise
   of full VCF specification conformance.
@@ -125,7 +126,9 @@ This imports all 41,072 original SEQC2 records. A per-import timeout defaults to
 600 seconds and can be set with `--timeout`; a timeout is a resource-limited
 unresolved result, not automatically a parser defect. Peak RSS includes R and
 package loading. It is an observation for that environment, not a guaranteed
-production resource bound.
+production resource bound. If the system resource timer is unavailable, the
+import and wall-clock measurement still run. Peak RSS is then null, and
+`environment.json` records the timing diagnostic.
 
 ## Selected public inputs and explicit preprocessing
 
@@ -134,7 +137,7 @@ production resource bound.
 | IGSR/1000 Genomes chr22 integrated phased panel | VCF 4.3, GT selection/phase, INFO allele annotations, sample handling | Original 2,548-sample input is rejected. `bcftools view --no-update -s NA12878 -r 22:20000000-20050000` is separate recorded preprocessing; original bytes are preserved. |
 | SEQC2/HCC1395 v1.2.1 through the DeepSomatic public mirror | Site-only VCF 4.1, real SNVs/indels, compression, order, duplicates, larger files | Used for import facts, never peptide or neoantigen truth. Controlled REF/build/corruption/truncation mutations are labeled negative derivatives. |
 | Pinned Illumina Strelka2 demo SNV/indel outputs | Caller-specific INFO/FORMAT, no GT, normal/tumor header | Original two-sample files are rejected; TUMOR extraction is explicit. Upstream demo20 is hg19 chr20:862001–867000 remapped to local coordinates, with its own supplied reference; component checks do not introduce GRCh37 production support. |
-| Pinned Broad GATK Mutect2 public test resources | Multi-sample and malformed allele-cardinality rejection | The mitochondrial test file declares MMQ Number=A but provides two values for one ALT; it is retained unchanged as an expected rejection, not repaired to create a passing case. |
+| Pinned Broad GATK Mutect2 public test resources | Unbound multi-sample and malformed allele-cardinality rejection | The mitochondrial test file declares MMQ Number=A but provides two values for one ALT; it is retained unchanged as an expected rejection, not repaired to create a passing case. |
 
 For the positive IGSR component case, the verified primary chr22 sequence is
 explicitly extracted and named `22` to match the source VCF. The derived reference

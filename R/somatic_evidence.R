@@ -108,8 +108,13 @@ somatic_contig <- function(value) {
 
 somatic_facets_segments <- function(source) {
   if (is.null(source)) return(list())
-  required <- c("chrom","loc.start","loc.end","tcn.em","lcn.em")
-  if (length(source$rows) && !all(required %in% names(source$rows[[1L]])))
+  if (!length(source$rows)) return(list())
+  columns <- names(source$rows[[1L]])
+  original <- c("loc.start","loc.end")
+  native <- c("start","end")
+  has_original <- all(original %in% columns)
+  has_native <- all(native %in% columns)
+  if (!all(c("chrom","tcn.em","lcn.em") %in% columns) || !(has_original || has_native))
     stop("FACETS table missing required cncf columns")
   lapply(seq_along(source$rows),function(i) {
     r <- source$rows[[i]]
@@ -118,8 +123,12 @@ somatic_facets_segments <- function(source) {
       stop("FACETS row/reference build mismatch")
     if (!is.null(r$sample_id) && r$sample_id!=source$sample_id)
       stop("FACETS row/sample mismatch")
-    start <- somatic_integer(r[["loc.start"]],"FACETS loc.start")
-    end <- somatic_integer(r[["loc.end"]],"FACETS loc.end")
+    coordinates <- function(keys) lapply(keys,function(key) somatic_integer(r[[key]],paste("FACETS",key)))
+    bounds <- coordinates(if (has_original) original else native)
+    if (has_original && has_native && !identical(bounds,coordinates(native)))
+      stop("Conflicting FACETS segment coordinate columns")
+    start <- bounds[[1L]]
+    end <- bounds[[2L]]
     if (is.null(start) || is.null(end) || start<1L || end<start)
       stop("Invalid FACETS segment coordinates")
     total <- somatic_number(r[["tcn.em"]],"FACETS tcn.em",minimum=0)

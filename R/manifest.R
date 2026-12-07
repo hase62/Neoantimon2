@@ -147,8 +147,9 @@ resume_project <- function(path, samples = NULL, hla = NULL, reference = NULL,
     if (is.null(samples)) samples <- m$samples
     if (is.null(hla) && !is.null(m$hla)) hla <- lapply(m$hla, unlist)
     if (is.null(analysis_context)) analysis_context <- m$run_manifest$analysis_contexts
-    if (is.null(inputs)) inputs <- lapply(m$input_records, function(r) list(input_id = r$input_id,
-      input_role = r$input_role, sample_id = r$sample_id, path = r$declared_path, checksum = r$integrity$declared, version = r$version))
+    if (is.null(inputs)) inputs <- lapply(m$input_records, function(r) c(list(input_id = r$input_id,
+      input_role = r$input_role, sample_id = r$sample_id, path = r$declared_path, checksum = r$integrity$declared, version = r$version),
+      r[intersect(c("vcf_sample_id", "binding_reason"), names(r))]))
     p <- neo_project(samples = samples, hla = hla, reference = reference, config = config,
       project_id = m$project_id, analysis_context = analysis_context, inputs = inputs,
       fixture_kind = m$run_manifest$fixture_kind)

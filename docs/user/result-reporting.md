@@ -61,6 +61,8 @@ A--D and B1/B2 evidence is descriptive. It never changes probability. The IMPROV
 - `candidate_origin_links.tsv`, `origin_event_links.tsv`, `candidate_peptide_links.tsv`: explicit many-to-many joins. No display-string parsing is necessary.
 - `molecular_event_evidence.tsv`, `expression_evidence.tsv`: available original evidence. Join molecular measurements by declared Event ID; a compound Origin does not collapse several VAFs into one invented scalar.
 - `source_observations.tsv`, `long_read_observations.tsv`, `native_run_statuses.tsv`: additional saved source/run records where available.
+- `snv_prediction_pairs.tsv` records SNV comparison provenance, per-side BA/EL evidence and explicit missingness when the paired-query policy was enabled.
+- `source_hypotheses.tsv` links the reconstructed transcript and ORF to the source event for paired somatic BND, nucleic acid fragment and reference transcript scan inputs.
 
 Source-derived VAF retains its actual measurement type and provenance. Missing evidence stays missing, observed zero stays zero. Gene symbols are annotations, not unique identities. Complete original records and active Native projections are both retained because an original graph snapshot and a subsequently materialized policy may legitimately differ.
 

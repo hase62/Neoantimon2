@@ -31,9 +31,7 @@ run_paper_binding_queries <- function(project, output, request=1L,
       for (kind in c("mutant","wild_type")) {
         sequence <- if(kind=="mutant") c$peptide_sequence else wt
         id <- paste0("paper-query:",digest::digest(list(sequence,c$mhc_key,c$candidate_id,oid,kind),algo="sha256"))
-        q <- c;q$candidate_id <- id;q$sample_peptide_id <- id
-        q$ligand_sequence <- sequence;q$peptide_sequence <- sequence;q$origin_ids <- list(oid)
-        queries[[id]] <- q
+        queries[[id]] <- internal("predictor_comparison_query")(c, sequence, id, oid)
         mapping[[length(mapping)+1L]] <- list(kind=kind,query_id=id,candidate_id=c$candidate_id,
           origin_id=oid,sample_id=c$sample_id,peptide_sequence=sequence,mhc_key=c$mhc_key)
       }

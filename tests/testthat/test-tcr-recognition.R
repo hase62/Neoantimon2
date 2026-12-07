@@ -160,6 +160,8 @@ test_that("pMTnet rank remains rank and beta-only consumed features are explicit
   expect_match(result$metadata$ranking_background, "no probability")
   expect_identical(recognition_test_cap("pmtnet")$required_features, list("beta_cdr3_aa"))
   expect_error(recognition_test_cap("pmtnet", "paired"), "beta CDR3 only")
+  expect_identical(Neoantimon2:::recognition_capability(list(provider = "pmtnet",
+    model_version = "publisher-weights"))$model, "beta_only")
 })
 test_that("ERGO-II configurations never fall back silently", {
   p <- recognition_paired_profile(); c <- recognition_test_candidate()
@@ -441,7 +443,7 @@ test_that("local provider input rendering uses only declared features and stable
     expect_length(a$rows, 2L)
     if (provider == "pmtnet") {
       expect_identical(names(a$rows[[1L]]), c("CDR3", "Antigen", "HLA"))
-      expect_identical(a$rows[[1L]]$HLA, "HLA-A02:01")
+      expect_identical(a$rows[[1L]]$HLA, "A*02:01")
     } else expect_null(a$rows[[1L]][[if (provider == "ergo_ii") "TRA" else "CDR3a"]])
   }
   cap <- recognition_test_cap("ergo_ii", "paired", use_mhc = FALSE)
@@ -541,6 +543,42 @@ test_that("intrinsic fixture scope requires no receptor feature and is not repli
   expect_null(prepared$queries[[1L]]$receptor_feature_profile_id)
   expect_identical(prepared$queries[[1L]]$features_used, list())
   expect_length(Neoantimon2:::recognition_predict(prepared, cap)$evidence, 1L)
+})
+
+test_that("pMTnet accepts and preserves its native CSV index", {
+  path <- tempfile(fileext = ".csv")
+  cap <- recognition_test_cap("pmtnet")
+  header <- ",CDR3,Antigen,HLA,Rank"
+  row <- "7,CASSLGQETQYF,ACDEFGHIK,HLA-A02:01,0.03"
+  writeLines(c(header, row), path)
+  records <- Neoantimon2:::recognition_parse(path, cap)
+  expect_identical(records[[1L]]$raw$pmtnet_row_index, "7")
+  expect_identical(records[[1L]]$metrics[[1L]]$rank, 0.03)
+  expect_error(Neoantimon2:::recognition_output_table(path, "ergo_ii"), "Duplicate recognition output column")
+  writeLines(c(header, row, row), path)
+  expect_error(Neoantimon2:::recognition_parse(path, cap), "Invalid pMTnet CSV index")
+})
+
+test_that("pMTnet native HLA joins only within the declared sample", {
+  cap <- recognition_test_cap("pmtnet")
+  repertoire <- recognition_fixture_repertoire(TRUE)
+  profile <- recognition_paired_profile(repertoire)
+  candidate <- recognition_test_candidate(peptide = "ACDEFGHIK")
+  plan <- Neoantimon2:::recognition_prepare(list(candidate), repertoire, cap,
+    recognition_test_settings(profile_ids = list(profile$receptor_feature_profile_id)))
+  path <- tempfile(fileext = ".csv")
+  writeLines(c("CDR3,Antigen,HLA,Rank",
+    paste(profile$features$beta_cdr3_aa, "ACDEFGHIK", "A*02:01", "0.03", sep = ",")), path)
+  output <- recognition_fixture_project(list(list(input_id = "native-pmtnet",
+    input_role = "recognition_output", sample_id = "sample-1", path = path)))$inputs[[1L]]
+  result <- Neoantimon2:::recognition_predict(plan, cap, output)$evidence
+  expect_length(result, 1L)
+  expect_identical(result[[1L]]$metadata$raw_fields$HLA, "A*02:01")
+  expect_identical(result[[1L]]$rank, 0.03)
+  output$sample_id <- "normal"
+  isolated <- Neoantimon2:::recognition_predict(plan, cap, output)
+  expect_length(isolated$evidence, 0L)
+  expect_identical(isolated$statuses[[1L]]$reason, "output_not_supplied_for_query")
 })
 
 test_that("AIRR functional evidence gates every TCR-specific provider without deleting observations", {

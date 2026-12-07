@@ -23,7 +23,9 @@ to initialize. Relative paths require explicit config.}
 samples to one somatic context.}
 \item{inputs}{Declarations with input_id, input_role, sample_id, path, optional
 version and checksum. File checksum declares algorithm sha256, scope file, and
-a 64-character lowercase hexadecimal value. Roles choose supported parsers.}
+a 64-character lowercase hexadecimal value. Roles choose supported parsers.
+For a VCF sample label different from the project sample, provide both
+vcf_sample_id and binding_reason. Multi-sample VCFs require an explicit binding.}
 \item{initialize}{Create an execution directory immediately; default FALSE.}
 \item{fixture_kind}{Provenance category real/synthetic/mock. Default real enables
 ordinary analysis; synthetic/mock runtime fixtures differ from running the

@@ -1,0 +1,443 @@
+# Repository CLI. Sources no user code and writes local, private outputs.
+args <- commandArgs(trailingOnly = TRUE)
+usage <- paste(
+  "scripts/neoantimon2 bootstrap [--install-deps]",
+  "scripts/neoantimon2 demo-config CONFIG.yaml",
+  "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
+  "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
+  "somatic_sv_vcf: SAVANA or Severus 1.7 paired BND; bind the tumor column.",
+  "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
+  "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
+if (!length(args) || identical(args, "--help")) {
+  cat(usage, "\n")
+  quit(status = 0L)
+}
+action <- args[[1L]]
+download <- length(args) == 3L && action == "prepare" && args[[3L]] == "--download"
+if ((!download && length(args) != 2L) ||
+    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen")) stop(usage)
+lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
+if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
+suppressPackageStartupMessages(library(Neoantimon2))
+internal <- function(name) getFromNamespace(name, "Neoantimon2")
+keys <- internal("strict_keys")
+path_at <- internal("resolve_path")
+write_json <- internal("atomic_json")
+sha <- function(path) digest::digest(file = path, algo = "sha256", serialize = FALSE)
+Sys.umask("077")
+config_path <- path_at(args[[2L]])
+
+if (action == "demo-config") {
+  if (file.exists(config_path)) stop("Configuration exists: ", config_path)
+  local <- new.env()
+  sys.source(system.file("examples", "first-real-run.R", package = "Neoantimon2"), envir = local)
+  fixture <- local$first_real_run_example(file.path(dirname(config_path), "synthetic-work"))
+  demo <- list(work_dir = fixture$config$paths$run_root, mode = "sequence_only",
+    samples = lapply(seq_len(nrow(fixture$samples)), function(i) as.list(fixture$samples[i, ])),
+    hla = fixture$hla, inputs = fixture$inputs, synthetic = TRUE,
+    core = list(resources = fixture$config$resources, peptides = fixture$config$peptides,
+      scientific = fixture$config$scientific))
+  dir.create(dirname(config_path), recursive = TRUE, showWarnings = FALSE)
+  yaml::write_yaml(demo, config_path, fileEncoding = "UTF-8")
+  cat(config_path, "\n")
+  quit(status = 0L)
+}
+
+declaration <- yaml::read_yaml(config_path, eval.expr = FALSE)
+internal("reject_duplicate_keys")(declaration)
+keys(declaration, c("work_dir", "mode", "samples", "hla", "inputs", "core",
+  "reference", "predictors", "synthetic"), "standard workflow")
+internal("scalar_text")(declaration$work_dir, "work_dir")
+work <- path_at(declaration$work_dir, dirname(config_path))
+if (!dir.exists(work) && !dir.create(work, recursive = TRUE)) stop("Cannot create work_dir")
+project_path <- file.path(work, "project")
+report_path <- file.path(work, "report")
+mode <- declaration$mode
+if (!identical(mode, "predict") && !identical(mode, "sequence_only"))
+  stop("Declare mode as predict or sequence_only")
+synthetic <- isTRUE(declaration$synthetic)
+relative <- function(p) if (is.null(p)) NULL else path_at(p, dirname(config_path))
+version <- as.character(packageVersion("Neoantimon2"))
+source_record <- system.file("setup", "workflow-source.txt", package = "Neoantimon2")
+provenance <- list(package_version = version, public_api = sort(getNamespaceExports("Neoantimon2")),
+  package_source = if (nzchar(source_record)) as.list(readLines(source_record)) else NULL,
+  R = R.version.string, os = as.list(Sys.info()[c("sysname", "release", "machine")]),
+  platform = R.version$platform, synthetic = synthetic)
+
+status <- function(state, ...) {
+  record <- c(list(status = state, action = action, environment = provenance), list(...))
+  write_json(record, file.path(work, paste0("status-", action, ".json")))
+  cat(jsonlite::toJSON(record, auto_unbox = TRUE, null = "null", pretty = TRUE), "\n")
+}
+
+config_core <- declaration$core
+if (is.null(config_core)) config_core <- list()
+if (!is.null(config_core$predictors)) stop("Declare standard predictors in predictors")
+if (!is.null(config_core$paths)) stop("Use work_dir and YAML-relative input or resource paths")
+resources <- config_core$resources
+config_core$resources <- NULL
+
+# Cache a scoped view for a no-alt genome. The original annotation and
+# out-of-scope catalogs remain bound in provenance. No contig rename occurs.
+scope_gtf <- function(path, fai) {
+  identity <- list(gtf_sha256 = sha(path), contigs = sort(fai$contig))
+  prefix <- file.path(work, paste0("annotation-", internal("infra_hash")(identity)))
+  scoped <- paste0(prefix, ".gtf.gz")
+  receipt <- paste0(prefix, ".json")
+  if (file.exists(receipt)) {
+    record <- jsonlite::read_json(receipt)
+    if (!file.exists(record$path) || !identical(record$sha256, sha(record$path))) stop("Scoped GTF hash mismatch")
+    return(record)
+  }
+  temp <- tempfile(".annotation-", tmpdir = work)
+  on.exit(unlink(temp))
+  source <- internal("reference_connection")(path)
+  dest <- gzfile(temp, "wt")
+  excluded <- integer()
+  tryCatch(repeat {
+    lines <- readLines(source, n = 50000L, warn = FALSE)
+    if (!length(lines)) break
+    contigs <- sub("\t.*", "", lines)
+    keep <- startsWith(lines, "#") | contigs %in% fai$contig
+    counts <- table(contigs[!keep])
+    for (contig in names(counts)) excluded[contig] <-
+      counts[[contig]] + if (contig %in% names(excluded)) excluded[[contig]] else 0L
+    writeLines(lines[keep], dest)
+  }, finally = {close(source); close(dest)})
+  record <- list(path = if (length(excluded)) scoped else path,
+    sha256 = if (length(excluded)) sha(temp) else identity$gtf_sha256,
+    original_sha256 = identity$gtf_sha256, excluded_gtf_rows = as.list(excluded))
+  if (length(excluded) && !file.rename(temp, scoped)) stop("Cannot publish scoped GTF")
+  write_json(record, receipt)
+  record
+}
+
+reference_configuration <- function(acquire = FALSE) {
+  r <- declaration$reference
+  bound <- lapply(resources, function(spec) {
+    spec$path <- relative(spec$path)
+    spec
+  })
+  scope <- NULL
+  if (!is.null(r)) {
+    keys(r, c("cache", "genome_fasta", "genome_fai", "allow_missing_aux_contigs"), "reference")
+    cache <- if (is.null(r$cache)) file.path(work, "references") else relative(r$cache)
+    use_genome <- is.null(r$genome_fasta) && is.null(bound$reference.genome_fasta)
+    selected <- c(if (use_genome) "genome", "gencode", "mane")
+    catalog <- internal("setup_catalog")()
+    existing <- vapply(selected, function(id) {
+      roles <- Filter(function(f) !is.null(f$role), catalog$resources[[id]]$files)
+      all(paste0("reference.", vapply(roles, `[[`, "", "role")) %in% names(bound))
+    }, TRUE)
+    if (!dir.exists(cache) && acquire && !dir.create(cache, recursive = TRUE)) stop("Cannot create reference cache")
+    if (!dir.exists(cache) && action == "prepare" && !dir.create(cache, recursive = TRUE))
+      stop("Cannot create reference cache")
+    needed <- selected[!existing]
+    if (length(needed)) {
+      checked <- neo_check_resources(resources = needed, dest = cache)
+      if (!checked$ok && acquire) checked <- neo_download_resources(resources = needed,
+        dest = cache, overwrite = FALSE)
+      for (role in setdiff(names(checked$resources), names(bound)))
+        bound[[role]] <- checked$resources[[role]]
+    }
+    if (!is.null(r$genome_fasta)) {
+      if (synthetic) stop("Use core.resources for the synthetic fixture")
+      genome <- relative(r$genome_fasta)
+      if (!file.exists(genome)) stop("Declared genome FASTA missing")
+      fai_path <- relative(r$genome_fai)
+      if (is.null(fai_path)) {
+        alongside <- paste0(genome, ".fai")
+        if (file.exists(alongside)) fai_path <- alongside else {
+          fai_path <- file.path(cache, paste0("genome-", sha(genome), ".fai"))
+          if (!file.exists(fai_path)) {
+            if (action != "prepare") stop("Run prepare to index the declared genome")
+            samtools <- Sys.which("samtools")
+            if (!nzchar(samtools)) stop("samtools is required to generate the FAI")
+            staged <- tempfile(".genome-", tmpdir = cache, fileext = ".fai")
+            on.exit(unlink(staged), add = TRUE)
+            probe <- internal("setup_command")(samtools, c("faidx", "--fai-idx", staged, genome), 1800)
+            if (probe$status != 0L || !file.exists(staged)) stop("samtools faidx failed: ",
+              paste(probe$output, collapse = "\n"))
+            if (!file.rename(staged, fai_path)) stop("Cannot publish generated FAI")
+          }
+        }
+      }
+      canonical <- c(248956422,242193529,198295559,190214555,181538259,170805979,
+        159345973,145138636,138394717,133797422,135086622,133275309,114364328,
+        107043718,101991189,90338345,83257441,80373285,58617616,64444167,46709983,
+        50818468,156040895,57227415,16569)
+      names(canonical) <- paste0("chr", c(1:22, "X", "Y", "M"))
+      fai <- internal("setup_genome_check")(genome, fai_path, canonical)
+      bound$reference.genome_fasta <- list(path = genome, required = TRUE,
+        version = "GRCh38.p14", source = "User-supplied canonical GRCh38 coordinates")
+      bound$reference.genome_fai <- list(path = fai_path, required = TRUE,
+        version = "GRCh38.p14", source = "Index for user-supplied GRCh38 FASTA")
+      if (isTRUE(r$allow_missing_aux_contigs) && !is.null(bound$reference.annotation_gtf)) {
+        scope <- scope_gtf(bound$reference.annotation_gtf$path, fai)
+        bound$reference.annotation_gtf$path <- scope$path
+        bound$reference.annotation_gtf$checksum <- list(algorithm = "sha256", scope = "file",
+          value = scope$sha256)
+      }
+    }
+  }
+  list(resources = bound, scope = scope)
+}
+
+provider_requests <- function() {
+  entries <- declaration$predictors
+  if (mode == "sequence_only") {
+    if (length(entries)) stop("Remove predictors when using sequence_only mode")
+    return(list())
+  }
+  if (!length(entries) || is.null(names(entries))) stop("Declare at least one named predictor")
+  default_versions <- c(netmhcpan = "4.2f", netmhciipan = "4.3k")
+  lapply(names(entries), function(provider) {
+    entry <- entries[[provider]]
+    installation <- NULL
+    keys(entry, c("archive", "models_archive", "models_sha256", "executable",
+      "model_path", "version", "task", "options"), "workflow predictor")
+    if (!provider %in% c(names(default_versions), "mhcflurry")) stop("Unsupported workflow predictor")
+    expected <- if (is.null(entry$version)) unname(default_versions[provider]) else entry$version
+    if (provider == "mhcflurry" && (length(expected) != 1L || is.na(expected) ||
+        !grepl("^2[.][0-9]+[.][0-9]+", expected)))
+      stop("Declare the installed MHCflurry 2.x version")
+    if (is.null(entry$archive) == is.null(entry$executable))
+      stop("Declare one archive or installed executable for ", provider)
+    if (!is.null(entry$archive)) {
+      if (provider == "mhcflurry") stop("Configure MHCflurry with an existing executable and model_path")
+      python <- Sys.which("python3")
+      if (!nzchar(python)) stop("python3 is required for DTU installation")
+      argv <- c(system.file("setup", "install_dtu.py", package = "Neoantimon2"),
+        provider, expected, relative(entry$archive), file.path(work, "predictors"))
+      if (action != "prepare") argv <- c(argv, "--existing-only")
+      if (!is.null(entry$models_archive)) {
+        if (is.null(entry$models_sha256)) stop("Declare separate model archive SHA256")
+        argv <- c(argv, "--models", relative(entry$models_archive),
+          "--models-sha256", entry$models_sha256)
+      }
+      install <- internal("setup_command")(python, argv, 1800)
+      if (install$status != 0L) stop("Predictor setup failed: ", paste(install$output, collapse = "\n"))
+      receipt <- jsonlite::fromJSON(paste(install$output, collapse = "\n"))
+      entry$executable <- receipt$executable
+      entry$model_path <- receipt$model_path
+      installation <- receipt
+    }
+    if (is.null(entry$model_path) || !dir.exists(relative(entry$model_path)))
+      stop("Declare the installed model_path for ", provider)
+    task <- if (!is.null(entry$task)) entry$task else if (provider == "netmhciipan")
+      "mhc2_presentation" else "mhc1_presentation"
+    options <- entry$options
+    if (is.null(options$snv_pairs)) options$snv_pairs <- TRUE
+    list(request = list(provider = provider, task = task, executable = relative(entry$executable),
+      model_path = relative(entry$model_path), options = options), version = expected,
+      installation = installation)
+  })
+}
+
+make_config <- function(references, providers) {
+  if (is.null(config_core$scientific))
+    config_core$scientific <- list(genome_assembly = "GRCh38.p14")
+  if (length(config_core$somatic_evidence$sources))
+    config_core$somatic_evidence$sources <- lapply(config_core$somatic_evidence$sources, function(s) {
+      s$path <- relative(s$path)
+      s
+    })
+  if (is.null(config_core$checksum)) config_core$checksum <- "sha256"
+  do.call(neo_config, c(config_core, list(paths = list(run_root = work,
+    input_root = dirname(config_path), data_root = file.path(work, "data")), resources = references$resources,
+    predictors = lapply(providers, `[[`, "request"), env = character())))
+}
+
+input_declarations <- function() {
+  inputs <- lapply(declaration$inputs, function(x) {
+    x$path <- relative(x$path)
+    x
+  })
+  primary <- c("somatic_vcf", "somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment")
+  if (!length(inputs) || !any(vapply(inputs, function(i) i$input_role %in% primary, TRUE)))
+    stop("Declare a somatic VCF, paired breakend VCF, transcript scan or nucleic-acid fragment")
+  for (input in inputs) {
+    if (input$input_role %in% c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"))
+      internal("scalar_text")(input$version, paste("version for", input$input_id))
+  }
+  inputs
+}
+
+declare_project <- function(config, path = NULL) {
+  if (!length(declaration$samples)) stop("Declare samples and patient identity")
+  neo_project(samples = declaration$samples, hla = lapply(declaration$hla, unlist),
+    inputs = input_declarations(), config = config, path = path)
+}
+
+check_hla <- function(project, providers) {
+  if (mode != "predict") return(invisible(NULL))
+  classes <- unique(vapply(providers, function(p) if (startsWith(p$request$task, "mhc2_"))
+    "II" else "I", ""))
+  for (patient in unique(vapply(project$samples, `[[`, "", "patient_id"))) {
+    entries <- unlist(project$hla[[patient]])
+    parsed <- internal("peptide_presenters")(entries)
+    complete <- Filter(function(a) a$status == "RESOLVED", parsed)
+    found <- vapply(complete, `[[`, "", "hla_class")
+    if (!all(classes %in% found) || length(complete) != length(parsed))
+      stop("Missing or unresolved explicitly declared HLA for a requested class")
+  }
+}
+
+expected_metrics <- function(provider, task) {
+  if (provider != "mhcflurry") return(c("BA_nM", "BA_rank", "EL_score", "EL_rank"))
+  if (task == "mhc1_binding") c("BA_nM", "BA_rank") else
+    c("BA_nM", "BA_rank", "presentation_score", "presentation_percentile")
+}
+
+check_predictors <- function(config, providers, smoke) {
+  if (!length(providers)) return(list())
+  details <- neo_check_predictors(config, smoke_test = smoke, run_root = work, timeout = 90)$details
+  for (i in seq_along(details)) {
+    item <- details[[i]]
+    if (!isTRUE(item$capability$available) ||
+        !identical(item$capability$predictor_version, providers[[i]]$version))
+      stop("Predictor unavailable or version mismatch: ", item$provider, " (", item$status, ")")
+    if (smoke) {
+      if (!isTRUE(item$smoke_test$success)) {
+        reasons <- unique(vapply(item$smoke_test$statuses, `[[`, "", "reason"))
+        stop("Predictor smoke failed: ", item$provider,
+          if (length(reasons)) paste0(" (", paste(reasons, collapse = ", "), ")"),
+          if (!is.null(item$smoke_test$message)) paste0(" (", item$smoke_test$message, ")"))
+      }
+      runs <- list.dirs(item$smoke_test$artifact_root, recursive = FALSE, full.names = TRUE)
+      result <- internal("predictor_read_run")(dirname(runs[[1L]]), basename(runs[[1L]]))
+      metrics <- vapply(result$evidence, `[[`, "", "metric")
+      if (!all(expected_metrics(item$provider, item$task) %in% metrics))
+        stop("Predictor smoke is missing required score channels: ", item$provider)
+    }
+  }
+  lapply(seq_along(details), function(i) {
+    item <- details[[i]]
+    list(provider = item$provider, task = item$task,
+      version = item$capability$predictor_version, status = item$status,
+      executable_sha256 = item$capability$executable_checksum,
+      installation = providers[[i]]$installation, smoke_path = item$smoke_test$artifact_root)
+  })
+}
+
+prediction_summary <- function(project, results) {
+  requests <- project$config$predictors
+  if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list(),
+    snv_pairs = list(status = "NOT_REQUESTED")))
+  if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list(),
+    snv_pairs = list(status = "NO_CANDIDATES")))
+  stored <- internal("somatic_prediction_runs")(project)
+  detail <- lapply(requests, function(request) {
+    ii <- startsWith(request$task, "mhc2_")
+    ids <- results$candidate_id[results$hla_class == if (ii) "II" else "I"]
+    matching <- Filter(function(run) run$provider == request$provider &&
+      run$task == request$task, stored)
+    expected <- expected_metrics(request$provider, request$task)
+    evidence <- unlist(lapply(matching, `[[`, "evidence"), recursive = FALSE)
+    metrics <- split(vapply(evidence, `[[`, "", "metric"),
+      vapply(evidence, `[[`, "", "candidate_id"))
+    full <- ids[vapply(ids, function(id) all(expected %in% metrics[[id]]), TRUE)]
+    statuses <- Filter(function(s) is.null(s$candidate_id) || s$candidate_id %in% ids,
+      unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE))
+    reasons <- table(vapply(statuses, `[[`, "", "reason"))
+    states <- vapply(statuses, `[[`, "", "status")
+    state <- if (!length(ids)) "NO_CANDIDATES" else if (length(full) == length(ids) &&
+      !any(states %in% c("failed", "unsupported", "unavailable"))) "SUCCESS" else
+      if (length(full) || length(evidence)) "PARTIAL_SUCCESS" else
+      if (length(states) && all(states == "unsupported")) "UNSUPPORTED" else "FAILED"
+    list(provider = request$provider, task = request$task, status = state, candidates = length(ids),
+      with_all_required_metrics = length(full), required_metrics = as.list(expected),
+      reasons = as.list(reasons), prediction_run_ids = as.list(names(matching)))
+  })
+  states <- unique(vapply(detail, `[[`, "", "status"))
+  evaluated <- setdiff(states, "NO_CANDIDATES")
+  overall <- if (!length(evaluated)) "NO_CANDIDATES" else if (length(evaluated) == 1L)
+    evaluated[[1L]] else if (any(evaluated %in% c("SUCCESS", "PARTIAL_SUCCESS")))
+      "PARTIAL_SUCCESS" else "FAILED"
+  pairs <- unlist(lapply(stored, `[[`, "snv_pairs"), recursive = FALSE)
+  pair_states <- table(vapply(pairs, `[[`, "", "status"))
+  pairs_disabled <- all(vapply(requests, function(request)
+    identical(request$options$snv_pairs, FALSE), TRUE))
+  pair_status <- if (pairs_disabled) "NOT_REQUESTED" else
+    if (!any(vapply(stored, function(run) !is.null(run$snv_pairs), TRUE)))
+    "NOT_RECORDED" else if (!length(pairs)) "NO_SNV_ORIGINS" else
+    if (any(names(pair_states) %in% c("FAILED", "UNSUPPORTED", "PARTIAL_SUCCESS")))
+      "INCOMPLETE" else if ("SUCCESS" %in% names(pair_states)) "SUCCESS" else "NOT_EVALUABLE"
+  if (overall == "SUCCESS" && pair_status == "INCOMPLETE") overall <- "PARTIAL_SUCCESS"
+  list(status = overall, requests = detail,
+    snv_pairs = list(status = pair_status, counts = as.list(pair_states)))
+}
+
+phase <- "INPUT_INSUFFICIENT"
+tryCatch({
+  if (action != "reopen") {
+    refs <- reference_configuration(download)
+    providers <- provider_requests()
+    config <- make_config(refs, providers)
+    refs_check <- neo_check_resources(config = config, checksum = TRUE,
+      validate_reference = action %in% c("prepare", "preflight"))
+    if (!refs_check$ok) stop("Reference validation failed: ",
+      paste(c(refs_check$files$message[nzchar(refs_check$files$message)],
+        if (refs_check$reference_validation$status == "FAILED")
+          refs_check$reference_validation$message), collapse = "\n"))
+    if (action != "prepare") {
+      project <- declare_project(config)
+      check_hla(project, providers)
+    }
+    checks <- check_predictors(config, providers, smoke = action == "prepare")
+    if (action == "preflight") {
+      events <- internal("event_import_project")(project)
+      source_inputs <- Filter(function(i) i$input_role == "somatic_sv_vcf", project$inputs)
+      bnd <- list()
+      if (length(source_inputs)) {
+        bundle <- internal("reference_bundle")(project)
+        ref <- internal("event_reference_open")(bundle)
+        bnd <- tryCatch(unlist(lapply(source_inputs, internal("source_bnd_rows"), ref),
+          recursive = FALSE), finally = internal("event_reference_close")(ref))
+      }
+      status("READY", event_count = length(events),
+        bnd_statuses = as.list(table(vapply(bnd, `[[`, "", "observed_status"))),
+        input_bindings = project$inputs, reference_scope = refs$scope, predictors = checks)
+      quit(status = 0L)
+    }
+    if (action == "prepare") {
+      status("READY", reference_scope = refs$scope, reference = refs_check,
+        predictors = checks)
+      quit(status = 0L)
+    }
+    if (dir.exists(project_path)) {
+      saved <- internal("read_manifest")(project_path)$config$predictors
+      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
+    }
+    phase <- "EXECUTION_FAILED"
+    project <- neo_run(declare_project(config, project_path))
+  } else {
+    phase <- "EXECUTION_FAILED"
+    project <- neo_project(path = project_path)
+  }
+  results <- neo_results(project)
+  origins <- neo_origins(project)
+  if (action == "run" && !dir.exists(report_path)) neo_report_bundle(project, dir = report_path)
+  if (dir.exists(report_path)) {
+    manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
+    if (!identical(manifest$project_run_id, project$run_id) ||
+        any(!vapply(manifest$tables, function(t) identical(sha(file.path(report_path, t$file)), t$sha256), TRUE)))
+      stop("Report provenance or hash mismatch")
+  }
+  if (nrow(results)) {
+    explanation_path <- file.path(work, "example-explanation.json")
+    if (action == "run" && !file.exists(explanation_path))
+      write_json(unclass(neo_explain(project, candidate_id = results$candidate_id[[1L]])),
+        explanation_path)
+  }
+  prediction <- prediction_summary(project, results)
+  state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
+    "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
+  status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
+  quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)
+}, error = function(e) {
+  status(phase, error = conditionMessage(e))
+  quit(status = if (phase == "INPUT_INSUFFICIENT") 2L else 3L)
+})

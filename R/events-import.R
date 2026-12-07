@@ -170,7 +170,7 @@ event_vcf_format <- function(raw) {
 event_parse_vcf <- function(project, input, reference) {
   con <- reference_connection(input$resolved_path); on.exit(close(con))
   info_defs <- list(); format_defs <- list(); contigs <- list(); sources <- character()
-  declared_reference <- NULL; header <- NULL; line_number <- 0L; rows <- list(); n <- 0L
+  declared_reference <- NULL; header <- NULL; sample_column <- NA_integer_; line_number <- 0L; rows <- list(); n <- 0L
   repeat {
     chunk <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(chunk)) break
@@ -196,12 +196,17 @@ event_parse_vcf <- function(project, input, reference) {
         if (length(header) < 8L || !identical(header[1:8],
           c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO")))
           stop("Malformed VCF column header")
-        if (length(header) > 9L && !identical(header[[10L]], input$sample_id))
-          stop("VCF sample does not match authoritative input sample binding [#CHROM sample column versus input$sample_id]. Expected an exact single-sample identity match; inspect the original header and declared binding locally. Do not silently rename samples. See the First Real-Data Workflow guide.", call. = FALSE)
-        if (length(header) > 10L) stop("Multi-sample VCF requires a single explicit sample input")
-        if (!length(header) %in% c(8L, 10L) ||
-            (length(header) == 10L && header[[9L]] != "FORMAT"))
+        if (anyDuplicated(header) || length(header) == 9L ||
+            (length(header) >= 10L && header[[9L]] != "FORMAT"))
           stop("Malformed VCF column header")
+        if (length(header) > 10L && is.null(input$vcf_sample_id))
+          stop("Multi-sample VCF requires a single explicit sample input")
+        sample <- if (is.null(input$vcf_sample_id)) input$sample_id else input$vcf_sample_id
+        sample_column <- match(sample, header)
+        if (length(header) == 8L && is.null(input$vcf_sample_id)) sample_column <- NA_integer_
+        if ((length(header) > 8L || !is.null(input$vcf_sample_id)) &&
+            (is.na(sample_column) || sample_column < 10L))
+          stop("VCF sample does not match authoritative input sample binding [#CHROM sample column]. Inspect the declared sample_id or vcf_sample_id and binding_reason against the original header.", call. = FALSE)
         event_check_build_declaration(declared_reference, reference$assembly, "VCF reference declaration")
         for (contig in names(contigs)) {
           d <- contigs[[contig]]; i <- match(contig, reference$fai$contig)
@@ -229,7 +234,11 @@ event_parse_vcf <- function(project, input, reference) {
       alts <- stringi::stri_split_fixed(fields[["ALT"]], ",", omit_empty = FALSE)[[1L]]
       if (!length(alts) || any(!nzchar(alts))) stop("Malformed VCF ALT")
       caller <- if (length(unique(sources)) == 1L) unique(sources) else NULL
-      raw_format <- if (length(fields) >= 10L) list(keys = fields[["FORMAT"]], sample = fields[[10L]]) else NULL
+      raw_format <- if (!is.na(sample_column)) list(keys = fields[["FORMAT"]], sample = fields[[sample_column]]) else NULL
+      if (!is.null(input$vcf_sample_id)) {
+        raw_format$vcf_sample_id <- input$vcf_sample_id
+        raw_format$binding_reason <- input$binding_reason
+      }
       format_values <- event_vcf_format(raw_format)
       event_vcf_info_map(fields[["INFO"]])
       called_alts <- seq_along(alts)
@@ -580,11 +589,18 @@ event_parse_sequence <- function(project, input) {
 
 event_parse_vep <- function(project, input, reference) {
   con <- reference_connection(input$resolved_path); on.exit(close(con))
-  header <- strsplit(readLines(con, n = 1L, warn = FALSE), "\t", fixed = TRUE)[[1L]]
+  header <- readLines(con, n = 1L, warn = FALSE)
+  line_number <- length(header)
+  while (length(header) && startsWith(header, "##")) {
+    header <- readLines(con, n = 1L, warn = FALSE)
+    line_number <- line_number + length(header)
+  }
+  fields <- strsplit(sub("^#", "", header), "\t", fixed = TRUE)
+  header <- unlist(fields, use.names = FALSE)
   required <- c("Uploaded_variation", "Location", "Allele", "Consequence")
   if (anyDuplicated(header) || length(setdiff(required, header)))
     stop("Unsupported VEP table: required columns missing")
-  rows <- list(); n <- 0L; line_number <- 1L
+  rows <- list(); n <- 0L
   repeat {
     chunk <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(chunk)) break

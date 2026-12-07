@@ -128,6 +128,12 @@ primary-core self policy and unique `(core,presenter)` count are preserved.
 `predictor_version="auto"` opts into executed 3.2/4.3k detection, with the actual
 profile/version recorded; it does not relabel either model as the other.
 
+For archived 3.2 BA output, follow the [reviewed converter route](../../README.md#external-predictor-workflow)
+and the [strict versioned BA binding contract](workflows.md#allo-contexts-and-strict-indirect-hla).
+The current Core verification
+excludes standalone 3.2 execution and new comparisons against authentic
+archived 3.2 BA output.
+
 ```r
 plan <- neo_indirect_autorun(allo, presenters, reference,
   predictor_version="4.3k", output_dir="indirect-plan", dry_run=TRUE)

@@ -138,6 +138,22 @@ test_that("source insertion conventions produce one canonical event", {
     "selected_T005_reference_not_source_column")
 })
 
+test_that("native VEP tab output retains physical source lines", {
+  path <- tempfile(fileext = ".tsv.gz")
+  con <- gzfile(path, "wt")
+  writeLines(c("## ENSEMBL VARIANT EFFECT PREDICTOR v116.0", "## assembly version GRCh38.p14",
+    "#Uploaded_variation\tLocation\tAllele\tFeature\tConsequence",
+    "variant-A\tchr1:1\tC\tENST-1\tmissense_variant",
+    "variant-A\tchr1:1\tC\tENST-2\tdownstream_gene_variant"), con)
+  close(con)
+  p <- neo_run(event_test_project(path, "somatic_vep"))
+  records <- Neoantimon2:::read_runtime_snapshot(p)$events[[1L]]$event_details_json$source_records
+  expect_equal(nrow(neo_events(p)), 1L)
+  expect_identical(vapply(records, `[[`, 0L, "line"), 4:5)
+  expect_identical(vapply(records, function(x) x$original$Feature, ""), c("ENST-1", "ENST-2"))
+  expect_identical(neo_events(neo_project(path = p$path)), neo_events(p))
+})
+
 test_that("ANNOVAR native alleles and invalid forms are distinguished", {
   write_annovar <- function(row) {
     path <- tempfile(fileext = ".tsv")

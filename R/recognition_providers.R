@@ -21,7 +21,7 @@ recognition_provider_config <- function(x) {
     "options", "model_files", "background_files", "supported_presenters", "output_input_id",
     "executable", "dependencies", "license_status", "fixture", "scope"), "recognition provider")
   if (!x$provider %in% names(recognition_registry())) stop("Unknown recognition provider")
-  if (is.null(x$model)) x$model <- if (x$provider == "prime") "prime-2.1" else "beta_only"
+  if (is.null(x[["model"]])) x$model <- if (x$provider == "prime") "prime-2.1" else "beta_only"
   if (!x$model %in% c("prime-2.1", "beta_only", "paired", "beta_vj", "paired_vj", "custom"))
     stop("Unsupported recognition feature configuration")
   if (x$provider == "prime" && x$model != "prime-2.1") stop("PRIME model must be prime-2.1")
@@ -199,7 +199,8 @@ recognition_provider_input <- function(queries, cap) {
   rows <- lapply(accepted, function(q) {
     f <- q$features_used
     if (cap$provider == "prime") return(list(Peptide = q$peptide, Allele = q$provider_hla))
-    if (cap$provider == "pmtnet") return(list(CDR3 = f$beta_cdr3_aa, Antigen = q$peptide, HLA = q$provider_hla))
+    if (cap$provider == "pmtnet") return(list(CDR3 = f$beta_cdr3_aa, Antigen = q$peptide,
+      HLA = sub("^HLA-", "", q$presenter)))
     if (cap$provider == "ergo_ii") return(list(TRA = f$alpha_cdr3_aa, TRB = f$beta_cdr3_aa,
       TRAV = f$alpha_v_call, TRAJ = f$alpha_j_call, TRBV = f$beta_v_call, TRBJ = f$beta_j_call,
       `T-Cell-Type` = f$t_cell_type, Peptide = q$peptide, MHC = q$provider_hla))

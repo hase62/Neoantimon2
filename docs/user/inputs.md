@@ -17,14 +17,14 @@ one genotype per subject across its samples.
 
 See the [four executable multi-patient/multi-sample examples](multi-sample-examples.md)
 for complete declarations, offline setup and sample-specific result selection.
-Multiple separately bound single-sample VCFs can be processed in one project;
-this does not enable multiple sample columns inside a VCF or automatically
-create longitudinal summaries.
+Each VCF input binds one sample. The current [standard workflow](standard-workflow.md)
+also permits one explicitly selected column from a multi-sample VCF for each
+input record. Longitudinal summaries require their own configuration.
 
 Each `inputs` record needs `input_id`, `input_role`, `sample_id` and `path`.
 `sample_id` must belong to the project. `input_id` is a unique instance label;
 `input_role` chooses the actual parser/meaning. Optional `version` records the
-provider/parser release; fusion/splice and long-read inputs require it. Optional
+provider/parser release. Paired BND, fusion/splice, long-read and supplied sequence extensions require it. Optional
 file checksum is `list(algorithm = "sha256", scope = "file", value = ...)`, with
 64 lowercase hexadecimal characters. Source-specific configuration records may
 instead accept a plain SHA256 string; follow the relevant format.
@@ -79,18 +79,22 @@ primary profile for a new analysis.
 | Input | Requirement / format | Computation and missingness |
 | --- | --- | --- |
 | Somatic variants | For the ordinary somatic example: `somatic_vcf`; VCF plain/gzip, explicit sample binding | Native REF validation, small-variant normalization, phase/reconstruction; no event input yields a failed ordinary production run |
+| Paired somatic breakends | `somatic_sv_vcf`; explicit caller version and sample binding | SAVANA, Severus 1.7 or compatible reciprocal paired BNDs. Compatible transcript/ORF reconstructions are structural hypotheses. See [paired breakends](standard-workflow.md#paired-breakends). |
 | Germline variants | Optional `germline_vcf`; same reference/sample semantics, genotype/phase retained | Germline context can affect reconstruction and comparison; absence does not mean a fully observed germline genome |
 | MAF | `somatic_maf` / `germline_maf`; named coordinates/alleles, optional declared build/sample | Imported alleles are reference-validated; imported consequence labels do not replace selected reference reconstruction |
 | ANNOVAR output | `somatic_annovar` / `germline_annovar`; TSV `Chr`, `Start`, `End`, `Ref`, `Alt` | Import only; no ANNOVAR installation/execution. Indels require REF-validatable anchor/interval semantics; `Ref=0` is rejected |
-| VEP output | `somatic_vep` / `germline_vep`; supported named-coordinate/allele table | Import only; not general automatic VEP execution |
+| VEP output | `somatic_vep` / `germline_vep`; tab output with `Uploaded_variation`, `Location`, `Allele`, `Consequence` | Accepts VEP's metadata preamble and `#Uploaded_variation` header. Use the same reference build and exact contig names as the Core reference. Original fields and physical source rows are retained |
 | Other event representations | `canonical_events`, `germline_snp_table`, `somatic_bnd_table`, `sequence_fragment`, `sequence_entire_region` | Dedicated parsers, not arbitrary free-form inputs. BND/SV retention does not guarantee peptide reconstruction; sequence provenance/coverage limits remain explicit |
+| Nucleic acid fragments and reference scans | `nucleic_acid_fragment` / `transcript_scan`; explicit format or source version | Declared orientation, frame and reference comparison/scan. See [fragment and scan contracts](standard-workflow.md#supplied-fragments-transcript-scans-and-optional-evidence). |
 | Supplied peptide sequences | `peptide_fasta` | Plain/gzip multiline FASTA; each full record is one supplied peptide. Uses configured Class I/II candidate lengths and assigned HLA without slicing, translation or inferred molecular support. See [FASTA and candidate review](candidate-review-and-reference-percentiles.md). |
 | HLA declaration | Needed to create peptide–presenter candidates; `hla = list("subject-1" = c(...))` | Literal declared alleles normalized to supported presenter identities; no typing inference. Omitted/unresolved HLA can yield no candidates despite retained events/origins |
 
 The supported VCF has standard `#CHROM POS ID REF ALT QUAL FILTER INFO` fields;
-when a sample column exists it must match the bound `sample_id`. Multi-sample
-VCFs are rejected: supply a separately selected single-sample input. Number=A/R
-fields preserve their selected ALT relation. See the [VCF scope and compatibility suite](vcf-compatibility.md)
+For a single sample column, its label must match `sample_id` or the explicit
+`vcf_sample_id`. A different label or a multi-sample VCF requires both
+`vcf_sample_id` and `binding_reason` in the current standard workflow.
+A sites-only VCF uses the file-to-sample binding without a genotype column.
+Number=A/R fields preserve their selected ALT relation. See the [VCF scope and compatibility suite](vcf-compatibility.md)
 for genotype selection, missingness, parser limits and reproducible public-input tests. GT/PS and PID/PGT phase evidence are
 source/sample/contig-scoped; missing/conflicting phase is not resolved by guessing.
 Declarations of reference/contig build and contig length must match the selected
@@ -103,6 +107,9 @@ alone does not infer an alpha chain or cis/trans pairing. Expression suffixes an
 typing ambiguity must not be silently erased. A molecularly resolved presenter
 can still be unsupported by a particular predictor's narrower scope.
 
+In the standard CLI, configured native predictors assess eligible SNV mutant–WT
+pairs with one shared predictor run per request. See [SNV pair predictions](standard-workflow.md#snv-mutant-and-wild-type-predictions).
+
 ## Optional evidence and source extensions
 
 All optional paths are supplied by the user. None is a mandatory public bootstrap
@@ -110,14 +117,14 @@ download. Tables preserve observed/raw values and versioned provenance.
 
 | Category | Current entry / format | Native versus imported; absent input |
 | --- | --- | --- |
-| DNA/RNA read evidence | `neo_config(somatic_evidence = list(sources = ...))`, kinds `dna_reads` / `rna_reads`; CSV or TSV keyed by exact `event_id` | Imports counts; derives VAF/technical criteria. No raw BAM pileup in the R input API; missing counts remain unavailable/not evaluated |
-| Raw DNA/RNA BAM, FASTQ | Upstream provider inputs; optional repository shell workflows use explicit paths | Not accepted as ordinary `dna_bam`/`rna_bam` event input roles. Generate supported evidence externally; no automatic alignment/caller execution through `neo_run()` |
-| Expression | Somatic source kind `expression`; transcript/gene IDs, `transcript_tpm` / `gene_tpm` | Import; matching transcript links to origins. Missing source/match is distinct from measured zero TPM |
-| Purity/CN/CCF/generic LOH | Source kinds `purity`, `facets_cn`, `ccf`, `loh` | FACETS result import; conditional CCF derivation only when prerequisites exist. No automatic CN calling or clonal inference |
+| DNA/RNA read evidence | `neo_config(somatic_evidence = list(sources = ...))`, kinds `dna_reads` / `rna_reads`; CSV or TSV keyed by exact `event_id` or normalized variant coordinates | Imports counts and derives VAF/technical criteria. Missing counts remain unavailable/not evaluated |
+| Indexed DNA/RNA BAM | Somatic source kinds `dna_bam`, `normal_dna_bam`, `rna_bam`; explicit sample, build and readable BAI/CSI | Optional native allele support at identified Events. FASTQ remains an upstream input for separate alignment and calling. See [BAM allele evidence](source-evidence-and-priorities.md#optional-bam-allele-evidence) |
+| Expression | Somatic source kind `expression`; transcript/gene TPM tables or supported Salmon, RSEM and featureCounts output | Matches transcript/gene metadata to Origins and retains the source units. Missing source/match is distinct from measured zero TPM |
+| Purity/CN/CCF/generic LOH | Source kinds `purity`, `facets_cn`, `ascat`, `ccf`, `loh` | Imports segmented copy number and measured values. Derives conditional CCF when the declared prerequisites are available |
 | Fusion | Inputs `star_fusion` / `arriba`; native provider named-column output and explicit `version` | Import breakpoints/support; reconstruct compatible transcript structures/ORFs. No STAR-Fusion/Arriba execution; candidates stay source-specific `NOT_GRADED` |
 | Splice | `splice_structure` plus optional `spliceai_vcf`, `star_junction` evidence | Supplied structure enables reconstruction; SpliceAI/STAR support alone is not a fabricated splice structure |
-| Long-read | `long_read_gtf`, `sqanti3_gtf`, `flair_gtf`, `isoquant_gtf`; matching metadata roles, optional `long_read_fasta` / `long_read_settings` | Import explicit exon structure and version, reconstruct compatible isoforms/ORFs; no aligner/isoform-caller execution. Incomplete ends/evidence stay explicit; source-specific `NOT_GRADED` |
-| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import by default; optional explicit execution wrapper has additional dependencies. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
+| Long-read | `long_read_gtf`, `sqanti3_gtf`, `flair_gtf`, `isoquant_gtf`; matching metadata roles, optional `long_read_fasta` / `long_read_settings` | Import explicit exon structure and version, including FLAIR GTF with bare integer `exon_number`. Reconstruct compatible isoforms/ORFs. Incomplete ends/evidence stay explicit; source-specific `NOT_GRADED` |
+| HLA LOH | `neo_config(hla_loh = ...)`; named-column LOHHLA output | Import with `hla_loh$sources`. Optional `hla_loh$execution` checks local dependencies and records readiness. See [standalone and import](#lohhla-standalone-and-import) for the upstream run. Allele loss is separate from generic CN LOH and does not rewrite somatic grade |
 | Processing/stability | `presentation_settings` + `processing_output` | Imports supported MHCflurry/NetChop/NetCTLpan/NetMHCstabpan output. Independent origin/flank or peptide–presenter scope; no automatic real-provider runner |
 | MS ligands | `immunopeptidomics_psm` TSV or `immunopeptidomics_mzidentml` XML, with experiment scope in presentation settings | Imports PSMs/assay observations; no search engine execution. Missing MS is not evidence of absent presentation |
 | HLA/APM expression | `hla_expression`, `arcas_hla_quant`, `apm_evidence` with named measurements | Import only; genotype, expression, allele loss and APM remain independent |
@@ -125,17 +132,84 @@ download. Tables preserve observed/raw values and versioned provenance.
 | Longitudinal/clonal prevalence | `longitudinal_settings`, `clonal_evidence`, `pyclone_vi`, `clonal_mapping` | Subject-scoped overlay/import; exact mapping required. Provider prevalence is separate from event CCF; no averaging or inferred global clone |
 | Allo/indirect-HLA | `allo`, `indirect_hla`, optional `allo_native_evidence` config | Explicit context, typing, normalized literal HLA reference and pinned provider JSON. Raw IMGTHLA alone is insufficient; see workflows |
 
+For the native LOHHLA writer that emits `propSupportiveSites` on a 0–100
+scale, set `supportive_sites_unit = "percent"` within the corresponding
+`hla_loh$sources` record. The result stores the original field and a 0–1
+proportion. For existing fractional inputs, omit this option or declare
+`"fraction"`. Malformed numeric observations retain their original fields and
+an explicit diagnostic. Only valid copy number and p-value feed the existing
+loss criteria.
+[Pinned LOHHLA output writer](https://github.com/mskcc/lohhla/blob/b3972227b27b092c0a90e9afa40e71b1d017e900/LOHHLAscript.R)
+
+For IsoQuant ungrouped transcript counts (`feature_id`, `count`), supply the
+native table as `isoquant_metadata`. The reserved `__ambiguous`, `__no_feature`
+and `__not_aligned` integer totals describe the run. Transcript metadata is
+matched to model IDs in the paired GTF, and the full counts file is hashed.
+
+### LOHHLA standalone and import
+
+1. Pin the upstream revision and run `Rscript "$lohhla_script" --help` in its
+   compatible R environment. Match the command to the installed script. The
+   pinned MSKCC script accepts `--tumorBAMfile` and `--normalBAMfile`
+   (`paired_bam_v1` in Core). Its historical example script shows the
+   `--BAMDir` interface from another revision. The pinned script uses legacy
+   chromosome 6 extraction intervals and is unsuitable for the GRCh38 mapping
+   step. Its multi-character short flags are incompatible with current optparse.
+   The unmodified pinned script ran the coverage replay with optparse 1.3.2.
+   Check long-option availability before using another upstream revision.
+2. Before launching the standalone analysis, check both BAM indexes, contig
+   names and lengths against the reference and the intervals used by that exact
+   upstream script. Bind both BAMs, HLA typing and allele FASTA, and copy-number,
+   purity and ploidy records to the same sample. Confirm the applicable Novoalign
+   binaries and license, Picard components and R dependencies. Use
+   `samtools quickcheck -v` on the BAMs and `samtools view -c` on an exact
+   extraction interval from the selected script to check indexed read access.
+   Confirm Java by running `java -version`. Check whether the selected revision
+   also expects `novoindex` on `PATH`. Retain the
+   upstream command, log and original result in a dedicated output directory.
+3. Import the generated allele-level result with `hla_loh$sources` under the
+   matching sample and an explicit `supportive_sites_unit` when applicable.
+   Verify the allele rows using `neo_explain()` and reopen the saved project with
+   `neo_project(path = ...)`. The optional `hla_loh$execution` settings record
+   readiness alongside the import. The standalone command runs separately.
+
+For a coverage-only replay, use the exact input and allele-reference alignment
+artifacts from the same sample and upstream run. With those prerequisites, the
+paired-BAM interface uses the following standalone command. Keep the BAM names
+in the form expected by the selected script and record the original run's
+coverage filter and allele reference.
+
+```sh
+Rscript "$lohhla_script" --patientId "$sample_id" --outputDir "$lohhla_output" \
+  --normalBAMfile "$normal_bam" --tumorBAMfile "$tumor_bam" \
+  --hlaPath "$hla_calls" --HLAfastaLoc "$hla_fasta" --CopyNumLoc "$copy_number" \
+  --novoDir "$novoalign_dir" --gatkDir "$picard_dir" \
+  --mappingStep FALSE --fishingStep FALSE --coverageStep TRUE \
+  --plottingStep FALSE --cleanUp FALSE --minCoverageFilter "$minimum_coverage"
+```
+
+The synthetic GRCh38 replay started with reads already aligned to allele
+coordinates. It verified upstream coverage calculation, Core import and reload
+of the allele-level results. The documented preflight stopped before upstream
+alignment. Full GRCh38 mapping remains unverified and requires a compatible
+LOHHLA revision, reference and licensed runtime.
+
+[MSKCC LOHHLA example and dependencies](https://github.com/mskcc/lohhla/tree/b3972227b27b092c0a90e9afa40e71b1d017e900)
+
 For somatic evidence each source has `kind`, `sample_id`, `path`, and optional
 `source`, `source_version`, `reference_build`, `checksum`. Do not declare two
-sources of the same kind/sample. Event tables join exact event IDs, not gene names
-or row order. You can first materialize/import events to inspect their IDs, then
-create a new project with a saved, explicitly mapped evidence table.
+sources of the same kind/sample. Event tables join by exact event ID or by an
+explicit build plus normalized chromosome, position, REF and ALT that resolve
+to one Event for the declared sample. See [source-file evidence](source-evidence-and-priorities.md)
+for the coordinate schema and evidence precedence.
 
 DNA columns include `event_id`, `tumor_ref_reads`, `tumor_alt_reads`, `tumor_depth`,
 `normal_ref_reads`, `normal_alt_reads`, `normal_depth`; corresponding RNA fields
 use `rna_`. Missing values are null/NA, not invented zeros. Purity is a fraction;
 CCF is not VAF. FACETS requires declared `reference_build` and named `chrom`,
-`loc.start`, `loc.end`, `tcn.em`, `lcn.em`; optional `normal_cn`, `purity`, `ploidy`
+`tcn.em`, `lcn.em`, with 1-based inclusive coordinates in `start` and `end`
+from native `emcncf()` output or `loc.start` and `loc.end`. If both coordinate
+pairs are present, they must agree. Optional `normal_cn`, `purity`, `ploidy`
 support scoped derivation. Only a unique segment fully containing the event can
 be assigned. No assumed diploidy, purity of one or mutated-copy multiplicity.
 

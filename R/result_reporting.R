@@ -585,6 +585,25 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
   if(is.null(raw))raw<-somatic_read_sidecar(project)$raw
   out<-report_construct(graph,native,runs,external,raw,yield_plan,candidate_id,
     external_channels,reference,endpoint,assay)
+  if (any(vapply(runs, function(run) !is.null(run$snv_pairs), TRUE))) {
+    pairs <- unlist(lapply(runs, `[[`, "snv_pairs"), recursive = FALSE)
+    pairs <- Filter(function(row) row$candidate_id %in% out$tables$pmhc_candidates$candidate_id, pairs)
+    out$tables$snv_prediction_pairs <- report_frame(pairs,
+      c("candidate_id", "origin_id", "status", "reason", "mutant_sequence",
+        "wild_type_sequence", "mhc_key", "prediction_run_id"))
+  }
+  declared_source <- Filter(function(i) i$input_role %in%
+    c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
+  if (length(declared_source)) {
+    hypotheses <- external_annotation_records(graph, "source", "hypotheses")
+    if (!is.null(candidate_id)) {
+      visible <- report_chars(out$tables$origins$report_source_event_refs)
+      hypotheses <- Filter(function(h) report_event_ref("source", h$source_event_id) %in%
+        visible, hypotheses)
+    }
+    out$tables$source_hypotheses <- report_frame(hypotheses,
+      c("source_event_id", "transcript_structure_id", "status"))
+  }
   if (length(peptide_fasta_inputs(project))) {
     supplied <- readRDS(peptide_stage_path(project))
     status <- Filter(function(s) !is.null(s$input_id) &&

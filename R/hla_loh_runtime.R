@@ -23,10 +23,11 @@ hla_loh_source_files <- function(project) {
 
 hla_loh_fingerprints <- function(project,sources,policy) checkpoint_fingerprints(
   inputs=list(samples=project$samples,contexts=project$analysis_context,
-    genotype=project$hla,raw_outputs=lapply(sources,function(s) list(
+    genotype=project$hla,raw_outputs=lapply(sources,function(s) c(list(
       sample_id=s$sample_id,context_type=s$context_type,sha256=s$sha256,
       run_id=s$run_id,provider_version=s$provider_version,inputs=s$inputs,
-      provider_status=s$provider_status,failure_reason=s$failure_reason))),
+      provider_status=s$provider_status,failure_reason=s$failure_reason),
+      if (!is.null(s$supportive_sites_unit)) list(supportive_sites_unit=s$supportive_sites_unit)))),
   config=list(schema=hla_loh_schema_version(),parser=hla_loh_parser_version(),policy=policy),
   dependencies=list(hla_reference=lapply(sources,function(s)s$inputs$hla_fasta),
     purity_ploidy=lapply(sources,function(s)s$inputs$purity_ploidy)))
@@ -51,17 +52,14 @@ hla_loh_genotype <- function(project,sample_id) {
   found[nzchar(found)]
 }
 
-hla_loh_raw_number <- function(value,lower=0,upper=Inf) {
-  n <- hla_loh_number(value,lower,upper)
-  if (inherits(n,"hla_loh_invalid")) return(n)
-  n
-}
-
 hla_loh_record <- function(project,source,row,index,match,other_match,role,policy) {
   v <- row$values
   own <- if (index==1L) "1" else "2"
   other <- if (index==1L) "2" else "1"
-  get <- function(stem,which) hla_loh_raw_number(v[[paste0(stem,which)]])
+  get <- function(stem,which) hla_loh_number(v[[paste0(stem,which)]])
+  percent <- identical(source$supportive_sites_unit,"percent")
+  supportive <- hla_loh_number(v$supportive,0,if (percent) 100 else 1)
+  if (percent && is.numeric(supportive)) supportive <- supportive/100
   context <- hla_loh_context(project,source$sample_id)
   token <- v[[paste0("allele",index)]]
   canonical <- match$allele
@@ -81,13 +79,20 @@ hla_loh_record <- function(project,source,row,index,match,other_match,role,polic
     other_allele_copy_number=get("cn",other),
     other_allele_copy_number_lower=get("cn",paste0(other,"lower")),
     other_allele_copy_number_upper=get("cn",paste0(other,"upper")),
-    pval_unique=hla_loh_raw_number(v$pval,0,1),
-    unpaired_pval_unique=hla_loh_raw_number(v$unpaired,0,1),
-    num_mismatch_sites_covered=hla_loh_raw_number(v$mismatch),
-    proportion_supportive_sites=hla_loh_raw_number(v$supportive,0,1),
+    pval_unique=hla_loh_number(v$pval,0,1),
+    unpaired_pval_unique=hla_loh_number(v$unpaired,0,1),
+    num_mismatch_sites_covered=hla_loh_number(v$mismatch),
+    proportion_supportive_sites=supportive,
     provider_loss_allele=v$loss,provider_kept_allele=v$kept,
     mapping_status=match$status,input_provenance=source$inputs,
     parser_version=hla_loh_parser_version())
+  if (!is.null(source$supportive_sites_unit))
+    record$supportive_sites_unit <- source$supportive_sites_unit
+  invalid <- vapply(record,inherits,TRUE,"hla_loh_invalid")
+  if (any(invalid)) {
+    record[invalid] <- rep(list(NULL),sum(invalid))
+    record$invalid_numeric_fields <- as.list(names(record)[invalid])
+  }
   record$evidence_id <- paste0("hla-loh-evidence:",infra_hash(record))
   hla_loh_interpret(record,policy)
 }

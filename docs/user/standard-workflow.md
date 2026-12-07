@@ -1,0 +1,336 @@
+# Standard small-variant and paired breakend workflow
+
+Use a fixed development checkout on Linux or macOS. Record its commit, OS,
+CPU, R version, each provider's build, and its model identity. Run the CLI from
+the repository root. Verify the checkout with `git rev-parse HEAD` and confirm
+the CLI with `scripts/neoantimon2 --help`. This guide requires a revision that
+contains the CLI. The commands call the Core APIs. The setup guide documents
+the R-only APIs and optional dependencies. [Setup](setup.md) · [Input contracts](inputs.md)
+
+The licensed DTU runs for this workflow were verified on macOS arm64. Two
+follow-up checks remain outside the 68-item verification matrix: running
+the current licensed DTU builds on Linux, and having a first-time AI operator
+follow the public GitHub instructions in an HPC environment.
+
+## Start with an offline example
+
+R 4.1 or later is required. Keep the R already used on your machine or HPC;
+load your site's R module if needed. `bootstrap` builds Core into
+`NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). If an import
+is missing, rerun with `bootstrap --install-deps` on a node with access to the
+R repository. This installs into your user library. A compiled dependency
+may need your site's compiler and system libraries. Select a local
+`NEO_WORKFLOW_R_LIB` when you need separate revisions.
+
+```sh
+demo_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-demo.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$demo_root/R"
+scripts/neoantimon2 bootstrap
+demo="$demo_root/standard.yaml"
+scripts/neoantimon2 demo-config "$demo"
+scripts/neoantimon2 prepare "$demo"
+scripts/neoantimon2 preflight "$demo"
+scripts/neoantimon2 run "$demo"
+scripts/neoantimon2 reopen "$demo"
+```
+
+The small synthetic reference and VCF travel with the installed package. This
+example makes 65 candidates and 65 Origins with predictions `NOT_REQUESTED`.
+Its fixture does not represent real patients, a full genome or predictor accuracy.
+
+## Check a licensed Class I archive with synthetic inputs
+
+Obtain NetMHCpan **4.2f** directly from DTU. Use `uname -s`, `uname -m`, and
+`Rscript --vanilla -e 'cat(R.version$platform, "\n")'` to confirm your platform.
+For native R and shell on Apple Silicon, select `Darwin_arm64` from DTU's
+Downloads section. Use the distribution for your running OS/CPU on other
+systems. Keep the archive intact in a local directory of your choice. Record
+its SHA-256 and keep licensed files out of Git. [DTU NetMHCpan downloads](https://services.healthtech.dtu.dk/services/NetMHCpan-4.2/)
+
+From the repository root, set `archive` to the actual local file. The verifier
+writes a standard YAML outside the checkout and invokes the same four CLI
+commands as a user run. It uses the committed synthetic reference, a synthetic
+SNV, and the [synthetic SAVANA paired BND](../../tests/fixtures/source/savana-bnd.vcf).
+Its HLA-A, -B and -C assignments and VCF bindings apply to this fixture only.
+
+```sh
+archive="/absolute/path/to/the/licensed-NetMHCpan-archive.tar.gz"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-dtu-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$fixture_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_standard_workflow.py "$PWD" "$fixture_root/check" \
+  --real-i-archive "$archive"
+```
+
+Open `check/matrix.json` and `check/real-i-mixed/standard.yaml` under
+`fixture_root`. The four CLI logs are beside the YAML and the saved project
+and report are under its `work_dir`. The verifier checks that every reported
+candidate joins to its sequence, HLA and Origins, has all four finite DTU
+measures, and retains the saved prediction artifacts on `reopen`. It writes
+no archive, executable or model into the checkout.
+
+## Prepare a real run
+
+1. Copy the [standard workflow YAML](../../config/standard-workflow.example.yaml)
+   to a private location outside the checkout. The CLI reads this file directly
+   and resolves its relative paths from the YAML's directory. Providers are
+   a named map under `predictors`. The separate R API uses
+   [its own array of requests and path roots](inputs.md#optional-predictor-and-quantitative-evidence-configuration). Set `work_dir`, VCF paths, the
+   tumor-to-patient relationship, and confirmed HLA for each requested class.
+   For Class II, supply explicit alpha~beta pairs. For a VCF column label that differs from the
+   project sample ID, declare both `vcf_sample_id` and `binding_reason`.
+   Multi-sample VCFs require those explicit fields. Inspect the `#CHROM`
+   header in the original file to find its columns, then confirm the mapping
+   against the site manifest. For an 8-column SV VCF,
+   assign the file to the sample using the callset provenance and omit
+   `vcf_sample_id`. A matched normal or germline VCF is an additional input, with
+   its own binding. Phase sets from different callsets are not reconciled by
+   this wrapper.
+2. Obtain the appropriate OS/CPU distribution directly from DTU under its
+   licensing terms. Standard builds are **NetMHCpan 4.2f** for Class I and
+   **NetMHCIIpan 4.3k** for Class II. Set only the providers required for the
+   run. Prepare for archive installation with Python 3.9+ and tcsh, and use
+   a site-provided `samtools` if the existing genome has no FAI. On a cluster
+   these can come from environment modules or a user-managed Conda environment;
+   a user-built tool on PATH also works. macOS includes tcsh; install missing
+   tools in a user-writable tool prefix or use a site-managed environment.
+   Proprietary software and models are local. [NetMHCpan](https://services.healthtech.dtu.dk/services/NetMHCpan-4.2/) · [NetMHCIIpan](https://services.healthtech.dtu.dk/services/NetMHCIIpan-4.3/)
+3. Point to an archive or to an already configured executable and its model
+   directory. A separate archive requires `models_archive` and
+   `models_sha256` from the verified compatible distribution. `prepare`
+   validates the build and runs a synthetic BA/EL smoke for each selected DTU
+   class. The archive installer uses work-local private staging, a content-keyed
+   installation and per-invocation scratch. It probes the vendor launcher on
+   the actual OS and CPU. An incompatible build or missing model fails setup.
+4. Point `reference.genome_fasta` and optionally `genome_fai` at the existing
+   GRCh38 reference. If no FAI is present, `prepare` generates one in the cache.
+   Run `prepare CONFIG --download` on a permitted network node to acquire
+   missing catalog selections. The pinned default profile is GRCh38.p14,
+   GENCODE 50 and MANE 1.5. A supplied FASTA avoids downloading the catalog
+   genome. Local resources declared in `core.resources` and valid cached
+   files are reused. Retain valid source files and their provenance. Canonical
+   names and lengths and FASTA/FAI structure are checked, as are catalog
+   relationships and VCF REF. For a verified no-alt FASTA,
+   `allow_missing_aux_contigs: true` puts a scoped GTF and a receipt of excluded
+   contigs in the work directory. Catalogs remain available for self-comparison.
+   No contig aliases, assembly lift-over or replacement REF alleles are inferred.
+5. Bootstrap the R package, then run the four workflow steps below. Use `prepare --download` only when download is
+   intended. Inputs, models, installed R library and work directory must be
+   visible at the same paths on an offline compute node. Submit these ordinary
+   shell commands with the site's scheduler and keep job stdout/stderr with the
+   private run. Confirm the scheduler, queue, modules, mount visibility,
+   read/write permissions, callset paths, sample bindings, exact HLA and
+   reference with the site operator before submission.
+
+```sh
+config="/path/to/private/standard.yaml"
+scripts/neoantimon2 bootstrap
+scripts/neoantimon2 prepare "$config"
+scripts/neoantimon2 preflight "$config"
+scripts/neoantimon2 run "$config"
+scripts/neoantimon2 reopen "$config"
+```
+
+When HLA is unknown, explicitly set `mode: sequence_only`, omit predictors and
+leave HLA empty. This retains reconstructed Origins without inventing HLA or
+a patient-matched normal. With known HLA in that mode, peptide–HLA candidates are
+calculated without scores. In predict mode each requested class must have
+resolved HLA for every patient. A Class II pair must be explicitly supplied;
+provider support for individual HLA and lengths is checked during prediction.
+
+A work directory belongs to one declaration. Rerunning the same inputs reuses
+validated checkpoints. A changed declaration needs a fresh work directory.
+For an explicitly retried predictor request use a new work directory with the
+updated predictor options, such as a distinct `retry_token`. Keep interrupted
+runs for diagnosis. Keep the completed project, original inputs and references
+together so that the saved hashes can be checked on reopen.
+
+## Read the output
+
+The work directory contains `project/`, the `report/` TSV tables and hash
+manifest, a candidate example explanation when candidates exist, and
+`status-*.json`. `reopen` reopens the saved Core project and verifies its
+report table hashes. See the [offline viewer and report contract](result-reporting.md)
+for sharing and private review. Raw provider records, execution logs, model
+identity and query hashes are in the project's prediction artifacts. BA nM and
+rank, EL score and rank, and optional MHCflurry signals remain distinct.
+Start with `report/pmhc_candidates.tsv` and join `pmhc_predictions.tsv` by
+`candidate_id` to inspect `BA_nM`, `BA_rank`, `EL_score` and `EL_rank`.
+Follow `candidate_origin_links.tsv` to `origins.tsv`. For BNDs,
+`source_observations.tsv` preserves the original records and
+`source_hypotheses.tsv` links the reconstructed transcript and ORF to the
+source event. Inspect `native_run_statuses.tsv` for predictor diagnostics.
+The report manifest binds saved table hashes and native model metadata.
+
+`SUCCESS` requires all four finite DTU measures for each candidate in the
+requested class. `NO_CANDIDATES`, `SEQUENCE_ONLY`, `NOT_REQUESTED`,
+`INPUT_INSUFFICIENT`, `EXECUTION_FAILED`, `UNSUPPORTED`, `FAILED` and
+`PARTIAL_SUCCESS` have different meanings. Exit 0 means ready, no candidates,
+sequence-only, or successful completion. Exit 2 indicates input/configuration
+failure after a work path is established, exit 3 execution/integrity failure
+and exit 4 incomplete requested prediction. Provider diagnostics are retained
+locally; a zero score is a valid observation. Inspect `status-prepare.json`
+for a missing or incompatible archive/model and `status-preflight.json` for
+sample/HLA bindings and BND diagnostics. Use the CLI error when a configuration
+fails before the work directory can be created. Unresolved BND observations
+remain in the report even if they yield no peptide.
+
+## Paired breakends
+
+Use `somatic_sv_vcf` for SAVANA or Severus 1.7 somatic paired BNDs. It can be the only
+genomic input or accompany a `somatic_vcf`. Keep the original file, caller
+version, sample mapping, and all ALT/REF records. The parser requires
+compatible reciprocal endpoints including MATEID, reference anchors, exact
+coordinates and orientations. A present GT must support the ALT. Both
+directions can yield transcript hypotheses. Passing exonic anchors allow an
+agreed inserted sequence; both intronic anchors can use retained exon
+boundaries without an inserted sequence. Mixed exonic/intronic anchors,
+complex paths, unsupported SV types and unresolved pairs remain diagnostics.
+SAVANA support values and classifications stay with the original observations.
+[SAVANA VCF fields](https://github.com/cortes-ciriano-lab/savana#somatic-vcf) · [VCF specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
+
+The DNA-based result is a `STRUCTURAL_HYPOTHESIS`. Inspect the report's source
+observations, transcript hypotheses, ORFs, frame and Origins. A sequence can
+also have independent molecular or RNA evidence. The BND is not by itself
+observed RNA, expression evidence or a small-variant Native grade. BEDPE and
+insertion FASTA are not used to fill missing BND relationships. The RNA fusion
+and splice adapters have their own input contracts.
+[Source and evidence contracts](source-evidence-and-priorities.md)
+
+### Severus 1.7
+
+Use the original `severus_somatic.vcf` with its `##source=Severus_v1.7` header
+and set the input's `version: '1.7'`. Set `vcf_sample_id` to the verified
+tumor column and give its `binding_reason`, even for a single sampled column.
+Use a distinct input ID for each caller. If SAVANA and Severus describe the
+same tumor, bind both inputs to that one project sample using the verified
+mapping. The canonical fusion uses the normalized retained anchors, sides and
+inserted sequence. Equivalent junctions share hypotheses and candidates while
+preserving each caller's observations. Nearby junctions retain distinct source
+identities and can converge on the same peptide–HLA candidate.
+
+Severus writes interbase alignment boundaries. For the retained lower flank
+the 1-based anchor is the boundary value; for the retained upper flank it is
+the boundary plus one. The pipeline checks reciprocal `MATE_ID`, ALT orientation,
+`STRANDS`, precision, filter and the selected tumor's `GT:VAF:hVAF:DR:DV`.
+A placeholder `N` is resolved from the bound reference FASTA. The report
+preserves the original reference field, coordinates, FASTA anchors and
+sample-specific support. A supplied concrete anchor is checked against FASTA.
+The complete selected input and reference digests are stored in the project.
+
+Severus 1.7 writes the same read-derived `INSSEQ` into both mates. The VCF alone
+does not establish the read traversal relative to the ordered anchors. The
+pipeline inserts a sequence once when its orientation is invariant under
+reverse-complement and both `INSLEN`/`INSSEQ` declarations agree. Other cases
+retain diagnostic reasons such as `INSERTION_SEQUENCE_UNAVAILABLE`,
+`INCONSISTENT_INSERTION` or `SEVERUS_INSERTION_ORIENTATION_UNRESOLVED`.
+BND hypotheses are DNA reconstructions. Unpaired breakends, symbolic SVs and
+unsupported Severus versions remain outside the supported reconstruction path.
+[Severus 1.7 writer at a fixed revision](https://github.com/KolmogorovLab/Severus/blob/7301b90b69b8da2061d3985d8b3428008b352a54/severus/vcf_output.py)
+
+## SNV mutant and wild-type predictions
+
+Predict mode automatically adds eligible SNV WT queries for the configured
+Class I or II provider. With each candidate–Origin link, the pipeline uses
+the existing equal-length normal-side peptide correspondence and phase
+information. An origin whose peptide has a single causal SNV and a resolved
+or invariant peptide window can be compared when its WT sequence is distinct
+and equal in length. An unresolved phase, compound somatic cause, or unavailable
+WT correspondence is recorded as `NOT_EVALUABLE` with its reason. Other
+variant types, including BND-only candidates, do not initiate SNV pair requests.
+
+The same allele and native predictor run applies to both sides. The adapter
+deduplicates physical peptide–HLA requests and keeps each Origin's pair
+mapping. WT comparisons do not add candidate IDs to the biological candidate
+table. `report/snv_prediction_pairs.tsv` records both sequences, HLA,
+candidate and Origin IDs, predictor and run ID, status per side, BA nM and BA
+rank, and DTU EL score and rank. Evidence columns include the native raw file
+and row. The report distinguishes a reference-based normal comparator from a
+patient-normal reconstruction using declared germline context. Either is
+computed from the available inputs; absent germline observations do not establish
+the patient's genotype.
+
+Inspect `status-run.json` and `status-reopen.json` under `prediction.snv_pairs`.
+If a requested and evaluable pair is incomplete, the available scores are saved
+and the standard workflow exits 4. Sequence-only mode marks prediction as
+`NOT_REQUESTED`. Set `options.snv_pairs: false` under a predictor to disable
+pairs for that request. If every request disables pairing, the pair summary is
+`NOT_REQUESTED`. Reopening reads saved data and verifies report integrity.
+Completed runs with native predictions saved before pairing show
+`NOT_RECORDED` for pairs. Use a fresh `work_dir` to request new predictions.
+
+## Verify Severus and SNV pairs with synthetic inputs
+
+From the repository root, the verifier generates the standard YAML and runs
+`prepare`, `preflight`, `run` and `reopen`. It checks both sequences and
+their four DTU measures against the raw predictor rows, and verifies the
+reported Origin links, both caller observations and unchanged files on reopen.
+Set `archive` to the licensed local NetMHCpan 4.2f archive for your platform.
+
+```sh
+archive="/absolute/path/to/the/licensed-NetMHCpan-archive.tar.gz"
+check_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-severus-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$check_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_severus_snv.py "$PWD" "$check_root/check" \
+  --netmhcpan "$archive"
+```
+
+An already configured NetMHCIIpan 4.3k directory containing its launcher and
+`data` can be included using `--netmhciipan`. Running without either license
+option tests the software path with a synthetic mock, including single-caller,
+joint and phase-conditional inputs. Open `check/verification.json` and
+`check/mixed/standard.yaml`. The generated YAML points to the private work
+directory holding the saved project, report and status files.
+[Severus fixture](../../tests/fixtures/source/severus_somatic.vcf) ·
+[SAVANA fixture for the same junction](../../tests/fixtures/source/savana-severus-shared.vcf)
+
+## Supplied fragments, transcript scans and optional evidence
+
+Add a TSV as an input record, using these exact tab-separated headers.
+
+| Role | Columns | Interpretation |
+|---|---|---|
+| `nucleic_acid_fragment` | `record_id group_id sequence strand reading_frame reference_protein_id reference_start_aa` | DNA or RNA in declared orientation; frame 1–3. Protein ID includes the reference version; the 1-based start indexes the oriented translation. Use `.` for both comparison fields if unavailable. A comparable fragment contributes windows containing a difference and their reference windows. A match contributes a source observation with no altered window. An uncomparable fragment yields supplied-sequence windows; ambiguity and translation stops are traceable. |
+| `transcript_scan` | `record_id group_id transcript_id region start_nt end_nt reading_frame` | Use the reference-release's versioned transcript ID. `CDS` uses the annotated protein with `.` for the last three fields. `TRANSCRIPT` reads the 1-based inclusive interval on the oriented reference transcript with frame 1–3. All surviving overlapping windows have reference-scan Origins, separate from tumor mutations. |
+
+Declare the sample and the originating format or source version on the input,
+and group on each row. Set peptide lengths for
+each class in `core.peptides`. Counts in a study must preserve source labels
+when the same peptide–HLA candidate has multiple Origins. A missing or
+out-of-bounds comparison is not an observed sequence difference.
+
+To verify these inputs with both licensed DTU providers, use a fresh output
+directory outside the checkout. This example checks the translated fragment,
+CDS and transcript windows, candidate links, raw BA/EL values and read-only
+reopening. An indel is included as a separate molecular control.
+
+```sh
+check_root="$(mktemp -d "${TMPDIR:-/tmp}/neo-sequence-check.XXXXXX")"
+export NEO_WORKFLOW_R_LIB="$check_root/R"
+scripts/neoantimon2 bootstrap
+python3 -B scripts/development/test_standard_sequence_sources.py "$PWD" "$check_root/results" \
+  --netmhcpan "/path/to/licensed-4.2f-archive.tar.gz" \
+  --netmhciipan "/path/to/configured-4.3k"
+```
+
+The test writes its input TSVs, VCF, standard YAML and a `verification.json`
+summary in `results`.
+
+Existing MHCflurry **2.x** is an optional Class I provider. Use its verified
+environment, real model directory and full version in the YAML. Configure BA
+with `mhc1_binding` and `options.affinity_only: true`; use
+`mhc1_presentation` for BA and presentation. MHCflurry presentation is a
+separate result from DTU EL. To add the upstream VEP table, declare
+`somatic_vep` or `germline_vep` with its sample and caller version. Use VEP's
+`--tab` output and the [required fields and reference bindings](inputs.md#genomic-and-hla-input).
+To add measured
+DNA/RNA counts, expression, FACETS segments, purity, CCF, or LOH, use
+`core.somatic_evidence.sources` with each source kind, sample, path and
+provenance. For optional paper-method numeric priorities with external WT
+scores, standardize the scores with the external converter contract and supply
+them to the scoped numeric priority API's
+`wild_type_predictions` argument. Check the existing [WT join contract](source-evidence-and-priorities.md) and its
+[sourceable paired BA helper](../../inst/examples/paper-binding.R)
+before interpreting a pair. Missing, conflicting, and measured-zero evidence retain
+their own states. [Input and evidence schemas](inputs.md) · [Results and WT comparison](results-and-explain.md)

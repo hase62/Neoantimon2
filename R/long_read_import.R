@@ -25,6 +25,9 @@ long_read_attributes <- function(text) {
     if (grepl("=", field, fixed = TRUE)) {
       k <- regexpr("=", field, fixed = TRUE)[[1L]]
       key <- substring(field, 1L, k - 1L); value <- utils::URLdecode(substring(field, k + 1L))
+    } else if (grepl("^exon_number +[1-9][0-9]*$", field)) {
+      # FLAIR emits a bare positive integer for this GTF attribute.
+      key <- "exon_number"; value <- sub("^exon_number +", "", field)
     } else {
       match <- stringi::stri_match_first_regex(field, '^([^ ]+) +"([^"]*)"$')
       if (is.na(match[1L, 2L])) stop("Malformed long-read GTF attribute")
@@ -123,6 +126,12 @@ long_read_metadata <- function(input) {
   sq <- input$input_role == "sqanti3_metadata"
   rows <- source_table(input$resolved_path, if (sq) c("isoform", "chrom", "strand",
     "length", "exons", "structural_category") else character(), "long-read metadata")
+  if (input$input_role == "isoquant_metadata") {
+    # IsoQuant appends these run totals to its ungrouped feature counts.
+    totals <- c("__ambiguous", "__no_feature", "__not_aligned")
+    rows <- Filter(function(r) !(identical(names(r), c("feature_id", "count")) &&
+      r$feature_id %in% totals && grepl("^[0-9]+$", r$count)), rows)
+  }
   lapply(rows, function(r) {
     keys <- intersect(c("isoform", "transcript_id", "feature_id", "ids"), names(r))
     if (length(keys) != 1L || !nzchar(r[[keys[[1L]]]]))
