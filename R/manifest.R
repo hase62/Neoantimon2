@@ -34,7 +34,10 @@ check_run_location <- function(path, config) {
   # Detect repositories even if repository configuration is omitted.
   ancestor <- path
   repeat {
-    if (dir.exists(file.path(ancestor, ".git")) || file.exists(file.path(ancestor, ".git")))
+    marker <- file.path(ancestor, ".git")
+    # A Git directory has a HEAD even before its first commit. A .git file
+    # may instead point to the metadata for a linked worktree or submodule.
+    if (file.exists(marker) && (!dir.exists(marker) || file.exists(file.path(marker, "HEAD"))))
       stop("Runtime output inside repository is forbidden")
     parent <- dirname(ancestor)
     if (parent == ancestor) break
