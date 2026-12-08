@@ -22,6 +22,20 @@ atomic_json <- function(value, path, before_rename = NULL) {
   invisible(path)
 }
 
+inside_git_worktree <- function(path) {
+  ancestor <- path
+  repeat {
+    marker <- file.path(ancestor, ".git")
+    # A Git directory has a HEAD even before its first commit. A .git file
+    # may instead point to the metadata for a linked worktree or submodule.
+    if (file.exists(marker) && (!dir.exists(marker) || file.exists(file.path(marker, "HEAD"))))
+      return(TRUE)
+    parent <- dirname(ancestor)
+    if (parent == ancestor) return(FALSE)
+    ancestor <- parent
+  }
+}
+
 check_run_location <- function(path, config) {
   path <- resolve_path(path)
   root <- resolve_path(config$paths$run_root)
@@ -31,15 +45,7 @@ check_run_location <- function(path, config) {
     p <- resolve_path(p)
     if (within_path(path, p) || within_path(p, path)) stop("Run path overlaps data/repository")
   }
-  # Detect repositories even if repository configuration is omitted.
-  ancestor <- path
-  repeat {
-    if (dir.exists(file.path(ancestor, ".git")) || file.exists(file.path(ancestor, ".git")))
-      stop("Runtime output inside repository is forbidden")
-    parent <- dirname(ancestor)
-    if (parent == ancestor) break
-    ancestor <- parent
-  }
+  if (inside_git_worktree(path)) stop("Runtime output inside repository is forbidden")
   path
 }
 

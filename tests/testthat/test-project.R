@@ -317,6 +317,26 @@ test_that("run overlap rejects either containment direction", {
   expect_false(Neoantimon2:::within_path("/ab", "/a/"))
 })
 
+test_that("run location distinguishes Git metadata from an empty .git directory", {
+  base <- tempfile()
+  dir.create(base)
+  base <- normalizePath(base, winslash = "/")
+  marker <- file.path(base, ".git")
+  dir.create(marker)
+  run_root <- file.path(base, "runs")
+  run <- file.path(run_root, "project")
+  cfg <- neo_config(env = character(), paths = list(run_root = run_root,
+    data_root = file.path(base, "data")))
+
+  expect_identical(Neoantimon2:::check_run_location(run, cfg), run)
+  writeLines("ref: refs/heads/main", file.path(marker, "HEAD"))
+  expect_error(Neoantimon2:::check_run_location(run, cfg), "inside repository")
+
+  unlink(marker, recursive = TRUE)
+  writeLines("gitdir: ../.git/worktrees/example", marker)
+  expect_error(Neoantimon2:::check_run_location(run, cfg), "inside repository")
+})
+
 test_that("reference overrides use the config resource validator", {
   f <- tempfile(); writeLines("tiny", f)
   spec <- list(path = f, required = TRUE, version = "v1")
