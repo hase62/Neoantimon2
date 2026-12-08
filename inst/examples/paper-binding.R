@@ -53,11 +53,7 @@ run_paper_binding_queries <- function(project, output, request=1L,
       (internal("within_path")(output,internal("resolve_path")(root)) ||
        internal("within_path")(internal("resolve_path")(root),output)))
     stop("Paired BA output must not overlap the completed project, data or repository")
-  ancestor <- dirname(output)
-  repeat {
-    if (file.exists(file.path(ancestor,".git"))) stop("Do not write prediction output inside a repository")
-    parent <- dirname(ancestor);if(parent==ancestor) break;ancestor <- parent
-  }
+  if (internal("inside_git_worktree")(output)) stop("Do not write prediction output inside a repository")
   dir.create(output,recursive=TRUE)
   if (!dir.exists(output)) stop("Cannot create paired BA output")
   jsonlite::write_json(plan,file.path(output,"plan.json"),auto_unbox=TRUE,pretty=TRUE,null="null")
