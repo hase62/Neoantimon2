@@ -61,9 +61,15 @@ original CSV, exact submitted chain strings, selected peptide and run record.
 Core compares the recorded strings literally. If the provider used a trimmed
 form, keep a verified, explicit mapping from the submitted form to the source
 receptor. The documented alpha-only service mode is outside this import contract.
-Verification covered paired-chain matching, sample binding and project reload
-with a synthetic CSV. Comparison with an attributable prediction CSV from
-NetTCR 2.0 is pending.
+
+On macOS, the authors' paired alpha/beta NetTCR 2.0 CLI ran with synthetic
+training and test inputs at commit `4c9acd2772008918f6c7a16b6e5ffa5120a572e9`.
+Two of the five unmodified prediction rows matched Neoantimon2 candidates. The
+original scores, both chain sequences and peptides matched on import and on
+reload in a separate R process. The sample and HLA context were declared
+separately from the CSV. This verification covers the local CLI import path.
+DTU web-service output, pretrained models, and predictive or clinical
+performance are outside its scope. [Authors' CLI at the tested commit](https://github.com/mnielLab/NetTCR-2.0/blob/4c9acd2772008918f6c7a16b6e5ffa5120a572e9/nettcr.py)
 
 Use installed versioned schemas for exact settings shapes and the
 [provider table](resources-and-tools.md#external-tools-and-provider-inputs) for
