@@ -222,20 +222,18 @@ and new comparisons against archived NetMHCIIpan 3.2 BA output. The 4.3k
 workflow has separate verification evidence.
 
 For [NetTCR 2.0 recognition output](docs/user/workflows.md#presentation-and-recognition-evidence),
-paired-chain matching, sample binding and project reload were checked with a
-synthetic CSV. Comparison against an attributable NetTCR 2.0 prediction CSV is
-pending.
+the authors' paired-chain CLI ran locally on macOS with synthetic inputs.
+Two of its five unmodified prediction rows matched Core candidates, and the
+imported results matched on reload in a separate R process.
 
 ## HLA loss of heterozygosity
 
 Use the [LOHHLA workflow](docs/user/inputs.md#lohhla-standalone-and-import) to
-check the standalone environment and import its output. Select an upstream
-revision with extraction intervals for your BAM reference build. The published
-MSKCC example uses legacy extraction intervals. On synthetic GRCh38 inputs,
-verification started with reads already aligned to allele coordinates and
-covered upstream coverage calculation, allele-level import and project reload.
-The documented GRCh38 preflight stopped before upstream alignment; full mapping
-with Novoalign remains unverified.
+import computed allele-level results. Verification covered importing these
+results, linking them to candidates and reopening the saved project. The
+upstream coverage calculation was exercised with synthetic GRCh38 reads
+already aligned to allele coordinates. The standard run from BAMs using
+Novoalign and `novoindex` was outside this verification scope.
 
 ## Experimental Yield Estimation
 
@@ -416,6 +414,13 @@ and [scientific limitations](docs/user/methods-and-limitations.md).
 ![Inputs, reconstruction, peptide–HLA candidates, independent prediction channels and traceable results.](docs/assets/neoantimon2-overview.svg)
 
 ## Validation and scientific boundaries
+
+The 68-item development verification recorded 62 passes and six items outside
+its scope. A separate post-merge replay on WSL2 Ubuntu x86_64 used NetMHCpan
+`4.2fstatic` and NetMHCIIpan `4.3kstatic`. Across the synthetic Class I and II
+cases, 627 values matched the raw DTU output and the saved results matched on
+reload. Broader Linux and cross-platform coverage remains outside the original
+matrix. [WSL2 changes and pre-merge validation](https://github.com/hase62/Neoantimon2/pull/20)
 
 The [paper reproduction guide](docs/reproducibility/paper/README.md) provides
 synthetic reconstruction and selection controls, archived HCC1395 prediction
