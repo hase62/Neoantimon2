@@ -114,6 +114,8 @@ no archive, executable or model into the checkout.
    `allow_missing_aux_contigs: true` puts a scoped GTF and a receipt of excluded
    contigs in the work directory. Catalogs remain available for self-comparison.
    No contig aliases, assembly lift-over or replacement REF alleles are inferred.
+   If the node cannot connect to the provider or large transfers keep stopping,
+   [transfer a verified reference cache](#reuse-a-reference-cache-on-a-restricted-network).
 5. Bootstrap the R package, then run the four workflow steps below. Use `prepare --download` only when download is
    intended. Inputs, models, installed R library and work directory must be
    visible at the same paths on an offline compute node. Submit these ordinary
@@ -144,6 +146,36 @@ For an explicitly retried predictor request use a new work directory with the
 updated predictor options, such as a distinct `retry_token`. Keep interrupted
 runs for diagnosis. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
+
+## Reuse a reference cache on a restricted network
+
+1. Start with a complete cache matching the catalog in the analysis checkout.
+   If resources are missing, fetch those selections on a host that can reach
+   the provider. To use a compatible genome FASTA and matching FAI already on
+   the cluster, acquire just the annotation and transcript resources:
+
+   ```sh
+   cache_root="/path/to/reference-cache"
+   python3 scripts/data/download_public_data.py --dest "$cache_root" \
+     --resource gencode,mane --record-sha256
+   ```
+
+   Use `--profile minimum` in place of `--resource gencode,mane` if you also
+   need the catalog genome, which includes the source gzip, expanded FASTA
+   and matching FAI. If a transfer repeatedly stops mid-file on the connected
+   host, a separate resumable tool can retrieve the same catalog URL. Place a
+   completed file in the catalog layout after checking its source and gzip
+   integrity.
+2. Copy the completed files, keeping the `reference/gencode`, `reference/mane`
+   and, if applicable, `reference/genome` layout. Keep any acquisition receipts
+   with the cache and compare the files' SHA-256 before and after transfer.
+   On the cluster, set `reference.cache` to the parent of the `reference/`
+   directory. For an existing genome, set `reference.genome_fasta` and
+   `reference.genome_fai` to the FASTA used for the callsets and its index.
+3. Run `scripts/neoantimon2 prepare "$config"` without `--download`, then
+   `scripts/neoantimon2 preflight "$config"`. Continue once both report
+   `READY`. If a resource fails validation, check its resolved path, release
+   and checksum against the source cache.
 
 ## Read the output
 
