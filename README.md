@@ -48,6 +48,8 @@ Human references, predictor engines and model weights are not bundled or install
 automatically. Native predictors and BAM readers have optional dependencies;
 see [setup](docs/user/setup.md) and [resource/tool contracts](docs/user/resources-and-tools.md).
 Acquire licensed tools separately under their terms.
+If the analysis node cannot download public references, follow the
+[reference cache transfer and reuse steps](docs/user/standard-workflow.md#reuse-a-reference-cache-on-a-restricted-network).
 
 <a id="try-it-in-five-minutes"></a>
 ## Quick start
