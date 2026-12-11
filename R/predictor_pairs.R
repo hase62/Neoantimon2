@@ -26,7 +26,9 @@ snv_pair_plan <- function(candidates, origins, events, task) {
     if (!length(snvs)) next
     wt <- origin$wt_peptide_sequence
     mutant <- candidate$ligand_sequence
-    reason <- if (length(ids) != 1L) "COMPOUND_SOMATIC_ORIGIN" else
+    no_call <- identical(origin$wt_comparison_status, "GERMLINE_CALLABILITY_GAP")
+    reason <- if (no_call) "GERMLINE_CALLABILITY_GAP" else
+      if (length(ids) != 1L) "COMPOUND_SOMATIC_ORIGIN" else
       if (!isTRUE(peptide_phase_resolved(origin$peptide_phase_status)))
         "PEPTIDE_PHASE_UNRESOLVED" else
       if (is.null(wt) || nchar(wt) != nchar(mutant) || identical(wt, mutant))
@@ -44,7 +46,7 @@ snv_pair_plan <- function(candidates, origins, events, task) {
       origin_id = oid, sample_id = candidate$sample_id, mhc_key = candidate$mhc_key,
       somatic_event_ids = as.list(ids), mutant_sequence = mutant,
       wild_type_sequence = wt, wild_type_query_id = query_id,
-      wild_type_basis = if (length(origin$germline_context_ids))
+      wild_type_basis = if (no_call) NULL else if (length(origin$germline_context_ids))
         "PATIENT_NORMAL_RECONSTRUCTION" else "REFERENCE_BASED_NORMAL",
       wild_type_source = origin$normal_sequence_ref,
       germline_context_ids = origin$germline_context_ids,

@@ -4,12 +4,47 @@ event_stage_output <- function(project) list(path = "intermediate/event_import.j
   checksum = list(algorithm = "sha256", scope = "file",
     value = digest::digest(file = event_stage_path(project), algo = "sha256", serialize = FALSE)))
 
-event_stage_fingerprints <- function(project) checkpoint_fingerprints(
-  inputs = list(input_fingerprint = project$input_fingerprint),
-  config = list(config_fingerprint = project$config_fingerprint,
-                assembly = project$config$scientific$genome_assembly,
-                normalization = "t006-primary-small-variant-v1"),
-  dependencies = list(reference = sorted_records(identity_records(project$resources))))
+germline_stage_enabled <- function(project)
+  any(vapply(project$inputs, function(input) input$input_role == "germline_vcf", TRUE))
+
+germline_stage_path <- function(project)
+  file.path(project$path, "intermediate", "germline_import.rds")
+
+germline_stage_output <- function(project) list(path = "intermediate/germline_import.rds",
+  checksum = list(algorithm = "sha256", scope = "file",
+    value = digest::digest(file = germline_stage_path(project), algo = "sha256", serialize = FALSE)))
+
+germline_stage_read <- function(project) {
+  if (!germline_stage_enabled(project)) return(list())
+  checkpoints <- Filter(function(x) x$step_id == "event_import" && x$status == "COMPLETED",
+    read_manifest(project$path)$checkpoints)
+  if (!length(checkpoints)) return(list())
+  records <- Filter(function(x) x$path == "intermediate/germline_import.rds",
+    checkpoints[[1L]]$output_records)
+  if (!length(records)) return(list())  # Projects saved before germline audit.
+  verify_checkpoint_outputs(list(output_records = records), project$path)
+  readRDS(germline_stage_path(project))
+}
+
+germline_stage_write <- function(project, audit) {
+  target <- germline_stage_path(project)
+  tmp <- tempfile("germline-", tmpdir = dirname(target))
+  on.exit(if (file.exists(tmp)) unlink(tmp))
+  saveRDS(as.list(audit, sorted = TRUE), tmp, version = 3L)
+  if (!file.rename(tmp, target)) stop("Could not atomically store germline import audit")
+  germline_stage_output(project)
+}
+
+event_stage_fingerprints <- function(project) {
+  config <- list(config_fingerprint = project$config_fingerprint,
+    assembly = project$config$scientific$genome_assembly,
+    normalization = "t006-primary-small-variant-v1")
+  if (germline_stage_enabled(project)) config$germline_vcf <- germline_vcf_import_version()
+  checkpoint_fingerprints(
+    inputs = list(input_fingerprint = project$input_fingerprint),
+    config = config,
+    dependencies = list(reference = sorted_records(identity_records(project$resources))))
+}
 
 event_stage_run <- function(project) {
   fp <- event_stage_fingerprints(project)
@@ -24,11 +59,13 @@ event_stage_run <- function(project) {
   if (!length(cp)) checkpoint_update(project, "event_import", fingerprints = fp)
   checkpoint_update(project, "event_import", "RUNNING", fp)
   tryCatch({
-    rows <- event_import_project(project)
+    audit <- if (germline_stage_enabled(project)) new.env(parent = emptyenv())
+    rows <- event_import_project(project, audit)
     validate_table(rows, "events")
     atomic_json(rows, event_stage_path(project))
-    checkpoint_update(project, "event_import", "COMPLETED", fp,
-                      output_records = list(event_stage_output(project)))
+    outputs <- list(event_stage_output(project))
+    if (!is.null(audit)) outputs[[2L]] <- germline_stage_write(project, audit)
+    checkpoint_update(project, "event_import", "COMPLETED", fp, output_records = outputs)
     rows
   }, error = function(e) {
     checkpoint_update(project, "event_import", "FAILED", fp,

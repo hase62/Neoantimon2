@@ -167,14 +167,23 @@ event_vcf_format <- function(raw) {
   stats::setNames(as.list(values), keys)
 }
 
-event_parse_vcf <- function(project, input, reference) {
+event_parse_vcf <- function(project, input, reference, audit = NULL) {
   con <- reference_connection(input$resolved_path); on.exit(close(con))
   info_defs <- list(); format_defs <- list(); contigs <- list(); sources <- character()
   declared_reference <- NULL; header <- NULL; sample_column <- NA_integer_; line_number <- 0L; rows <- list(); n <- 0L
+  germline <- identical(input$input_role, "germline_vcf")
+  audited <- germline && !is.null(audit)
+  counts <- gaps <- list()
   repeat {
     chunk <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(chunk)) break
+    if (audited) {
+      filter <- gt_state <- outcome <- character(length(chunk))
+      gap_contig <- gap_start <- gap_end <- integer(length(chunk))
+    }
+    chunk_line <- 0L
     for (line in chunk) {
+      chunk_line <- chunk_line + 1L
       line_number <- line_number + 1L
       if (startsWith(line, "##")) {
         if (startsWith(line, "##contig=<")) {
@@ -228,7 +237,8 @@ event_parse_vcf <- function(project, input, reference) {
           pos != floor(pos) || pos < 1 || pos > 2147483647)
         stop("Invalid VCF POS at line ", line_number)
       chrom <- fields[["#CHROM"]]
-      if (!chrom %in% reference$fai$contig) stop("Contig absent from selected primary reference: ", chrom)
+      contig_index <- match(chrom, reference$fai$contig)
+      if (is.na(contig_index)) stop("Contig absent from selected primary reference: ", chrom)
       ref <- fields[["REF"]]
       if (!grepl("^[ACGT]+$", ref)) stop("Malformed VCF REF at line ", line_number)
       alts <- stringi::stri_split_fixed(fields[["ALT"]], ",", omit_empty = FALSE)[[1L]]
@@ -240,19 +250,27 @@ event_parse_vcf <- function(project, input, reference) {
         raw_format$binding_reason <- input$binding_reason
       }
       format_values <- event_vcf_format(raw_format)
-      event_vcf_info_map(fields[["INFO"]])
+      info_map <- event_vcf_info_map(fields[["INFO"]])
       called_alts <- seq_along(alts)
-      if (identical(input$input_role, "germline_vcf") && !is.null(raw_format)) {
-        gt <- format_values$GT
-        if (!is.null(gt)) {
-          if (!grepl("^[0-9]+([/|][0-9]+)*$", gt)) stop("Malformed germline GT")
-          tokens <- strsplit(gt, "[/|]", perl = TRUE)[[1L]]
-          if (any(!grepl("^[0-9]+$", tokens))) stop("Germline GT contains unresolved allele")
-          indexes <- suppressWarnings(as.numeric(tokens))
-          if (any(!is.finite(indexes)) || any(indexes > length(alts)))
-            stop("Germline GT allele index exceeds ALT count")
-          called_alts <- sort(unique(indexes[indexes > 0L]))
+      if (germline) {
+        gt <- germline_vcf_gt(format_values$GT, if (identical(alts, ".")) 0L else length(alts),
+          input$input_id, line_number)
+        if (!is.null(gt$called_alts)) called_alts <- gt$called_alts
+        # ALT=. declares zero alternate alleles. An absent GT with real ALT
+        # values still follows the existing source-assertion contract.
+        if (identical(alts, ".")) called_alts <- integer()
+        if (audited) {
+          filter[[chunk_line]] <- fields[["FILTER"]]
+          gt_state[[chunk_line]] <- gt$status
+          outcome[[chunk_line]] <- if (length(called_alts)) "EVENT" else gt$status
+          if (gt$status %in% c("NO_CALL", "PARTIAL_REFERENCE_ONLY", "PARTIAL_WITH_ALT")) {
+            gap_contig[[chunk_line]] <- contig_index
+            gap_start[[chunk_line]] <- as.integer(pos)
+            gap_end[[chunk_line]] <- germline_vcf_gap_end(pos, ref, info_map$END,
+              reference$fai$length[[contig_index]], input$input_id, line_number)
+          }
         }
+        if (!length(called_alts)) next
       }
       projected_format <- function(index) {
         if (is.null(raw_format)) return(list())
@@ -278,7 +296,6 @@ event_parse_vcf <- function(project, input, reference) {
         if (!deferred && !grepl("^[ACGT]+$", alt)) stop("Unsupported VCF ALT syntax at line ", line_number)
         if (deferred) {
           event_validate_ref(reference, chrom, pos, ref)
-          info_map <- event_vcf_info_map(fields[["INFO"]])
           sv_end <- if (is.null(info_map$END)) pos + nchar(ref) - 1L else
             suppressWarnings(as.numeric(info_map$END))
           if (!is.finite(sv_end) || sv_end != floor(sv_end) || sv_end < pos ||
@@ -318,10 +335,11 @@ event_parse_vcf <- function(project, input, reference) {
         if (!is.null(format_values$AF) && !is.null(format_defs$AF))
           prov$evidence_format_definitions <- list(AF=format_defs$AF)
         prov$declared_reference <- declared_reference
-        if (identical(input$input_role, "germline_vcf"))
-          prov$genotype_status <- if (is.null(raw_format) ||
-            !"GT" %in% strsplit(raw_format$keys, ":", fixed = TRUE)[[1L]])
-            "UNKNOWN_NO_GT" else "RAW_GT_PRESENT"
+        if (germline) {
+          prov$genotype_status <- if (gt$status == "GT_ABSENT") "UNKNOWN_NO_GT" else
+            "RAW_GT_PRESENT"
+          if (gt$status == "CALLED_NON_DIPLOID") prov$gt_phase_supported <- FALSE
+        }
         prov$header_sources <- as.list(sources)
         prov$normalization <- list(source = list(pos = as.integer(pos), ref = ref, alt = alt),
                                    canonical = normalized[c("pos", "ref", "alt")], changed = normalized$changed)
@@ -329,8 +347,23 @@ event_parse_vcf <- function(project, input, reference) {
         n <- n + 1L; rows[[n]] <- event_record_row(project, input, normalized, prov, role, caller, deferred)
       }
     }
+    if (audited) {
+      keep <- nzchar(gt_state)
+      if (any(keep)) {
+        tab <- as.data.frame(table(filter = filter[keep], gt_status = gt_state[keep],
+          outcome = outcome[keep]), stringsAsFactors = FALSE)
+        counts[[length(counts) + 1L]] <- tab[tab$Freq > 0L, , drop = FALSE]
+      }
+      keep <- gap_contig > 0L
+      if (any(keep)) gaps[[length(gaps) + 1L]] <- data.frame(
+        contig = gap_contig[keep], start = gap_start[keep], end = gap_end[keep])
+    }
   }
   if (is.null(header)) stop("Missing VCF column header")
+  if (audited) {
+    sample <- if (!is.na(sample_column)) header[[sample_column]] else NULL
+    audit[[input$input_id]] <- germline_vcf_audit(input, sample, counts, gaps, reference$fai$contig)
+  }
   rows
 }
 
@@ -721,7 +754,7 @@ event_parse_canonical <- function(project, input, reference) {
   rows
 }
 
-event_import_project <- function(project) {
+event_import_project <- function(project, audit = NULL) {
   if (!length(project$inputs)) stop("Real event run requires event input; no-input production is not implemented in T004")
   roles <- vapply(project$inputs, `[[`, "", "input_role")
   if (any(!roles %in% c(event_input_roles(), source_input_roles(), long_read_roles(), recognition_roles(), presentation_roles(), longitudinal_roles(), "peptide_fasta")))
@@ -736,7 +769,7 @@ event_import_project <- function(project) {
     if (!identical(current, input$integrity)) stop("Event source changed since project binding: ", input$input_id)
     parsed <- switch(input$input_role,
       somatic_vcf = event_parse_vcf(project, input, reference),
-      germline_vcf = event_parse_vcf(project, input, reference),
+      germline_vcf = event_parse_vcf(project, input, reference, audit),
       somatic_maf = event_parse_maf(project, input, reference),
       germline_maf = event_parse_maf(project, input, reference),
       canonical_events = event_parse_canonical(project, input, reference),
