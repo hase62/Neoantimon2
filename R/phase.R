@@ -47,6 +47,9 @@ phase_source_assertions <- function(row, source) {
     caller = source$caller,
     selected_alt_index = as.integer(selected), raw_gt = fmt$GT,
     raw_ps = fmt$PS, raw_pid = fmt$PID, raw_pgt = fmt$PGT)
+  if (identical(source$gt_phase_supported, FALSE))
+    return(list(c(base, list(status = "NON_DIPLOID_OR_INCOMPLETE",
+      genotype_state = "UNKNOWN", mechanism = NULL, block_id = NULL, local_side = NULL))))
   invalid_pgt <- has_pid && !is.null(fmt$PGT) && pgt$state != "PHASED"
   incompatible <- has_pid && pgt$state == "PHASED" && !is.null(gt$alleles) &&
     !identical(sort(gt$alleles), sort(pgt$alleles))

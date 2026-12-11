@@ -49,18 +49,19 @@ default_runtime_adapter <- function(project) {
   snapshot
 }
 
-runtime_fingerprints <- function(project) checkpoint_fingerprints(
-  inputs = list(input_fingerprint = project$input_fingerprint),
-  config = list(config_fingerprint = project$config_fingerprint,
-                schema_version = project$schema_version,
-                peptide_phase = if (project$fixture_kind == "real") peptide_phase_version() else NULL,
-                peptide_policy = if (project$fixture_kind == "real")
-                  peptide_policy(project$config$peptides) else NULL,
-                somatic_evidence = if (project$fixture_kind == "real")
-                  project$config$somatic_evidence else NULL,
-                somatic_priority = if (project$fixture_kind == "real")
-                  project$config$somatic_priority else NULL),
-  dependencies = list())
+runtime_fingerprints <- function(project) {
+  config <- list(config_fingerprint = project$config_fingerprint,
+    schema_version = project$schema_version,
+    peptide_phase = if (project$fixture_kind == "real") peptide_phase_version() else NULL,
+    peptide_policy = if (project$fixture_kind == "real")
+      peptide_policy(project$config$peptides) else NULL,
+    somatic_evidence = if (project$fixture_kind == "real") project$config$somatic_evidence else NULL,
+    somatic_priority = if (project$fixture_kind == "real") project$config$somatic_priority else NULL)
+  if (project$fixture_kind == "real" && germline_stage_enabled(project))
+    config$germline_vcf <- germline_vcf_import_version()
+  checkpoint_fingerprints(inputs = list(input_fingerprint = project$input_fingerprint),
+    config = config, dependencies = list())
+}
 
 runtime_output_record <- function(project) {
   path <- runtime_snapshot_path(project)

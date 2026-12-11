@@ -80,7 +80,7 @@ config_core$resources <- NULL
 # Cache a scoped view for a no-alt genome. The original annotation and
 # out-of-scope catalogs remain bound in provenance. No contig rename occurs.
 scope_gtf <- function(path, fai) {
-  identity <- list(gtf_sha256 = sha(path), contigs = sort(fai$contig))
+  identity <- list(gtf_sha256 = sha(path), contigs = as.list(sort(unique(fai$contig), method = "radix")))
   prefix <- file.path(work, paste0("annotation-", internal("infra_hash")(identity)))
   scoped <- paste0(prefix, ".gtf.gz")
   receipt <- paste0(prefix, ".json")
@@ -369,6 +369,7 @@ prediction_summary <- function(project, results) {
 }
 
 phase <- "INPUT_INSUFFICIENT"
+germline_import <- NULL
 tryCatch({
   if (action != "reopen") {
     refs <- reference_configuration(download)
@@ -386,7 +387,9 @@ tryCatch({
     }
     checks <- check_predictors(config, providers, smoke = action == "prepare")
     if (action == "preflight") {
-      events <- internal("event_import_project")(project)
+      audit <- new.env(parent = emptyenv())
+      events <- internal("event_import_project")(project, audit)
+      germline_import <- internal("germline_vcf_audit_summary")(as.list(audit, sorted = TRUE))
       source_inputs <- Filter(function(i) i$input_role == "somatic_sv_vcf", project$inputs)
       bnd <- list()
       if (length(source_inputs)) {
@@ -396,6 +399,7 @@ tryCatch({
           recursive = FALSE), finally = internal("event_reference_close")(ref))
       }
       status("READY", event_count = length(events),
+        germline_import = germline_import,
         bnd_statuses = as.list(table(vapply(bnd, `[[`, "", "observed_status"))),
         input_bindings = project$inputs, reference_scope = refs$scope, predictors = checks)
       quit(status = 0L)
@@ -435,9 +439,10 @@ tryCatch({
   state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
     project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
   quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)
 }, error = function(e) {
-  status(phase, error = conditionMessage(e))
+  status(phase, error = conditionMessage(e), germline_import = germline_import)
   quit(status = if (phase == "INPUT_INSUFFICIENT") 2L else 3L)
 })

@@ -346,7 +346,8 @@ test_that("germline GT selects asserted alleles and no GT leaves genotype unknow
     writeLines(c("##fileformat=VCFv4.2", header, record), path)
     path
   }
-  for (case in list(list("0/1", 1L), list("1/2", 2L), list("0/0", 0L), list(NULL, 2L))) {
+  for (case in list(list("0/1", 1L), list("1/2", 2L), list("0/0", 0L),
+    list("./.", 0L), list("0/.", 0L), list(NULL, 2L))) {
     p <- event_test_project(make_gt(case[[1L]]), "germline_vcf")
     rows <- if (identical(case[[2L]], 0L)) {
       reference <- Neoantimon2:::event_reference_open(Neoantimon2:::reference_bundle(p))
@@ -361,7 +362,7 @@ test_that("germline GT selects asserted alleles and no GT leaves genotype unknow
       if (!is.null(case[[1L]])) expect_identical(src$raw_format$sample, case[[1L]])
     }
   }
-  for (gt in c("1/3", "0/.", "1/", "a/b"))
+  for (gt in c("1/3", "1/", "a/b"))
     expect_error(Neoantimon2:::event_import_project(event_test_project(make_gt(gt),
       "germline_vcf")), "GT", info = gt)
 })

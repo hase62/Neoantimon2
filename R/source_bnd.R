@@ -100,7 +100,9 @@ source_bnd_rows <- function(input, reference) {
   severus <- length(severus_header) > 0L
   if (severus && (!identical(severus_header, "##source=Severus_v1.7") ||
       !identical(sub("^v", "", input$version), "1.7")))
-    stop("Severus requires the supported 1.7 source header and declared caller version")
+    stop("Severus requires the supported 1.7 source header and declared caller version",
+      " for input ", input$input_id, ". Preserve the caller's original VCF and version.",
+      call. = FALSE)
   if (severus && (is.na(column) || is.null(input$vcf_sample_id)))
     stop("Severus requires explicit selection of the tumor VCF column and its binding reason")
   savana <- any(grepl("savana", caller_header, ignore.case = TRUE))

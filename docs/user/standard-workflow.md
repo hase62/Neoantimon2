@@ -84,8 +84,9 @@ no archive, executable or model into the checkout.
    against the site manifest. For an 8-column SV VCF,
    assign the file to the sample using the callset provenance and omit
    `vcf_sample_id`. A matched normal or germline VCF is an additional input, with
-   its own binding. Phase sets from different callsets are not reconciled by
-   this wrapper.
+   its own VCF column binding and the logical sample used for reconstruction.
+   Phase sets from different callsets are not reconciled by this wrapper.
+   See [Germline no-calls and normal-comparison coverage](#germline-no-calls-and-normal-comparison-coverage).
 2. Obtain the appropriate OS/CPU distribution directly from DTU under its
    licensing terms. Standard builds are **NetMHCpan 4.2f** for Class I and
    **NetMHCIIpan 4.3k** for Class II. Set only the providers required for the
@@ -130,6 +131,22 @@ scripts/neoantimon2 preflight "$config"
 scripts/neoantimon2 run "$config"
 scripts/neoantimon2 reopen "$config"
 ```
+
+For a cache already acquired from the pinned public sources, set
+`reference.cache` to the existing directory. To check the GENCODE and MANE
+files without attempting another download, use:
+
+```sh
+python3 scripts/data/download_public_data.py --dest "$cache" \
+  --resource gencode,mane --check-only
+scripts/neoantimon2 prepare "$config"
+```
+
+Check-only validates existing files without making a network request or writing
+an acquisition receipt. Run standalone acquisition on a site-approved network
+path when the compute node cannot connect. A short or interrupted transfer must finish and pass
+validation before the file can enter the cache. The built-in download paths
+do not resume interrupted transfers.
 
 When HLA is unknown, explicitly set `mode: sequence_only`, omit predictors and
 leave HLA empty. This retains reconstructed Origins without inventing HLA or
@@ -258,6 +275,29 @@ pairs for that request. If every request disables pairing, the pair summary is
 `NOT_REQUESTED`. Reopening reads saved data and verifies report integrity.
 Completed runs with native predictions saved before pairing show
 `NOT_RECORDED` for pairs. Use a fresh `work_dir` to request new predictions.
+
+## Germline no-calls and normal-comparison coverage
+
+In a germline VCF, `.`, `./.` and `.|.` are explicit no-calls. They generate
+no confirmed ALT. A reference call such as `0/0` is counted separately. Partial
+calls such as `0/.` and `1/.` are tracked separately and do not enter germline
+reconstruction. Called ALT indices are kept for complete non-diploid GTs, with
+diploid phase left unevaluated. A VCF that provides ALT but omits GT retains
+the source-assertion interpretation with unknown genotype. The original file,
+FILTER, and the FORMAT values for imported events remain available as provenance.
+
+The CLI records input-level counts in `germline_import` in preflight, run and
+reopen status JSON. Audit fields include FILTER and GT counts, no-event reasons,
+and unevaluated partial or non-diploid calls. For small-variant transcript
+origins, explicit no-calls that overlap an exon or its splice boundary in the
+same logical sample mark all origins from that transcript with
+`GERMLINE_CALLABILITY_GAP`. These are provisional sequences from the
+available inputs. No patient-normal WT sequence or SNV WT prediction is issued
+for those origins. Other transcripts retain the existing comparison behavior.
+The bound reference proteome screen remains a reference-only comparison.
+Positions absent from the VCF do not establish normal callability. This check
+does not reconstruct unknown alleles or apply to externally supplied peptides
+or separate fusion/sequence-source origins.
 
 ## Verify Severus and SNV pairs with synthetic inputs
 

@@ -8,7 +8,7 @@ vcf_robust_write <- function(rows = 'chrT\t2\t.\tA\tC\t.\tPASS\t.',
   writeLines(c('##fileformat=VCFv4.2', meta, header, rows), path)
   path
 }
-vcf_robust_parse <- function(path, role = 'somatic_vcf', sample = 'S1') {
+vcf_robust_parse <- function(path, role = 'somatic_vcf', sample = 'S1', audit = NULL) {
   cfg <- neo_config(env = character(), paths = list(run_root = tempfile('vcf-runs-')),
     scientific = list(genome_assembly = 'GRCh38.p14'))
   p <- neo_project(samples = data.frame(sample_id = sample, patient_id = 'P1'), config = cfg,
@@ -17,7 +17,7 @@ vcf_robust_parse <- function(path, role = 'somatic_vcf', sample = 'S1') {
     col.names = c('contig','length','offset','line_bases','line_width'))
   con <- file(vcf_robust_path('reference.fa'), 'rb'); on.exit(close(con))
   ref <- list(con = con, fai = fai, assembly = 'GRCh38.p14')
-  Neoantimon2:::event_parse_vcf(p, p$inputs[[1L]], ref)
+  Neoantimon2:::event_parse_vcf(p, p$inputs[[1L]], ref, audit)
 }
 vcf_robust_source <- function(row) row$event_details_json$source_records[[1L]]
 
@@ -69,7 +69,7 @@ test_that('germline GT selection and somatic source assertions retain their sepa
   }
   no_gt <- vcf_robust_parse(vcf_robust_write('chrT\t2\t.\tA\tC,G\t.\tPASS\t.'))
   expect_length(no_gt,2L)
-  for (gt in c('.','./.','0/.','1/3','99999999999999999999'))
+  for (gt in c('1/3','99999999999999999999'))
     expect_error(vcf_robust_parse(vcf_robust_write(paste0('chrT\t2\t.\tA\tC,G\t.\tPASS\t.\tGT\t',gt),sample='S1'),role='germline_vcf'), 'germline GT|Germline GT')
   for (case in list(c('0/0','UNPHASED','ABSENT'),c('.','MISSING','UNKNOWN'),c('0/3','INVALID_INDEX','UNKNOWN'))) {
     rows <- vcf_robust_parse(vcf_robust_write(paste0('chrT\t2\t.\tA\tC\t.\tPASS\t.\tGT\t',case[1]),sample='S1'))
@@ -157,4 +157,59 @@ test_that('INFO/FORMAT order, record order and duplicate occurrence provenance a
   merged <- Neoantimon2:::event_merge_rows(dup)
   expect_length(merged,1L)
   expect_length(merged[[1]]$event_details_json$source_records,2L)
+})
+
+test_that("mixed DeepVariant germline GTs preserve called ALT records and count missing data", {
+  make <- function(gt, filter = "PASS", alt = "C,G", format = "GT:PS",
+                   info = ".", pos = 2L) {
+    paste("chrT", pos, ".", "A", alt, ".", filter, info, format, gt, sep = "\t")
+  }
+  header <- c('##FORMAT=<ID=GT,Number=1,Type=String,Description="GT">',
+    '##FORMAT=<ID=PS,Number=1,Type=Integer,Description="PS">')
+  rows <- c(make("0/0:.", "RefCall"), make("./.:.", "RefCall", alt = ".", info = "END=3"),
+    make("0|1:22"), make("1|0:22"), make("1/1:."), make("1/2:."),
+    make("0/0:."), make(".:."), make(".|.:."), make("0/.:."),
+    make("1/.:."), make(".|1:."), make("7", format = "DP"), make("2:."), make("0/1|2:."))
+  path <- vcf_robust_write(rows, sample = "S1", meta = header)
+  before <- readLines(path)
+  audit <- new.env(parent = emptyenv())
+  parsed <- vcf_robust_parse(path, "germline_vcf", audit = audit)
+  expect_identical(readLines(path), before)
+  expect_identical(vapply(parsed, `[[`, "", "alt"), c("C", "C", "C", "C", "G",
+    "C", "G", "G", "C", "G"))
+  source <- lapply(parsed, vcf_robust_source)
+  expect_identical(vapply(source[1:5], function(s) s$raw_format$sample, ""),
+    c("0|1:22", "1|0:22", "1/1:.", "1/2:.", "1/2:."))
+  expect_identical(vapply(source[1:5], `[[`, 0L, "line"), c(7L, 8L, 9L, 10L, 10L))
+  expect_identical(vapply(source[1:5], `[[`, 0L, "selected_alt_index"), c(1L, 1L, 1L, 1L, 2L))
+  expect_identical(source[[6L]]$genotype_status, "UNKNOWN_NO_GT")
+  states <- Map(function(row, s) Neoantimon2:::phase_source_assertions(row, s)[[1L]],
+    parsed, source)
+  expect_identical(vapply(states[1:2], `[[`, "", "block_label"), rep("22", 2L))
+  expect_identical(vapply(states[4:5], `[[`, "", "status"), rep("UNPHASED", 2L))
+  expect_identical(vapply(states[8:10], `[[`, "", "status"),
+    rep("NON_DIPLOID_OR_INCOMPLETE", 3L))
+  summary <- audit$vcf$summary
+  expect_identical(summary$vcf_sample_id, "S1")
+  expect_equal(summary$records, 15L)
+  expect_equal(summary$filter_counts, list(PASS = 13L, RefCall = 2L))
+  expect_equal(summary$gt_by_filter$RefCall, list(CALLED_REFERENCE = 1L, NO_CALL = 1L))
+  expect_equal(summary$no_event_records, 8L)
+  expect_equal(summary$no_event_reasons, list(CALLED_REFERENCE = 2L, NO_CALL = 3L,
+    PARTIAL_REFERENCE_ONLY = 1L, PARTIAL_WITH_ALT = 2L))
+  expect_equal(summary$partial_gt_not_evaluated, 3L)
+  expect_equal(summary$non_diploid_gt_phase_not_evaluated, 2L)
+  expect_identical(audit$vcf$gaps$chrT, list(start = 2L, end = 3L))
+  for (gt in c("1/", "./2x", "-1/0", "1//2"))
+    expect_error(vcf_robust_parse(vcf_robust_write(make(gt, format = "GT"), sample = "S1"),
+      "germline_vcf"), "Malformed germline GT for input vcf at line 3")
+  for (args in list(list("3/.", alt = "C,G"), list("1/1", alt = "."))) {
+    bad <- vcf_robust_write(do.call(make, c(args, list(format = "GT"))), sample = "S1")
+    expect_error(vcf_robust_parse(bad, "germline_vcf"),
+      "Germline GT allele index exceeds ALT count for input vcf at line 3")
+  }
+  site_only <- vcf_robust_write("chrT\t2\t.\tA\tC,G\t.\tPASS\t.")
+  legacy <- vcf_robust_parse(site_only, "germline_vcf")
+  expect_length(legacy, 2L)
+  expect_identical(vcf_robust_source(legacy[[1L]])$genotype_status, "UNKNOWN_NO_GT")
 })

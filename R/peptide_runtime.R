@@ -15,6 +15,7 @@ peptide_reference_checksum <- function(project) {
 
 peptide_stage_fingerprints <- function(project) {
   inputs <- list(translation_output = translation_stage_output(project))
+  if (germline_stage_enabled(project)) inputs$germline_import <- germline_stage_output(project)
   if (length(peptide_fasta_inputs(project))) inputs$peptide_fasta <-
     sorted_records(identity_records(peptide_fasta_inputs(project)))
   checkpoint_fingerprints(
@@ -48,7 +49,8 @@ peptide_stage_run <- function(project, contexts, events) {
         s$sec_aa_positions, s$sec_aa_positions) == "U")
     }, TRUE))
     result <- peptide_construct(project, contexts, events, resource$resolved_path,
-      identity_records(resources), if (literal_u) "LITERAL_U" else "UNDECLARED")
+      identity_records(resources), if (literal_u) "LITERAL_U" else "UNDECLARED",
+      germline_audit = germline_stage_read(project))
     result$translation_artifact <- translation_stage_output(project)
     result$self_proteome_checksum <- peptide_reference_checksum(project)
     target <- peptide_stage_path(project)
