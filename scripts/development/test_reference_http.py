@@ -98,9 +98,14 @@ class ReferenceHTTP(unittest.TestCase):
 
     def test_r_backend_entrypoint(self):
         script = os.environ.get('NEO_TEST_HTTP_INSTALLED', str(SOURCE))
-        result = subprocess.run([os.sys.executable, script, '--http-stage', self.url,
-                                 '--http-state', str(self.root / 'state'),
-                                 '--output', str(self.target)], capture_output=True)
+        if os.environ.get('NEO_TEST_R_HTTP') == '1':
+            args = ['Rscript', '--vanilla', '-e',
+                    'args <- commandArgs(TRUE); Neoantimon2:::setup_download_file(args[1L], args[2L])',
+                    self.url, str(self.target)]
+        else:
+            args = [os.sys.executable, script, '--http-stage', self.url,
+                    '--http-state', str(self.root / 'state'), '--output', str(self.target)]
+        result = subprocess.run(args, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.target.read_bytes(), FASTA)
         self.assertEqual(len(self.requests), 2)

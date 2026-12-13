@@ -100,6 +100,12 @@ setup_gzip_matches <- function(source,plain) {
 }
 setup_download_file <- function(url,path) {
   dir.create(dirname(path),recursive=TRUE,showWarnings=FALSE)
+  if (startsWith(url, 'file://')) {
+    rc <- utils::download.file(url, path, quiet=TRUE, mode='wb',
+      method=if(capabilities('libcurl')) 'libcurl' else 'auto')
+    if (rc != 0L) stop('Unable to read local reference mirror: ', url)
+    return(invisible(path))
+  }
   python <- setup_executable(NULL, 'python3')
   if (is.null(python)) setup_dependency('python3 is required for HTTP reference acquisition')
   backend <- system.file('setup', 'download_public_data.py', package = 'Neoantimon2', mustWork = TRUE)
