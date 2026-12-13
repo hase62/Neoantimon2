@@ -5,7 +5,7 @@ usage <- paste(
   "scripts/neoantimon2 demo-config CONFIG.yaml",
   "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
   "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
-  "somatic_sv_vcf: SAVANA or Severus 1.7 paired BND; bind the tumor column.",
+  "somatic_sv_vcf: SAVANA or Severus 1.5/1.7 paired BND; bind the tumor column.",
   "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
   "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
 if (!length(args) || identical(args, "--help")) {
@@ -18,7 +18,19 @@ if ((!download && length(args) != 2L) ||
     !action %in% c("demo-config", "prepare", "preflight", "run", "reopen")) stop(usage)
 lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
 if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
+checkout <- Sys.getenv("NEO_WORKFLOW_CHECKOUT")
+if (nzchar(checkout)) {
+  marker <- file.path(lib, "Neoantimon2", "setup", "workflow-source.txt")
+  installed <- if (file.exists(marker)) readLines(marker, n = 1L, warn = FALSE) else character()
+  if (!identical(installed, checkout))
+    stop("NEO_WORKFLOW_R_LIB does not contain Core from this checkout: ", lib,
+      ". Run scripts/neoantimon2 bootstrap for this checkout.", call. = FALSE)
+}
 suppressPackageStartupMessages(library(Neoantimon2))
+if (nzchar(lib) && nzchar(checkout) && !identical(
+    normalizePath(find.package("Neoantimon2"), mustWork = TRUE),
+    normalizePath(file.path(lib, "Neoantimon2"), mustWork = TRUE)))
+  stop("Neoantimon2 loaded from a different R library; check NEO_WORKFLOW_R_LIB", call. = FALSE)
 internal <- function(name) getFromNamespace(name, "Neoantimon2")
 keys <- internal("strict_keys")
 path_at <- internal("resolve_path")
@@ -49,12 +61,19 @@ keys(declaration, c("work_dir", "mode", "samples", "hla", "inputs", "core",
   "reference", "predictors", "synthetic"), "standard workflow")
 internal("scalar_text")(declaration$work_dir, "work_dir")
 work <- path_at(declaration$work_dir, dirname(config_path))
-if (!dir.exists(work) && !dir.create(work, recursive = TRUE)) stop("Cannot create work_dir")
+if (internal("inside_git_worktree")(work))
+  stop("work_dir resolves inside a Git worktree: ", work, call. = FALSE)
+if (!dir.exists(work) && !dir.create(work, recursive = TRUE))
+  stop("Cannot create work_dir at ", work, call. = FALSE)
 project_path <- file.path(work, "project")
 report_path <- file.path(work, "report")
+if (file.exists(report_path) && !dir.exists(project_path))
+  stop("work_dir contains report without its project: ", report_path, call. = FALSE)
 mode <- declaration$mode
 if (!identical(mode, "predict") && !identical(mode, "sequence_only"))
   stop("Declare mode as predict or sequence_only")
+if (!is.null(declaration$synthetic))
+  internal("setup_flag")(declaration$synthetic, "synthetic")
 synthetic <- isTRUE(declaration$synthetic)
 relative <- function(p) if (is.null(p)) NULL else path_at(p, dirname(config_path))
 version <- as.character(packageVersion("Neoantimon2"))
@@ -381,23 +400,28 @@ tryCatch({
       paste(c(refs_check$files$message[nzchar(refs_check$files$message)],
         if (refs_check$reference_validation$status == "FAILED")
           refs_check$reference_validation$message), collapse = "\n"))
+    existing <- dir.exists(project_path)
+    if (action != "prepare" && existing) {
+      saved <- internal("read_manifest")(project_path)$config$predictors
+      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
+    }
     if (action != "prepare") {
-      project <- declare_project(config)
+      project <- declare_project(config, if (existing) project_path else NULL)
       check_hla(project, providers)
     }
     checks <- check_predictors(config, providers, smoke = action == "prepare")
+    if (action != "prepare" && !existing)
+      project <- internal("initialize_run")(project, project_path)
     if (action == "preflight") {
-      audit <- new.env(parent = emptyenv())
-      events <- internal("event_import_project")(project, audit)
-      germline_import <- internal("germline_vcf_audit_summary")(as.list(audit, sorted = TRUE))
-      source_inputs <- Filter(function(i) i$input_role == "somatic_sv_vcf", project$inputs)
-      bnd <- list()
-      if (length(source_inputs)) {
-        bundle <- internal("reference_bundle")(project)
-        ref <- internal("event_reference_open")(bundle)
-        bnd <- tryCatch(unlist(lapply(source_inputs, internal("source_bnd_rows"), ref),
-          recursive = FALSE), finally = internal("event_reference_close")(ref))
-      }
+      completed <- identical(internal("read_manifest")(project_path)$status, "COMPLETED")
+      events <- if (completed) internal("read_runtime_snapshot")(project)$events else
+        internal("run_progress_stage")(project, "preflight_event_import",
+          internal("event_stage_run")(project))
+      germline_import <- internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project))
+      bnd <- if (completed) Filter(function(row) row$provider %in%
+        c("Severus", "SAVANA", "paired_breakend_vcf"), internal("source_read")(project)$observations) else
+        unlist(internal("source_bnd_stage_run")(project), recursive = FALSE)
       status("READY", event_count = length(events),
         germline_import = germline_import,
         bnd_statuses = as.list(table(vapply(bnd, `[[`, "", "observed_status"))),
@@ -409,13 +433,8 @@ tryCatch({
         predictors = checks)
       quit(status = 0L)
     }
-    if (dir.exists(project_path)) {
-      saved <- internal("read_manifest")(project_path)$config$predictors
-      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
-        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
-    }
     phase <- "EXECUTION_FAILED"
-    project <- neo_run(declare_project(config, project_path))
+    project <- neo_run(project)
   } else {
     phase <- "EXECUTION_FAILED"
     project <- neo_project(path = project_path)

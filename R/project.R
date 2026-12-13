@@ -19,6 +19,8 @@ input_records <- function(inputs, config, samples) {
     strict_keys(x, c("input_id", "input_role", "sample_id", "path", "checksum", "version",
       "vcf_sample_id", "binding_reason"), "input")
     scalar_text(x$input_role, "input_role")
+    scalar_text(x$input_id, "input_id"); scalar_text(x$sample_id, "sample_id")
+    scalar_text(x$path, paste0("path for input ", x$input_id))
     binding <- x[intersect(c("vcf_sample_id", "binding_reason"), names(x))]
     binding <- Filter(Negate(is.null), binding)
     if (length(binding)) {
@@ -28,7 +30,6 @@ input_records <- function(inputs, config, samples) {
       for (key in names(binding)) scalar_text(binding[[key]], key)
     }
     if (!grepl("^[a-z][a-z0-9_]*$", x$input_role)) stop("Invalid input_role")
-    scalar_text(x$input_id, "input_id"); scalar_text(x$sample_id, "sample_id")
     if (!x$sample_id %in% vapply(samples, `[[`, "", "sample_id"))
       stop("Input sample binding missing [inputs[[", i, "]]$sample_id]. Expected a value declared in samples$sample_id; inspect both locally. See ?neo_project.", call. = FALSE)
     spec <- resource_spec(list(path = x$path, required = TRUE, checksum = x$checksum, version = x$version))
@@ -131,6 +132,7 @@ neo_project <- function(samples = NULL, hla = NULL, reference = NULL, config = N
     id_schema_version = c$id_schema_version, scientific = config$scientific, hla = hla,
     contexts = contexts, resources = sorted_records(identity_records(resources)))
   if (!is.null(config$peptides)) scientific$peptides <- config$peptides
+  if (isTRUE(config$patient_snp_self)) scientific$patient_snp_self <- patient_snp_self_policy()
   identity <- list(config = scientific, samples = samples, inputs = sorted_records(identity_records(records)))
   p <- structure(list(project_id = project_id, analysis_context = contexts, samples = samples,
     config = config, resources = resources, inputs = records, hla = hla,

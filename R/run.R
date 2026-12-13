@@ -15,13 +15,20 @@ default_runtime_adapter <- function(project) {
   snapshot <- empty_runtime_snapshot(project)
   if (longitudinal_aggregate(project)) return(snapshot)
   if (project$fixture_kind == "real") {
-    imported <- event_stage_run(project)
-    snapshot$events <- phase_stage_run(project, imported)
-    contexts <- reconstruction_stage_run(project, snapshot$events)
-    translated <- translation_stage_run(project, snapshot$events, contexts)
-    peptide <- peptide_stage_run(project, translated, snapshot$events)
-    extension <- source_stage_run(project)
-    long_read <- long_read_stage_run(project)
+    imported <- run_progress_stage(project, "event_import",
+      event_stage_run(project))
+    snapshot$events <- run_progress_stage(project, "phase",
+      phase_stage_run(project, imported))
+    contexts <- run_progress_stage(project, "reconstruction",
+      reconstruction_stage_run(project, snapshot$events))
+    translated <- run_progress_stage(project, "translation",
+      translation_stage_run(project, snapshot$events, contexts))
+    peptide <- run_progress_stage(project, "peptide",
+      peptide_stage_run(project, translated, snapshot$events))
+    extension <- run_progress_stage(project, "source_extension",
+      source_stage_run(project, snapshot$events))
+    long_read <- run_progress_stage(project, "long_read",
+      long_read_stage_run(project))
     prediction_input <- peptide
     candidates <- c(peptide$candidates, extension$candidates, long_read$candidates)
     if (length(candidates) > length(peptide$candidates)) {
@@ -34,7 +41,11 @@ default_runtime_adapter <- function(project) {
       }
       prediction_input$candidates <- candidates[!duplicated(ids)]
     }
-    prediction_stage_run(project, prediction_input, snapshot$events)
+    if (isTRUE(project$config$patient_snp_self))
+      run_progress_stage(project, "patient_snp_self",
+        patient_snp_self_run(project, prediction_input$candidates))
+    run_progress_stage(project, "prediction",
+      prediction_stage_run(project, prediction_input, snapshot$events))
     somatic <- somatic_stage_run(project, snapshot$events, peptide)
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
     mutate_manifest(project, function(m) {
@@ -133,6 +144,17 @@ read_runtime_snapshot <- function(project) {
       (!length(peptide_cp) || peptide_cp[[1L]]$status != "COMPLETED"))
     stop("Peptide candidate checkpoint integrity failure", call. = FALSE)
   if (length(peptide_cp)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
+  bnd_cp <- Filter(function(x) x$step_id == "source_bnd_import",
+    read_manifest(project$path)$checkpoints)
+  if (length(bnd_cp)) {
+    if (bnd_cp[[1L]]$status != "COMPLETED") stop("BND import checkpoint is incomplete")
+    verify_checkpoint_outputs(bnd_cp[[1L]], project$path)
+  }
+  if (isTRUE(project$config$patient_snp_self)) {
+    cp <- patient_snp_self_checkpoint(project)
+    if (is.null(cp) || cp$status != "COMPLETED") stop("Patient SNP self comparison is incomplete")
+    verify_checkpoint_outputs(cp, project$path)
+  }
   if (length(source_inputs(project))) source_read(project)
   if (length(long_read_inputs(project))) long_read_read(project)
   prediction_cps <- Filter(function(x) startsWith(x$step_id, "prediction_"),

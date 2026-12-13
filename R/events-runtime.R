@@ -40,8 +40,12 @@ event_stage_fingerprints <- function(project) {
     assembly = project$config$scientific$genome_assembly,
     normalization = "t006-primary-small-variant-v1")
   if (germline_stage_enabled(project)) config$germline_vcf <- germline_vcf_import_version()
+  if (length(source_bnd_inputs(project))) config$bnd_import <- source_bnd_import_version()
+  inputs <- list(input_fingerprint = project$input_fingerprint)
+  indexes <- germline_index_identity(project)
+  if (length(indexes)) inputs$germline_indexes <- indexes
   checkpoint_fingerprints(
-    inputs = list(input_fingerprint = project$input_fingerprint),
+    inputs = inputs,
     config = config,
     dependencies = list(reference = sorted_records(identity_records(project$resources))))
 }
@@ -60,7 +64,8 @@ event_stage_run <- function(project) {
   checkpoint_update(project, "event_import", "RUNNING", fp)
   tryCatch({
     audit <- if (germline_stage_enabled(project)) new.env(parent = emptyenv())
-    rows <- event_import_project(project, audit)
+    bnd <- if (!is.null(audit)) unlist(source_bnd_stage_run(project), recursive = FALSE) else list()
+    rows <- event_import_project(project, audit, scoped = TRUE, bnd = bnd)
     validate_table(rows, "events")
     atomic_json(rows, event_stage_path(project))
     outputs <- list(event_stage_output(project))

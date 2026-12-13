@@ -135,6 +135,50 @@ source_fusion_structure <- function(event, left, right, bundle) {
     blocks = blocks, source_models = list(left = left, right = right), source_start = b)
 }
 
+source_fusion_background <- function(event, structure, rows, audit) {
+  sample <- event$structure$sample_id
+  own <- Filter(function(x) identical(x$event_role, "germline") &&
+    identical(x$sample_id, sample), rows)
+  own_audit <- Filter(function(x) identical(x$summary$sample_id, sample), audit)
+  coordinates <- structure$coordinates
+  for (contig in unique(stats::na.omit(structure$contigs))) {
+    pos <- coordinates[which(structure$contigs == contig)]
+    for (input in own_audit) {
+      gap <- input$gaps[[contig]]
+      if (is.null(gap)) next
+      i <- findInterval(pos, gap$start)
+      keep <- i > 0L
+      if (any(pos[keep] <= gap$end[i[keep]]))
+        return(list(reason = "BND_GERMLINE_CALLABILITY_GAP"))
+    }
+  }
+  for (variant in own) {
+    if (is.null(variant$contig) || is.null(variant$pos) || is.null(variant$end)) next
+    at <- which(structure$contigs == variant$contig & coordinates >= variant$pos &
+      coordinates <= variant$end)
+    if (!length(at)) next
+    if (variant$event_type != "SNV")
+      return(list(reason = "BND_GERMLINE_NON_SNP_UNRESOLVED"))
+    if (!reconstruction_homozygous(variant))
+      return(list(reason = "BND_GERMLINE_HAPLOTYPE_UNRESOLVED"))
+    for (i in at) {
+      left <- i <= structure$left_length
+      strand <- if (left) event$structure$left$strand else event$structure$right$strand
+      ref <- if (strand == "-") reconstruction_reverse_complement(variant$ref) else variant$ref
+      alt <- if (strand == "-") reconstruction_reverse_complement(variant$alt) else variant$alt
+      if (substring(structure$sequence, i, i) != ref)
+        return(list(reason = "BND_GERMLINE_REF_MISMATCH"))
+      substring(structure$sequence, i, i) <- alt
+    }
+    structure$germline_event_ids <- c(structure$germline_event_ids, list(variant$event_id))
+  }
+  start <- structure$coding_start
+  if (length(structure$germline_event_ids) &&
+      substring(structure$sequence, start, start + 2L) != "ATG")
+    return(list(reason = "BND_GERMLINE_START_LOST"))
+  structure
+}
+
 source_splice_structure <- function(event, model, reference) {
   s <- event$structure
   if (model$model$gene_id != s$gene_id || model$model$contig != s$contig ||

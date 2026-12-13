@@ -56,7 +56,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
     peptide_start_aa = peptide$start_aa, peptide_end_aa = peptide$end_aa,
     transcript_id = tx, transcript_version = NULL,
     protein_id = orf$protein_origin_id, consequence = orf$frame_state,
-    source_event_ids = list(), germline_context_ids = list(),
+    source_event_ids = list(), germline_context_ids = as.list(altered$germline_event_ids),
     mutation_positions_json = as.list(orf$novel_aa),
     junction_positions_json = as.list(orf$junction_aa),
     wt_peptide_sequence = peptide$wt_sequence,
@@ -90,7 +90,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
 }
 
 source_extension_construct <- function(project, bundle = reference_bundle(project,
-  retain_indexes = TRUE)) {
+  retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list()) {
   inputs <- source_inputs(project)
   reference <- event_reference_open(bundle)
   on.exit(event_reference_close(reference))
@@ -99,7 +99,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     arriba = source_fusion_rows(input, bundle$profile$assembly_release),
     splice_structure = source_splice_rows(input, bundle$profile$assembly_release),
     spliceai_vcf = list(), star_junction = list(),
-    somatic_sv_vcf = source_bnd_rows(input, reference),
+    somatic_sv_vcf = if (is.null(bnd)) source_bnd_rows(input, reference) else bnd[[input$input_id]],
     transcript_scan = source_sequence_rows(input, bundle),
     nucleic_acid_fragment = source_sequence_rows(input, bundle))), recursive = FALSE)
   predictions <- unlist(lapply(Filter(function(x) x$input_role == "spliceai_vcf", inputs),
@@ -154,6 +154,14 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       next
     }
     for (altered in structures) {
+      if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS")) {
+        altered <- source_fusion_background(event, altered, germline_rows, germline_audit)
+        if (!is.null(altered$reason)) {
+          hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
+            status = altered$reason, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")))
+          next
+        }
+      }
       ids <- if (supplied) altered$transcript_id else if (event$source_type == "fusion") c(
         altered$source_models$left$model$transcript_id,
         altered$source_models$right$model$transcript_id) else
@@ -286,15 +294,21 @@ source_validate_extension <- function(x, project) {
   invisible(TRUE)
 }
 
-source_stage_run <- function(project) {
+source_stage_run <- function(project, phase_rows = list()) {
   if (!length(source_inputs(project))) return(NULL)
+  bnd <- source_bnd_stage_run(project)
+  background <- length(bnd) && any(vapply(project$inputs, function(x)
+    startsWith(x$input_role, "germline_") || x$input_role == "canonical_events", TRUE))
+  dependencies <- list(reference = sorted_records(identity_records(project$resources)))
+  if (background) dependencies$background <- list(phase = phase_stage_output(project),
+    audit = if (germline_stage_enabled(project)) germline_stage_output(project) else NULL)
   fp <- checkpoint_fingerprints(inputs = list(sources = sorted_records(
     source_artifacts(project))),
     config = list(version = source_extension_version(),
       parser = "source-provider-adapters-v1",
       reconstruction = "source-reconstruction-v1", orf = "fusion-splice-orf-v1",
       peptides = peptide_policy(project$config$peptides), hla = project$hla),
-    dependencies = list(reference = sorted_records(identity_records(project$resources))))
+    dependencies = dependencies)
   cp <- Filter(function(x) x$step_id == "source_event_extension",
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
@@ -303,7 +317,8 @@ source_stage_run <- function(project) {
   if (!length(cp)) checkpoint_update(project, "source_event_extension", fingerprints = fp)
   checkpoint_update(project, "source_event_extension", "RUNNING", fp)
   tryCatch({
-    result <- source_extension_construct(project)
+    result <- source_extension_construct(project, bnd = bnd, germline_rows = phase_rows,
+      germline_audit = if (background) germline_stage_read(project) else list())
     source_validate_extension(result, project)
     tmp <- tempfile("source-extension-", tmpdir = dirname(source_stage_path(project)))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)

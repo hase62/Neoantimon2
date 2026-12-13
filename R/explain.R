@@ -107,6 +107,18 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
   candidates <- presentation_explain_append(candidates, project, snapshot)
   candidates <- longitudinal_explain_append(candidates, project)
   candidates <- vaccine_explain_append(candidates, project)
+  if (isTRUE(project$config$patient_snp_self)) {
+    patient_self <- patient_snp_self_read(project)
+    candidates <- lapply(candidates, function(item) {
+      row <- item$result
+      sample <- patient_self[[row$sample_id]]
+      item$patient_snp_self <- list(coverage = sample$coverage, input_id = sample$input_id,
+        observed_gt_counts = sample$observed_gt_counts,
+        unresolved_transcripts = sample$unresolved_transcripts,
+        comparison = sample$hits[[row$peptide_sequence]])
+      item
+    })
+  }
   explanation <- structure(list(query = list(candidate_id = candidate_id,
     reason = reason, peptide = peptide, sample_id = sample_id), candidates = candidates),
     class = "neo_explanation")

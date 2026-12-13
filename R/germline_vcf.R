@@ -1,6 +1,6 @@
 # Import genotype calls separately from the diploid phase model. A missing
 # allele has no alternate assertion, including the unknown side of a partial call.
-germline_vcf_import_version <- function() "germline-callability-v1"
+germline_vcf_import_version <- function() "germline-callability-v2-somatic-scope"
 
 germline_vcf_gt <- function(gt, alt_count, input_id, line_number) {
   if (is.null(gt)) return(list(status = "GT_ABSENT", called_alts = NULL))
