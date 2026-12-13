@@ -130,7 +130,7 @@ Declare sample/patient identity, tumor VCFs, patient HLA and verified
 assembly-compatible reference resources. With the R API, configure them with
 `neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
 Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
-for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.7.
+for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.5/1.7.
 The standard prediction workflow evaluates eligible SNV mutant and wild-type
 peptides together. Multiple samples use
 separate declarations, including samples of the same patient.
@@ -153,6 +153,11 @@ A resolved normal/germline-background label does not establish every somatic
 phase relation. Conditional-only support stays unevaluated in native selection;
 see [molecular conditions and alternate-Origin decisions](docs/user/results-and-explain.md#molecular-conditions-and-native-support),
 including the bounded explicit-cis stop-loss and Sec annotation limits.
+
+The standard exact normal-self search covers all proteins in the configured reference
+proteome. To model observed normal SNPs in other genes, enable
+[patient SNP self comparison](docs/user/standard-workflow.md#patient-snp-self-comparison).
+Normal comparison for the same Origin uses the matched germline independently.
 
 Supported tumor VCF FORMAT evidence can supply DNA VAF without BAM or a manual
 Event-ID table. DNA BAM is optional fallback/verification; RNA BAM can supply

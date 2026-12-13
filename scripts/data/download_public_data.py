@@ -7,6 +7,7 @@ historic byte hashes. Completed inputs are validated before reuse or promotion.
 import argparse
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -16,6 +17,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 IMGTHLA_COMMIT = '5b915f27f7f620361cf83cb626eeac8a03c0247c'
 IMGTHLA_RELEASE = '3.65.0'
@@ -179,7 +183,141 @@ def fasta_scope(path, expected, exact=False):
     return Path(path)
 
 
-def acquire(url, output, kind=None, validator=None):
+def http_header(response, name):
+    values = response.headers.get_all(name, [])
+    if len(values) > 1:
+        raise ValueError('Duplicate HTTP response header: ' + name)
+    return values[0] if values else None
+
+
+def strong_etag(value):
+    return isinstance(value, str) and re.fullmatch(r'"[!#-~\x80-\xff]*"', value)
+
+
+def http_transfer(url, output, state_root, timeout=60):
+    """Download identity bytes into caller staging, with a locked restart receipt.
+
+    Callers validate format and publisher hashes, when available, before
+    promoting this staging file to its final destination.
+    """
+    if urlsplit(url).scheme == 'file' or os.name == 'nt':
+        require('curl')
+        run('curl', '--location', '--fail', '--output', output, url)
+        return
+    import fcntl
+
+    if urlsplit(url).scheme not in ('http', 'https'):
+        raise ValueError('Reference download requires HTTP or HTTPS')
+    state_root = Path(state_root)
+    state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = hashlib.sha256(url.encode()).hexdigest()
+    partial = state_root / (key + '.part')
+    receipt = state_root / (key + '.json')
+    remainder = state_root / (key + '.range')
+
+    def discard():
+        partial.unlink(missing_ok=True)
+        receipt.unlink(missing_ok=True)
+
+    def request():
+        headers = {'Accept-Encoding': 'identity'}
+        state = {}
+        if partial.exists() and receipt.exists():
+            try:
+                state = json.loads(receipt.read_text())
+                offset = partial.stat().st_size
+                if not (strong_etag(state['etag']) and isinstance(state['origin'], str) and
+                        0 < offset < state['size']):
+                    state = {}
+            except (ValueError, TypeError, KeyError):
+                state = {}
+        if state:
+            headers.update({'Range': f'bytes={offset}-', 'If-Range': state['etag']})
+        else:
+            discard()
+
+        try:
+            response = urlopen(Request(url, headers=headers), timeout=timeout)
+        except HTTPError as error:
+            error.close()
+            if error.code == 416 and state:
+                discard()
+                return False
+            if error.code in (408, 429, 500, 502, 503, 504):
+                return False
+            raise ValueError(f'HTTP request failed with status {error.code}') from error
+        with response:
+            if urlsplit(url).scheme == 'https' and urlsplit(response.url).scheme != 'https':
+                raise ValueError('HTTPS reference transfer redirected to a non-HTTPS origin')
+            origin = hashlib.sha256(response.url.encode()).hexdigest()
+            etag = http_header(response, 'ETag')
+            length = http_header(response, 'Content-Length')
+            encoding = http_header(response, 'Content-Encoding')
+            if encoding not in (None, 'identity'):
+                raise ValueError('Expected an identity HTTP representation')
+            if length is not None:
+                if not re.fullmatch(r'[0-9]+', length):
+                    raise ValueError('Invalid Content-Length')
+                length = int(length)
+            if response.status == 206:
+                region = http_header(response, 'Content-Range')
+                match = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+)', region or '')
+                start, end, total = map(int, match.groups()) if match else (-1, -1, -1)
+                if not (state and start == offset and end == total - 1 and
+                        total == state['size'] and end >= start and origin == state['origin'] and
+                        etag == state['etag'] and length in (None, end - start + 1)):
+                    if not state:
+                        raise ValueError('Unsolicited or invalid HTTP Content-Range')
+                    discard()
+                    return False
+                target, expected = remainder, end - start + 1
+            elif response.status == 200:
+                if http_header(response, 'Content-Range') is not None:
+                    raise ValueError('Unexpected Content-Range on a full response')
+                discard()
+                target, expected = partial, length
+                if length and strong_etag(etag):
+                    tmp = receipt.with_suffix('.tmp')
+                    tmp.write_text(json.dumps({'etag': etag, 'size': length, 'origin': origin}))
+                    os.replace(tmp, receipt)
+            else:
+                raise ValueError(f'Unexpected HTTP transfer status {response.status}')
+            written = 0
+            with target.open('wb') as handle:
+                while chunk := response.read1(1024 * 1024):
+                    written += len(chunk)
+                    if expected is not None and written > expected:
+                        raise ValueError('HTTP body longer than advertised')
+                    handle.write(chunk)
+            if written == 0 or (expected is not None and written != expected):
+                return False
+            if target == remainder:
+                if partial.stat().st_size != offset:
+                    raise ValueError('HTTP partial file size changed')
+                with partial.open('ab') as handle, remainder.open('rb') as tail:
+                    shutil.copyfileobj(tail, handle, 1024 * 1024)
+                if partial.stat().st_size != total:
+                    raise ValueError('HTTP final size differs from range total')
+            os.replace(partial, output)
+            receipt.unlink(missing_ok=True)
+            return True
+
+    with (state_root / (key + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        last = None
+        for _ in range(4):
+            try:
+                if request():
+                    return
+            except (URLError, TimeoutError, ConnectionError, http.client.IncompleteRead,
+                    http.client.RemoteDisconnected) as error:
+                last = error
+            finally:
+                remainder.unlink(missing_ok=True)
+        raise RuntimeError('HTTP transfer incomplete after four attempts') from last
+
+
+def acquire(url, output, kind=None, validator=None, state_root=None):
     output = Path(output)
     if _CHECK_ONLY and not output.exists():
         raise ValueError('Missing resource: ' + str(output))
@@ -194,13 +332,11 @@ def acquire(url, output, kind=None, validator=None):
             if _CHECK_ONLY or _NO_OVERWRITE:
                 raise ValueError('Invalid existing resource retained: ' + str(output)) from error
             print('[invalid existing artifact; acquiring replacement]', output, str(error), flush=True)
-    require('curl')
-    # Each attempt owns fresh staging state. Never resume/reuse an unverified
-    # previous destination or partial file. The old destination is not removed.
+    if state_root is None:
+        state_root = output.parent / '.neo-download-state'
     with tempfile.TemporaryDirectory(prefix='.neo-download-', dir=output.parent) as directory:
         stage = Path(directory) / output.name
-        run('curl', '--location', '--fail', '--retry', '3', '--retry-delay', '2',
-            '--output', stage, url)
+        http_transfer(url, stage, state_root)
         check(stage)
         os.replace(stage, output)
     print('[completed]', output, flush=True)
@@ -223,6 +359,7 @@ def acquire_pair(url, output, suffix, pair_validator):
         except (ValueError, OSError, subprocess.CalledProcessError):
             if _NO_OVERWRITE:
                 raise ValueError('Invalid existing data/index pair retained: ' + str(output))
+    state_root = output.parent / '.neo-download-state'
     with tempfile.TemporaryDirectory(prefix='.neo-pair-', dir=output.parent) as directory:
         stage = Path(directory) / output.name
         stage_index = Path(str(stage) + suffix)
@@ -236,9 +373,9 @@ def acquire_pair(url, output, suffix, pair_validator):
                 except (ValueError, OSError, subprocess.CalledProcessError):
                     if _NO_OVERWRITE:
                         raise ValueError('Invalid existing pair member retained: ' + str(prior))
-                    acquire(endpoint, candidate)
+                    acquire(endpoint, candidate, state_root=state_root)
             else:
-                acquire(endpoint, candidate)
+                acquire(endpoint, candidate, state_root=state_root)
         try:
             pair_validator(stage)
         except (ValueError, OSError, subprocess.CalledProcessError):
@@ -249,7 +386,7 @@ def acquire_pair(url, output, suffix, pair_validator):
             # This is only our temporary hard link, not the existing input.
             stage_index.unlink()
             reused.remove(stage_index)
-            acquire(url + suffix, stage_index)
+            acquire(url + suffix, stage_index, state_root=state_root)
             pair_validator(stage)
         if stage_index not in reused: os.replace(stage_index, index)
         if stage not in reused: os.replace(stage, output)
@@ -447,6 +584,15 @@ def atomic_json(path, value):
     os.replace(stage, path)
 
 
+def check_sha256(path, expected):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise ValueError('Downloaded SHA256 mismatch')
+
+
 def acquire_resource(resource, root, observed_sha256=False):
     root = Path(root)
     catalog = resource_catalog()
@@ -458,7 +604,14 @@ def acquire_resource(resource, root, observed_sha256=False):
         checker = (lambda p: fasta_scope(p, catalog['reference']['genome_contigs'])) if resource == 'genome' else (
             (lambda p: fasta_scope(p, {'chr1': 248956422}, exact=True))
             if item['path'].endswith('GRCh38_no_alts_chr1.fasta') else None)
-        path = acquire(item['url'], root / item['path'], kind, validator=checker)
+        if item.get('sha256'):
+            format_check = checker or (lambda path: validate(path, kind))
+
+            def checker(path):
+                format_check(path)
+                check_sha256(path, item['sha256'])
+        path = acquire(item['url'], root / item['path'], kind, validator=checker,
+                       state_root=root / '.neo-download-state')
         files.append(path); sources.append(item['url'])
         return path
     scope = dict(spec['semantic_scope'])
@@ -540,9 +693,17 @@ def main(argv=None):
     parser.add_argument('--output')
     parser.add_argument('--kind')
     parser.add_argument('--index-bam')
+    parser.add_argument('--http-stage', help=argparse.SUPPRESS)
+    parser.add_argument('--http-state', help=argparse.SUPPRESS)
+    parser.add_argument('--http-timeout', type=float, default=60, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     _CATALOG_PATH, _CATALOG = args.catalog, None
     _CHECK_ONLY, _NO_OVERWRITE = args.check_only, args.no_overwrite
+    if args.http_stage:
+        if not args.output or not args.http_state:
+            parser.error('--http-stage requires --output and --http-state')
+        http_transfer(args.http_stage, args.output, args.http_state, args.http_timeout)
+        return
     if args.index_bam:
         index_bam(args.index_bam)
         return

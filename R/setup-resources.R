@@ -100,9 +100,14 @@ setup_gzip_matches <- function(source,plain) {
 }
 setup_download_file <- function(url,path) {
   dir.create(dirname(path),recursive=TRUE,showWarnings=FALSE)
-  status <- utils::download.file(url,path,quiet=TRUE,mode='wb',
-    method=if(capabilities('libcurl')) 'libcurl' else 'auto')
-  if(status!=0L) stop('Download failed: ',url)
+  python <- setup_executable(NULL, 'python3')
+  if (is.null(python)) setup_dependency('python3 is required for HTTP reference acquisition')
+  backend <- system.file('setup', 'download_public_data.py', package = 'Neoantimon2', mustWork = TRUE)
+  state <- getOption('neoantimon2.http_state', file.path(dirname(path), '.neo-download-state'))
+  result <- setup_command(python, c(backend, '--http-stage', url, '--output', path,
+    '--http-state', state, '--http-timeout', as.character(getOption('timeout'))))
+  if (result$status != 0L)
+    stop('Reference download failed: ', paste(result$output, collapse = '\n'))
   invisible(path)
 }
 setup_native_download <- function(id,root,catalog,overwrite,timeout) {
@@ -138,7 +143,8 @@ setup_native_download <- function(id,root,catalog,overwrite,timeout) {
   }
   stage <- tempfile('.neo-setup-',tmpdir=root);dir.create(stage)
   on.exit(unlink(stage,recursive=TRUE),add=TRUE)
-  old <- options(timeout=timeout);on.exit(options(old),add=TRUE)
+  old <- options(timeout=timeout, neoantimon2.http_state=file.path(root,'.neo-download-state'))
+  on.exit(options(old),add=TRUE)
   selected <- list();obtained <- list()
   for(i in seq_along(spec$files)) {
     item <- spec$files[[i]];target <- file.path(root,item$path)

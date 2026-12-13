@@ -85,7 +85,8 @@ no archive, executable or model into the checkout.
    assign the file to the sample using the callset provenance and omit
    `vcf_sample_id`. A matched normal or germline VCF is an additional input, with
    its own VCF column binding and the logical sample used for reconstruction.
-   Phase sets from different callsets are not reconciled by this wrapper.
+   A numeric PS is local to its source. Shared molecular evidence is required
+   to relate phase across callsets.
    See [Germline no-calls and normal-comparison coverage](#germline-no-calls-and-normal-comparison-coverage).
 2. Obtain the appropriate OS/CPU distribution directly from DTU under its
    licensing terms. Standard builds are **NetMHCpan 4.2f** for Class I and
@@ -144,9 +145,13 @@ scripts/neoantimon2 prepare "$config"
 
 Check-only validates existing files without making a network request or writing
 an acquisition receipt. Run standalone acquisition on a site-approved network
-path when the compute node cannot connect. A short or interrupted transfer must finish and pass
-validation before the file can enter the cache. The built-in download paths
-do not resume interrupted transfers.
+path when the compute node cannot connect. HTTP acquisition with Python 3.9+
+on macOS and Linux keeps partial files in `.neo-download-state` under the
+cache or acquisition directory. Rerun the same command with the same cache.
+The downloader can resume with a verified byte range and a matching strong
+ETag. A changed validator or a server that returns a full response triggers a
+fresh transfer. Files enter the cache after format and configured checksum
+checks. Existing validated reference files are reused.
 
 When HLA is unknown, explicitly set `mode: sequence_only`, omit predictors and
 leave HLA empty. This retains reconstructed Origins without inventing HLA or
@@ -155,12 +160,53 @@ calculated without scores. In predict mode each requested class must have
 resolved HLA for every patient. A Class II pair must be explicitly supplied;
 provider support for individual HLA and lengths is checked during prediction.
 
-A work directory belongs to one declaration. Rerunning the same inputs reuses
-validated checkpoints. A changed declaration needs a fresh work directory.
+A work directory belongs to one declaration. The first successful `preflight`
+creates its Core project and stores the checked somatic plan, scoped germline
+events and audit where applicable. `run` with identical inputs reuses these
+checkpoints. Use the same checkout and R library for all stages. Bootstrap again
+after changing the checkout's Git revision or switching the selected library.
+For long stages, set `NEO_WORKFLOW_PROGRESS=1` to record private
+`project/intermediate/progress-<PID>.jsonl` stage timing, sampled resident memory
+and periodic germline record/allele counts. Those files can contain input IDs. A changed declaration needs a fresh work directory.
 For an explicitly retried predictor request use a new work directory with the
 updated predictor options, such as a distinct `retry_token`. Keep interrupted
 runs for diagnosis. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
+
+## Indexed germline and normal comparison
+
+Declare the original matched-normal VCF with its own column binding.
+For a single normal VCF bound to the same sample, the pipeline scopes
+germline events to somatic transcript and retained BND dependencies,
+matching variant anchors, and records that bridge supported phase encodings.
+An adjacent TBI or CSI on a BGZF VCF enables the overlap query when
+`tabix` is on PATH. A cold audit streams the original data once to count
+records and genotypes, preserve original line numbers and find alleles that
+shift when normalized. Plain VCF and ordinary gzip use that stream without
+an index. Supply one matching index per input. For BCF, supply the original
+VCF with its provenance. Mixed normal source types or multiple normal
+inputs for one sample use broader germline materialization to preserve
+existing cross-source evidence. The run audit reports which mode it used.
+Use `neo_events()` for retained materialized events and the germline audit
+for the total input record and asserted allele counts.
+
+### Patient SNP self comparison
+
+The default search reports exact matches across all sequences in the
+configured reference protein FASTA. Same-Origin WT uses the normal-side
+germline evidence, regardless of the setting below. To additionally compare
+observed coding SNPs from one matched normal VCF across independent genes,
+set `core.patient_snp_self: true` in YAML or `neo_config(patient_snp_self = TRUE)`
+in R. The default is false. Read `patient_snp_self` in the candidate details
+returned by `neo_explain()`. The option leaves the reference hits,
+same-Origin WT and Native decisions unchanged.
+
+The optional comparison reports matches across modeled phase states, possible
+phase-dependent matches, and reference hits lost from modeled copies.
+Isoforms and states outside CDS, genotype or phase coverage are recorded.
+Unobserved sequence and non-SNP differences limit interpretation of a
+negative result. Normal-germline inputs and patient comparison artifacts
+belong in the private run directory.
 
 ## Read the output
 
@@ -194,7 +240,7 @@ remain in the report even if they yield no peptide.
 
 ## Paired breakends
 
-Use `somatic_sv_vcf` for SAVANA or Severus 1.7 somatic paired BNDs. It can be the only
+Use `somatic_sv_vcf` for SAVANA or Severus 1.5/1.7 somatic paired BNDs. It can be the only
 genomic input or accompany a `somatic_vcf`. Keep the original file, caller
 version, sample mapping, and all ALT/REF records. The parser requires
 compatible reciprocal endpoints including MATEID, reference anchors, exact
@@ -214,10 +260,11 @@ insertion FASTA are not used to fill missing BND relationships. The RNA fusion
 and splice adapters have their own input contracts.
 [Source and evidence contracts](source-evidence-and-priorities.md)
 
-### Severus 1.7
+### Severus 1.5 and 1.7
 
-Use the original `severus_somatic.vcf` with its `##source=Severus_v1.7` header
-and set the input's `version: '1.7'`. Set `vcf_sample_id` to the verified
+Use the original `severus_somatic.vcf`. Set the input's `version` to `'1.5'`
+or `'1.7'` to match its exact `##source=Severus_v1.5` or
+`##source=Severus_v1.7` header. Set `vcf_sample_id` to the verified
 tumor column and give its `binding_reason`, even for a single sampled column.
 Use a distinct input ID for each caller. If SAVANA and Severus describe the
 same tumor, bind both inputs to that one project sample using the verified
@@ -234,6 +281,13 @@ A placeholder `N` is resolved from the bound reference FASTA. The report
 preserves the original reference field, coordinates, FASTA anchors and
 sample-specific support. A supplied concrete anchor is checked against FASTA.
 The complete selected input and reference digests are stored in the project.
+Version 1.5 has a distinct paired ALT convention for mixed directions. The
+parser verifies the ordered `_1` and `_2` writer records and their shared
+`STRANDS` before deriving retained directions. A missing or inconsistent mate
+remains unresolved. For a retained fragment that overlaps a homozygous germline
+SNP, the reference-checked allele is applied in transcript orientation.
+Germline gaps, unresolved genotype or a non-SNP on a retained fragment can
+leave the fusion sequence unresolved.
 
 Severus 1.7 writes the same read-derived `INSSEQ` into both mates. The VCF alone
 does not establish the read traversal relative to the ordered anchors. The
@@ -243,7 +297,7 @@ retain diagnostic reasons such as `INSERTION_SEQUENCE_UNAVAILABLE`,
 `INCONSISTENT_INSERTION` or `SEVERUS_INSERTION_ORIENTATION_UNRESOLVED`.
 BND hypotheses are DNA reconstructions. Unpaired breakends, symbolic SVs and
 unsupported Severus versions remain outside the supported reconstruction path.
-[Severus 1.7 writer at a fixed revision](https://github.com/KolmogorovLab/Severus/blob/7301b90b69b8da2061d3985d8b3428008b352a54/severus/vcf_output.py)
+[Severus 1.5 writer](https://github.com/KolmogorovLab/Severus/blob/a83f7c09ce43555d0919a8e050c8638f4fd14b26/severus/vcf_output.py) · [Severus 1.7 writer](https://github.com/KolmogorovLab/Severus/blob/3dc316d6a3c1711d51782b597699979e329df523/severus/vcf_output.py)
 
 ## SNV mutant and wild-type predictions
 
