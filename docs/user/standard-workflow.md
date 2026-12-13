@@ -260,6 +260,8 @@ insertion FASTA are not used to fill missing BND relationships. The RNA fusion
 and splice adapters have their own input contracts.
 [Source and evidence contracts](source-evidence-and-priorities.md)
 
+<a id="severus-17"></a>
+
 ### Severus 1.5 and 1.7
 
 Use the original `severus_somatic.vcf`. Set the input's `version` to `'1.5'`
