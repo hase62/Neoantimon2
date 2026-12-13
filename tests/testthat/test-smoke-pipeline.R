@@ -244,3 +244,16 @@ test_that("intact completed output reopens without recomputation or manifest mut
   expect_identical(resumed$run_id, p$run_id)
   expect_identical(Neoantimon2:::read_manifest(p$path), before)
 })
+
+test_that("an abandoned writer resets running stages and preserves finished ones", {
+  p <- t004_project(initialize = TRUE)
+  fp <- Neoantimon2:::runtime_fingerprints(p)
+  Neoantimon2:::with_pipeline_writer(p, function() {
+    Neoantimon2:::update_run_status(p, "RUNNING")
+    Neoantimon2:::checkpoint_update(p, "pipeline", fingerprints = fp)
+    Neoantimon2:::checkpoint_update(p, "pipeline", "RUNNING", fp)
+  })
+  resumed <- Neoantimon2:::run_runtime(p, adapter = t004_adapter())
+  expect_identical(resumed$run_id, p$run_id)
+  expect_identical(Neoantimon2:::read_manifest(p$path)$status, "COMPLETED")
+})

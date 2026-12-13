@@ -189,7 +189,10 @@ run_runtime <- function(project, adapter = NULL) {
       stop("Injected adapters are restricted to synthetic/mock projects", call. = FALSE)
   } else adapter <- default_runtime_adapter
   if (is.null(project$path)) project <- initialize_run(project)
+  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter))
+}
 
+run_locked_pipeline <- function(project, adapter) {
   manifest <- read_manifest(project$path)
   if (manifest$status == "COMPLETED") {
     snapshot <- read_runtime_snapshot(project)

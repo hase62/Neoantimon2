@@ -170,7 +170,13 @@ For long stages, set `NEO_WORKFLOW_PROGRESS=1` to record private
 and periodic germline record/allele counts. Those files can contain input IDs. A changed declaration needs a fresh work directory.
 For an explicitly retried predictor request use a new work directory with the
 updated predictor options, such as a distinct `retry_token`. Keep interrupted
-runs for diagnosis. Keep the completed project, original inputs and references
+runs for diagnosis. Standard preflight and run use an advisory project lock.
+On shared storage, use a filesystem with working advisory locking across
+the assigned hosts. The private writer receipt records the host, process and
+scheduler job ID. A new writer can restart an interrupted stage and reuse
+verified completed stages after acquiring the lock. If a previous release
+left a run without a matching writer receipt or a legacy metadata lock is
+present, establish the old writer's state before any manual recovery. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
 
 ## Indexed germline and normal comparison

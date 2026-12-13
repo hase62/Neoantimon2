@@ -78,3 +78,19 @@ event_stage_run <- function(project) {
     stop(e)
   })
 }
+
+preflight_event_scope <- function(project) {
+  with_pipeline_writer(project, function() {
+    completed <- identical(read_manifest(project$path)$status, "COMPLETED")
+    if (completed) {
+      events <- read_runtime_snapshot(project)$events
+      bnd <- Filter(function(row) row$provider %in%
+        c("Severus", "SAVANA", "paired_breakend_vcf"), source_read(project)$observations)
+    } else {
+      events <- run_progress_stage(project, "preflight_event_import", event_stage_run(project))
+      bnd <- unlist(source_bnd_stage_run(project), recursive = FALSE)
+    }
+    list(events = events, bnd = bnd,
+      germline_import = germline_vcf_audit_summary(germline_stage_read(project)))
+  })
+}

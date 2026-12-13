@@ -414,17 +414,11 @@ tryCatch({
     if (action != "prepare" && !existing)
       project <- internal("initialize_run")(project, project_path)
     if (action == "preflight") {
-      completed <- identical(internal("read_manifest")(project_path)$status, "COMPLETED")
-      events <- if (completed) internal("read_runtime_snapshot")(project)$events else
-        internal("run_progress_stage")(project, "preflight_event_import",
-          internal("event_stage_run")(project))
-      germline_import <- internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project))
-      bnd <- if (completed) Filter(function(row) row$provider %in%
-        c("Severus", "SAVANA", "paired_breakend_vcf"), internal("source_read")(project)$observations) else
-        unlist(internal("source_bnd_stage_run")(project), recursive = FALSE)
-      status("READY", event_count = length(events),
+      scope <- internal("preflight_event_scope")(project)
+      germline_import <- scope$germline_import
+      status("READY", event_count = length(scope$events),
         germline_import = germline_import,
-        bnd_statuses = as.list(table(vapply(bnd, `[[`, "", "observed_status"))),
+        bnd_statuses = as.list(table(vapply(scope$bnd, `[[`, "", "observed_status"))),
         input_bindings = project$inputs, reference_scope = refs$scope, predictors = checks)
       quit(status = 0L)
     }

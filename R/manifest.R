@@ -49,12 +49,51 @@ check_run_location <- function(path, config) {
   path
 }
 
-with_run_lock <- function(path, action) {
-  path <- resolve_path(path)
-  lock <- file.path(path, ".metadata-lock")
-  if (!dir.create(lock, showWarnings = FALSE)) stop("Run is locked; inspect interrupted writer before manual recovery")
-  on.exit(unlink(lock, recursive = TRUE), add = TRUE)
+with_advisory_run_lock <- function(path, name, action) {
+  root <- resolve_path(path)
+  file <- file.path(root, name)
+  if (dir.exists(file) || !identical(resolve_path(file), file))
+    stop("Unsafe run lock path")
+  lock <- filelock::lock(file, exclusive = TRUE, timeout = 0)
+  if (is.null(lock)) stop("Run is locked by another process")
+  on.exit(filelock::unlock(lock))
   action()
+}
+
+with_run_lock <- function(path, action) {
+  if (dir.exists(file.path(path, ".metadata-lock")))
+    stop("Run is locked by legacy metadata; inspect the previous writer before recovery")
+  with_advisory_run_lock(path, ".metadata-lock-v2", action)
+}
+
+with_pipeline_writer <- function(project, action) {
+  check_run_location(project$path, project$config)
+  with_advisory_run_lock(project$path, ".pipeline-writer-lock", function() {
+    manifest <- read_manifest(project$path)
+    if (manifest$status == "COMPLETED") return(action())
+    owner_path <- file.path(project$path, "manifest", "writer.json")
+    if (!identical(resolve_path(owner_path), owner_path))
+      stop("Unsafe run writer receipt path")
+    running <- vapply(manifest$checkpoints, function(x) x$status == "RUNNING", TRUE)
+    if (manifest$status == "RUNNING" || any(running)) {
+      previous <- if (file.exists(owner_path)) jsonlite::read_json(owner_path)
+      if (is.null(previous) || !identical(previous$run_id, project$run_id))
+        stop("Unfinished run has no matching writer receipt; inspect the previous execution before resuming")
+      mutate_manifest(project, function(m) {
+        if (m$status == "RUNNING") m$status <- "INTERRUPTED"
+        for (i in which(running)) {
+          m$checkpoints[[i]]$status <- "FAILED"
+          m$checkpoints[[i]]$error <- list(code = "INTERRUPTED_WRITER")
+        }
+        m
+      })
+    }
+    owner <- list(run_id = project$run_id, pid = Sys.getpid(), host = Sys.info()[["nodename"]],
+      scheduler_job_id = Sys.getenv(c("JOB_ID", "SLURM_JOB_ID", "PBS_JOBID"), unset = ""),
+      started_at = utc_now())
+    atomic_json(owner, owner_path)
+    action()
+  })
 }
 
 seal_manifest <- function(m) {
