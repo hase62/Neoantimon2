@@ -186,7 +186,8 @@ shift when normalized. Plain VCF and ordinary gzip use that stream without
 an index. Supply one matching index per input. For BCF, supply the original
 VCF with its provenance. Mixed normal source types or multiple normal
 inputs for one sample use broader germline materialization to preserve
-existing cross-source evidence. The run audit reports which mode it used.
+existing cross-source evidence. A germline-only project keeps its existing
+standalone event inventory. The audit reports which mode it used.
 Use `neo_events()` for retained materialized events and the germline audit
 for the total input record and asserted allele counts.
 

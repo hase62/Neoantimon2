@@ -833,6 +833,8 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
   bundle <- reference_bundle(project)
   reference <- event_reference_open(bundle); on.exit(event_reference_close(reference))
   rows <- list()
+  somatic_samples <- vapply(Filter(function(input) startsWith(input$input_role, "somatic_"),
+    project$inputs), `[[`, "", "sample_id")
   if (scoped) {
     late <- vapply(inputs, function(input) input$input_role == "germline_vcf", TRUE)
     inputs <- c(inputs[!late], inputs[late])
@@ -844,7 +846,8 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
   for (input in inputs) {
     current <- integrity_record(input$resolved_path, project$config$checksum, input$integrity$declared)
     if (!identical(current, input$integrity)) stop("Event source changed since project binding: ", input$input_id)
-    plan <- if (scoped && input$input_role == "germline_vcf" && other_normals(input) == 1L)
+    plan <- if (scoped && input$input_role == "germline_vcf" &&
+      input$sample_id %in% somatic_samples && other_normals(input) == 1L)
       germline_plan(bundle, rows, input$sample_id, bnd) else NULL
     parsed <- switch(input$input_role,
       somatic_vcf = event_parse_vcf(project, input, reference),
