@@ -427,6 +427,13 @@ cases, 627 values matched the raw DTU output and the saved results matched on
 reload. Broader Linux and cross-platform coverage remains outside the original
 matrix. [WSL2 changes and pre-merge validation](https://github.com/hase62/Neoantimon2/pull/20)
 
+The standard workflow's later synthetic acceptance checked NetMHCpan 4.2f on
+macOS arm64 and Colima Linux x86-64, and NetMHCIIpan 4.3k on Colima Linux x86-64.
+It matched reported scores and same-Origin mutant/WT pairs to raw predictor
+rows and verified the saved results in a separate process. Site acceptance
+with representative data and physical multi-node shared-filesystem recovery
+remain separate. [Standard workflow acceptance](docs/user/standard-workflow.md#verification-scope)
+
 The [paper reproduction guide](docs/reproducibility/paper/README.md) provides
 synthetic reconstruction and selection controls, archived HCC1395 prediction
 values for reaggregation, and a supplied-peptide review example. The

@@ -7,10 +7,19 @@ the CLI with `scripts/neoantimon2 --help`. This guide requires a revision that
 contains the CLI. The commands call the Core APIs. The setup guide documents
 the R-only APIs and optional dependencies. [Setup](setup.md) · [Input contracts](inputs.md)
 
-The licensed DTU runs for this workflow were verified on macOS arm64. Two
-follow-up checks remain outside the 68-item verification matrix: running
-the current licensed DTU builds on Linux, and having a first-time AI operator
-follow the public GitHub instructions in an HPC environment.
+## Verification scope
+
+The original 68-item matrix has its own verification scope. In a later
+synthetic acceptance, the standard CLI ran licensed NetMHCpan 4.2f on
+macOS arm64 and Colima Linux x86-64, and NetMHCIIpan 4.3k on Colima Linux
+x86-64. Each run matched reported scores and same-Origin mutant/WT pairs to
+raw predictor rows. A separate-process `reopen` reproduced the saved results
+at the fixed Core revision used for acceptance. [Acceptance evidence](https://github.com/hase62/Neoantimon2/pull/24) · [Fixed Core revision](https://github.com/hase62/Neoantimon2/commit/18c5bfd165869ba46672ef7cf2a06558a40c7bc6)
+
+Single-VM NFS tests exercised writer exclusion and safe refusal to take over
+an unverified writer's lock. Recovery across independent physical nodes,
+representative-data acceptance, and an HPC run by a first-time AI operator
+using the public GitHub instructions are separate checks.
 
 ## Start with an offline example
 
