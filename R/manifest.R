@@ -49,6 +49,50 @@ check_run_location <- function(path, config) {
   path
 }
 
+run_lock_identity <- local({
+  cached <- NULL
+  function() {
+    pid <- Sys.getpid()
+    if (!is.null(cached) && identical(cached$pid, pid)) return(cached)
+    system <- Sys.info()
+    context <- NULL
+    if (identical(system[["sysname"]], "Linux")) {
+      boot <- tryCatch(readLines("/proc/sys/kernel/random/boot_id", n = 1L, warn = FALSE),
+        error = function(e) character())
+      namespace <- Sys.readlink("/proc/self/ns/pid")
+      if (length(boot) == 1L && grepl("^[[:xdigit:]-]+$", boot) &&
+          !is.na(namespace) && grepl("^pid:", namespace))
+        context <- paste(boot, namespace, sep = "/")
+    } else if (identical(system[["sysname"]], "Darwin")) {
+      sysctl <- Sys.which("sysctl")
+      boot <- if (nzchar(sysctl)) tryCatch(suppressWarnings(system2(sysctl,
+        c("-n", "kern.bootsessionuuid"), stdout = TRUE, stderr = FALSE)),
+        error = function(e) character()) else character()
+      if (length(boot) == 1L && grepl("^[[:xdigit:]-]+$", boot))
+        context <- boot
+    }
+    cached <- list(pid = pid, host = system[["nodename"]], user = system[["effective_user"]],
+      system = system[["sysname"]], context = context)
+    cached
+  }
+})
+
+run_lock_owner_dead <- function(owner, self) {
+  if (is.null(self$context) || is.null(owner) ||
+      !identical(owner[c("host", "user", "system", "context")],
+        self[c("host", "user", "system", "context")]) ||
+      !is.numeric(owner$pid) || length(owner$pid) != 1L ||
+      is.na(owner$pid) || !is.finite(owner$pid) || owner$pid <= 0L ||
+      owner$pid >= .Machine$integer.max || owner$pid != trunc(owner$pid))
+    return(FALSE)
+  pid <- as.integer(owner$pid)
+  # Check in the same boot and PID namespace. Cross-host ownership cannot
+  # be inferred from an advisory lock on a different client.
+  if (identical(self$system, "Linux")) return(!file.exists(file.path("/proc", pid)))
+  identical(tryCatch(tools::pskill(pid, signal = 0L),
+    error = function(e) NA), FALSE)
+}
+
 with_advisory_run_lock <- function(path, name, action) {
   root <- resolve_path(path)
   file <- file.path(root, name)
@@ -57,6 +101,22 @@ with_advisory_run_lock <- function(path, name, action) {
   lock <- filelock::lock(file, exclusive = TRUE, timeout = 0)
   if (is.null(lock)) stop("Run is locked by another process")
   on.exit(filelock::unlock(lock))
+  # Some shared filesystem clients do not propagate advisory locks. A
+  # shared, atomic mkdir also guards writes. Never reap a remote receipt.
+  guard <- paste0(file, ".guard")
+  owner_path <- file.path(guard, "owner.json")
+  if (!identical(resolve_path(guard), guard)) stop("Unsafe run lock guard path")
+  self <- run_lock_identity()
+  if (!dir.create(guard, mode = "0700", showWarnings = FALSE)) {
+    owner <- tryCatch(jsonlite::read_json(owner_path), error = function(e) NULL)
+    if (!run_lock_owner_dead(owner, self))
+      stop("Run is locked by another process or by a remote or unverified writer receipt")
+    if (unlink(guard, recursive = TRUE) != 0L ||
+        !dir.create(guard, mode = "0700", showWarnings = FALSE))
+      stop("Run is locked by another process")
+  }
+  on.exit(unlink(guard, recursive = TRUE), add = TRUE, after = FALSE)
+  atomic_json(self, owner_path)
   action()
 }
 

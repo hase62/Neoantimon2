@@ -257,3 +257,35 @@ test_that("an abandoned writer resets running stages and preserves finished ones
   expect_identical(resumed$run_id, p$run_id)
   expect_identical(Neoantimon2:::read_manifest(p$path)$status, "COMPLETED")
 })
+
+test_that("a remote shared lock guard cannot be reclaimed through a local advisory lock", {
+  root <- tempfile()
+  dir.create(root)
+  guard <- file.path(root, "run.lock.guard")
+  dir.create(guard)
+  owner <- Neoantimon2:::run_lock_identity()
+  owner$host <- paste0(owner$host, "-remote")
+  owner$pid <- 2147483646L
+  receipt <- file.path(guard, "owner.json")
+  Neoantimon2:::atomic_json(owner, receipt)
+  bytes <- readLines(receipt)
+  expect_error(Neoantimon2:::with_advisory_run_lock(root, "run.lock",
+    function() stop("must not run")), "remote or unverified writer receipt")
+  expect_identical(readLines(receipt), bytes)
+})
+
+test_that("writer guards can be recovered only with local dead-owner evidence", {
+  root <- tempfile()
+  dir.create(root)
+  guard <- file.path(root, "run.lock.guard")
+  dir.create(guard)
+  own <- Neoantimon2:::run_lock_identity()
+  skip_if(is.null(own$context), "boot and process namespace identity unavailable")
+  own$pid <- 2147483646L
+  Neoantimon2:::atomic_json(own, file.path(guard, "owner.json"))
+  expect_true(Neoantimon2:::with_advisory_run_lock(root, "run.lock", function() {
+    expect_identical(jsonlite::read_json(file.path(guard, "owner.json"))$pid, Sys.getpid())
+    TRUE
+  }))
+  expect_false(dir.exists(guard))
+})

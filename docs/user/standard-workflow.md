@@ -185,14 +185,24 @@ retain their evidence and status. Read the retry status and its result files
 under `project/intermediate/prediction-retries/`. A repeated attempt with the
 same identifier and source reads its saved artifacts. A changed model requires
 a separate analysis. Standard preflight and run use an advisory project lock.
-On shared storage, use a filesystem with working advisory locking across
-the assigned hosts. The [shared run-lock probe](../../scripts/development/check_shared_run_lock.R)
-can verify this on a disposable directory before a real run. On host A, run
+On shared storage, the writer uses both a kernel lock and a guard directory
+created atomically in the shared filesystem. The
+[shared run-lock probe](../../scripts/development/check_shared_run_lock.R)
+tests this on a disposable directory. On host A, run
 `Rscript --vanilla scripts/development/check_shared_run_lock.R hold /shared/new-probe`.
-After `LOCK_HELD`, run the same script with `contend` from host B and verify
-`CONTENDER_REJECTED`. Kill only the probe holder and then run `recover` from
-host B to verify `LOCK_REACQUIRED`. Use identical installed Core revisions on
-both hosts and preserve the probe receipts. The private writer receipt records the host, process and
+After `LOCK_HELD`, invoke the script with `contend` from host B and verify
+`CONTENDER_REJECTED`. Request a normal `release` from host B. After host A
+reports `LOCK_RELEASED`, verify `LOCK_REACQUIRED` with `recover` on host B.
+Use identical Core revisions and preserve the probe receipts.
+
+An abandoned guard is recovered automatically only when the current process
+can verify that it is running in the same host, boot session, and PID
+namespace as the former owner, and that the owner's PID is gone. A competing
+host cannot clear an unverified guard. For recovery after a host or node
+failure, establish that the former writer is fenced and follow the site's
+shared-storage recovery procedure before clearing its guard. Use a separate
+disposable probe for a forced interruption and verify this refusal from the
+other host. The private writer receipt records the host, process and
 scheduler job ID. A new writer can restart an interrupted stage and reuse
 verified completed stages after acquiring the lock. If a previous release
 left a run without a matching writer receipt or a legacy metadata lock is
