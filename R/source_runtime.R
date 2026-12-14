@@ -154,15 +154,6 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       next
     }
     for (altered in structures) {
-      if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS")) {
-        altered <- source_fusion_background(event, altered, germline_rows, germline_audit)
-        if (!is.null(altered$reason)) {
-          hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
-            status = altered$reason, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")),
-            germline_unresolved = altered$germline_unresolved)
-          next
-        }
-      }
       ids <- if (supplied) altered$transcript_id else if (event$source_type == "fusion") c(
         altered$source_models$left$model$transcript_id,
         altered$source_models$right$model$transcript_id) else
@@ -171,6 +162,16 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         event = event$source_event_id, transcripts = as.list(ids),
         reference = bundle$resource_identity,
         policy = "source-reconstruction-v1"))
+      if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS")) {
+        altered <- source_fusion_background(event, altered, germline_rows, germline_audit)
+        if (!is.null(altered$reason)) {
+          hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
+            transcript_structure_id = hypothesis, transcript_ids = as.list(ids),
+            status = altered$reason, observation_ids = as.list(sort(vapply(group, `[[`, "", "observation_id"))),
+            germline_unresolved = altered$germline_unresolved)
+          next
+        }
+      }
       orf <- if (supplied) list(status = altered$status,
         protein_origin_id = source_id("protein_origin_id", list(hypothesis = hypothesis,
           protein = altered$protein)), orf_hypothesis_id = hypothesis,
@@ -309,7 +310,7 @@ source_stage_run <- function(project, phase_rows = list()) {
     config = list(version = source_extension_version(),
       parser = "source-provider-adapters-v1",
       bnd_parser = if (length(source_bnd_inputs(project))) source_bnd_import_version() else NULL,
-      bnd_background = if (background) "diploid-retained-fragment-v2" else NULL,
+      bnd_background = if (background) "diploid-retained-fragment-v3" else NULL,
       reconstruction = "source-reconstruction-v1", orf = "fusion-splice-orf-v1",
       peptides = peptide_policy(project$config$peptides), hla = project$hla),
     dependencies = dependencies)

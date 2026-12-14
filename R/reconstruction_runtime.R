@@ -4,7 +4,7 @@ reconstruction_stage_path <- function(project)
 reconstruction_stage_fingerprints <- function(project) checkpoint_fingerprints(
   inputs = list(phase_output = phase_stage_output(project)),
   config = list(policy = reconstruction_policy(), phase_hypotheses = peptide_phase_version(),
-    stoploss_extension = "reachable-cis-in-frame-v2",
+    stoploss_extension = "mapped-reachable-normal-and-tumor-v3",
     annotation_projection = "gene-name-v1", analysis_id = project$analysis_id),
   dependencies = list(reference = sorted_records(identity_records(project$resources))))
 

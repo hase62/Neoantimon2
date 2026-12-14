@@ -353,3 +353,48 @@ setup_check_config <- function(config,checksum,validate_reference) {
     destination=config$paths$data_root,files=files,resources=config$resources,
     scientific=config$scientific,reference_validation=reference,scope='configured reference roles only')
 }
+setup_scope_gtf <- function(path, fai, work) {
+  path <- resolve_path(path)
+  work <- resolve_path(work)
+  identity <- list(gtf_sha256 = setup_sha(path),
+    contigs = as.list(sort(unique(fai$contig), method = "radix")))
+  key <- paste0("annotation-", infra_hash(identity))
+  prefix <- file.path(work, key)
+  scoped <- paste0(prefix, ".gtf.gz")
+  receipt <- paste0(prefix, ".json")
+  with_advisory_run_lock(work, paste0(key, ".lock"), function() {
+    if (file.exists(receipt)) {
+      record <- jsonlite::read_json(receipt)
+      filtered <- length(record$excluded_gtf_rows) > 0L
+      resolved <- if (filtered) scoped else path
+      if (!identical(record$original_sha256, identity$gtf_sha256) ||
+          (filtered && (!identical(record$path, scoped) || !identical(resolve_path(scoped), scoped))) ||
+          !file.exists(resolved) || !identical(record$sha256,
+            if (filtered) setup_sha(resolved) else identity$gtf_sha256))
+        stop("Scoped GTF cache identity or hash mismatch")
+      record$path <- resolved
+      return(record)
+    }
+    temp <- tempfile(".annotation-", tmpdir = work)
+    on.exit(unlink(temp))
+    source <- reference_connection(path)
+    dest <- gzfile(temp, "wt")
+    excluded <- integer()
+    tryCatch(repeat {
+      lines <- readLines(source, n = 50000L, warn = FALSE)
+      if (!length(lines)) break
+      contigs <- sub("\t.*", "", lines)
+      keep <- startsWith(lines, "#") | contigs %in% fai$contig
+      counts <- table(contigs[!keep])
+      for (contig in names(counts)) excluded[contig] <-
+        counts[[contig]] + if (contig %in% names(excluded)) excluded[[contig]] else 0L
+      writeLines(lines[keep], dest)
+    }, finally = {close(source); close(dest)})
+    record <- list(path = if (length(excluded)) scoped else path,
+      sha256 = if (length(excluded)) setup_sha(temp) else identity$gtf_sha256,
+      original_sha256 = identity$gtf_sha256, excluded_gtf_rows = as.list(excluded))
+    if (length(excluded) && !file.rename(temp, scoped)) stop("Cannot publish scoped GTF")
+    atomic_json(record, receipt)
+    record
+  })
+}

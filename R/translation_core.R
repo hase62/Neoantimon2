@@ -91,6 +91,19 @@ translation_apply_map <- function(reference, edits) {
        origin = as.integer(origin), edits = keep)
 }
 
+# Use reference coordinates when testing whether another edit can be reached
+# after an indel. A stop in an inserted segment has no direct reference base.
+translation_reference_reach <- function(origin, edits, end) {
+  right <- max(c(0L, origin[seq_len(min(end, length(origin)))]), na.rm = TRUE)
+  offset <- 0L
+  for (edit in edits) {
+    if (edit$ref_start + offset > end) break
+    right <- max(right, edit$ref_end)
+    offset <- offset + edit$delta
+  }
+  right
+}
+
 translation_frame_state <- function(edits) {
   frame <- 0L; offset <- 0L; changes <- list(); intervals <- list(); open <- NULL
   for (e in edits) {

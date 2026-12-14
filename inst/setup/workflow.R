@@ -66,6 +66,10 @@ internal("scalar_text")(declaration$work_dir, "work_dir")
 work <- path_at(declaration$work_dir, dirname(config_path))
 if (internal("inside_git_worktree")(work))
   stop("work_dir resolves inside a Git worktree: ", work, call. = FALSE)
+if (action %in% c("reopen", "retry-predictions") && !dir.exists(file.path(work, "project"))) {
+  message("An existing project is required for ", action, ": ", work)
+  quit(status = 3L)
+}
 if (!dir.exists(work) && !dir.create(work, recursive = TRUE))
   stop("Cannot create work_dir at ", work, call. = FALSE)
 project_path <- file.path(work, "project")
@@ -98,41 +102,6 @@ if (!is.null(config_core$predictors)) stop("Declare standard predictors in predi
 if (!is.null(config_core$paths)) stop("Use work_dir and YAML-relative input or resource paths")
 resources <- config_core$resources
 config_core$resources <- NULL
-
-# Cache a scoped view for a no-alt genome. The original annotation and
-# out-of-scope catalogs remain bound in provenance. No contig rename occurs.
-scope_gtf <- function(path, fai) {
-  identity <- list(gtf_sha256 = sha(path), contigs = as.list(sort(unique(fai$contig), method = "radix")))
-  prefix <- file.path(work, paste0("annotation-", internal("infra_hash")(identity)))
-  scoped <- paste0(prefix, ".gtf.gz")
-  receipt <- paste0(prefix, ".json")
-  if (file.exists(receipt)) {
-    record <- jsonlite::read_json(receipt)
-    if (!file.exists(record$path) || !identical(record$sha256, sha(record$path))) stop("Scoped GTF hash mismatch")
-    return(record)
-  }
-  temp <- tempfile(".annotation-", tmpdir = work)
-  on.exit(unlink(temp))
-  source <- internal("reference_connection")(path)
-  dest <- gzfile(temp, "wt")
-  excluded <- integer()
-  tryCatch(repeat {
-    lines <- readLines(source, n = 50000L, warn = FALSE)
-    if (!length(lines)) break
-    contigs <- sub("\t.*", "", lines)
-    keep <- startsWith(lines, "#") | contigs %in% fai$contig
-    counts <- table(contigs[!keep])
-    for (contig in names(counts)) excluded[contig] <-
-      counts[[contig]] + if (contig %in% names(excluded)) excluded[[contig]] else 0L
-    writeLines(lines[keep], dest)
-  }, finally = {close(source); close(dest)})
-  record <- list(path = if (length(excluded)) scoped else path,
-    sha256 = if (length(excluded)) sha(temp) else identity$gtf_sha256,
-    original_sha256 = identity$gtf_sha256, excluded_gtf_rows = as.list(excluded))
-  if (length(excluded) && !file.rename(temp, scoped)) stop("Cannot publish scoped GTF")
-  write_json(record, receipt)
-  record
-}
 
 reference_configuration <- function(acquire = FALSE) {
   r <- declaration$reference
@@ -195,7 +164,7 @@ reference_configuration <- function(acquire = FALSE) {
       bound$reference.genome_fai <- list(path = fai_path, required = TRUE,
         version = "GRCh38.p14", source = "Index for user-supplied GRCh38 FASTA")
       if (isTRUE(r$allow_missing_aux_contigs) && !is.null(bound$reference.annotation_gtf)) {
-        scope <- scope_gtf(bound$reference.annotation_gtf$path, fai)
+        scope <- internal("setup_scope_gtf")(bound$reference.annotation_gtf$path, fai, work)
         bound$reference.annotation_gtf$path <- scope$path
         bound$reference.annotation_gtf$checksum <- list(algorithm = "sha256", scope = "file",
           value = scope$sha256)
@@ -430,14 +399,14 @@ tryCatch({
     project <- neo_run(project)
   } else {
     phase <- "EXECUTION_FAILED"
-    if (retry && !dir.exists(project_path)) stop("Retry requires an existing completed project")
     project <- neo_project(path = project_path)
     if (retry) {
       providers <- provider_requests()
       requested <- internal("predictor_policy")(lapply(providers, `[[`, "request"))
       if (!identical(internal("infra_hash")(requested), internal("infra_hash")(project$config$predictors)))
         stop("Predictor declarations changed; use a new work_dir for a different provider or model")
-      project <- declare_project(project$config, project_path)
+      refs <- reference_configuration()
+      project <- declare_project(make_config(refs, providers), project_path)
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }

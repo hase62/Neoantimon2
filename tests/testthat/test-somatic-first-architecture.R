@@ -386,6 +386,8 @@ test_that("unresolved structural normal background retains the actual supporting
   pending <- Filter(function(x) identical(x$status, "BND_GERMLINE_ALLELE_UNRESOLVED"),
     result$hypotheses)
   expect_true(length(pending) > 0L)
+  expect_type(pending[[1L]]$transcript_structure_id, "character")
+  expect_length(pending[[1L]]$transcript_ids, 2L)
   evidence <- pending[[1L]]$germline_unresolved[[1L]]
   expect_identical(evidence$source_record, "normal-sv:3")
   expect_identical(evidence$reason, "UNRESOLVED_SYMBOLIC_ALLELE")

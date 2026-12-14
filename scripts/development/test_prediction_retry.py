@@ -92,6 +92,15 @@ if behavior == "fail":
     assert run("reopen", expected=4)[0]["status"] == "PARTIAL_SUCCESS"
     original = hashes(missing / "project" / "intermediate" / "prediction_runs")
     assert original
+    yaml = missing.parent / "workflow.yaml"
+    saved_yaml = yaml.read_text()
+    changed_yaml = json.loads(saved_yaml)
+    changed_yaml["core"]["resources"]["reference.protein_fasta"]["version"] = "changed"
+    yaml.write_text(json.dumps(changed_yaml))
+    config_changed, calls = run("retry-predictions", "changed-reference", expected=3)
+    assert "Resume identity/fingerprint mismatch" in config_changed["error"]
+    assert not calls and not (missing / "project/intermediate/prediction-retries/changed-reference").exists()
+    yaml.write_text(saved_yaml)
 
     _, run_failed = case("all-failed")
     failed, failures = run_failed("run", expected=4, behavior="fail")
@@ -126,7 +135,8 @@ if behavior == "fail":
     assert new_run("reopen")[0]["status"] == "SUCCESS"
     return {"missing_row_retried_full_allele": len(after[0]["peptides"]),
             "all_failed_retried_alleles": len(recovered_calls), "unsupported_calls": 0,
-            "changed_model_retry_exit": 3, "separate_model_rank_before_after": [2.0, 3.0],
+            "changed_reference_retry_exit": 3, "changed_model_retry_exit": 3,
+            "separate_model_rank_before_after": [2.0, 3.0],
             "original_prediction_files_preserved": True}
 
 

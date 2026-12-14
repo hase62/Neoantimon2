@@ -151,8 +151,10 @@ source_fusion_background <- function(event, structure, rows, audit) {
       if (is.null(gap)) next
       i <- findInterval(pos, gap$start)
       keep <- i > 0L
-      if (any(pos[keep] <= gap$end[i[keep]]))
-        return(list(reason = "BND_GERMLINE_CALLABILITY_GAP"))
+      hits <- unique(i[keep][pos[keep] <= gap$end[i[keep]]])
+      if (length(hits)) return(list(reason = "BND_GERMLINE_CALLABILITY_GAP",
+        germline_unresolved = lapply(hits, function(j) list(input_id = input$summary$input_id,
+          contig = contig, start = gap$start[[j]], end = gap$end[[j]]))))
     }
   }
   fragments <- list(seq_len(structure$left_length),
@@ -171,16 +173,18 @@ source_fusion_background <- function(event, structure, rows, audit) {
       matching <- which(structure$contigs[indices] == variant$contig &
         local >= start & local <= end)
       if (!length(matching)) next
-      if (is.null(edit)) return(list(reason = "BND_GERMLINE_NON_SNP_UNRESOLVED"))
+      held <- function(reason) list(reason = reason, germline_unresolved = list(list(
+        event_id = variant$event_id, contig = variant$contig, start = start, end = end)))
+      if (is.null(edit)) return(held("BND_GERMLINE_NON_SNP_UNRESOLVED"))
       if (!reconstruction_homozygous(variant))
-        return(list(reason = "BND_GERMLINE_HAPLOTYPE_UNRESOLVED"))
+        return(held("BND_GERMLINE_HAPLOTYPE_UNRESOLVED"))
       projected <- translation_project_rows(list(variant), local, strands[[side]])
       # An indel must be wholly internal to a retained fragment. If its edit
       # touches a join or an exon discontinuity the apparent anchor is unsafe.
       if (is.null(projected) || (edit$delta != 0L &&
           (min(matching) == 1L || max(matching) == length(local) ||
             (edit$insertion && length(matching) != 2L))))
-        return(list(reason = "BND_GERMLINE_EDIT_BOUNDARY_UNRESOLVED"))
+        return(held("BND_GERMLINE_EDIT_BOUNDARY_UNRESOLVED"))
       e <- projected[[1L]]
       offset <- indices[[1L]] - 1L
       e$ref_start <- e$ref_start + offset

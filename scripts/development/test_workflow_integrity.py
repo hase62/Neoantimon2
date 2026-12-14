@@ -38,6 +38,13 @@ def main():
     with (out / "normal.vcf.gz").open("wb") as stream:
         subprocess.run(["bgzip", "-c", str(normal)], stdout=stream, check=True)
 
+    missing = out / "missing.yaml"
+    missing.write_text(json.dumps({"work_dir": "absent", "mode": "sequence_only"}))
+    for action, args in (("reopen", ()), ("retry-predictions", ("fresh",))):
+        result = run_cli(repo, out, action, missing, *args, expected=3)
+        assert "An existing project is required" in result.stderr
+        assert not (out / "absent").exists()
+
     signatures = []
     for index in ("tbi", "csi"):
         case = out / index
@@ -96,6 +103,7 @@ def main():
     assert digest(tumor) == original_input
     (out / "verification.json").write_text(json.dumps({
         "source_sample_change_refused": True, "tampered_report_refused": True,
+        "missing_project_left_absent": True,
         "relative_paths_and_offline_cache": True, "tbi_csi_candidates_and_origins_equal": True,
         "repeated_preflight_audit_unchanged": True, "candidates": signatures[0][0],
         "origins": signatures[0][1]

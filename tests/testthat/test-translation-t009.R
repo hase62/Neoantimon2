@@ -252,6 +252,47 @@ test_that("a reached cis deletion changes the stop-loss extension on either stra
   }
 })
 
+test_that("reachable germline indels need a determined haplotype and mapped termination", {
+  fixtures <- list(
+    list(tx = "TF.1", chrom = "chrF", stop = 38L, stop_ref = "T", stop_alt = "C",
+      indel = 40L, ref = "ACCC", alt = "A"),
+    list(tx = "TR.1", chrom = "chrR", stop = 15L, stop_ref = "A", stop_alt = "G",
+      indel = 9L, ref = "CGGG", alt = "C"))
+  for (f in fixtures) {
+    stop <- reconstruction_test_row("stop", f$chrom, f$stop, f$stop_ref,
+      f$stop_alt, side = "LEFT")
+    deletion <- function(side = NULL, both = FALSE) reconstruction_test_row(
+      "normal-distal", f$chrom, f$indel, f$ref, f$alt, role = "germline", side = side, both = both)
+    for (row in list(deletion(both = TRUE), deletion(side = "LEFT"))) {
+      edited <- t009_one(list(stop, row), f$tx)
+      # CAA CCC GGG TAA after the somatic stop loss, with CCC deleted.
+      expect_identical(edited$translation$mutant_protein, "MKPGKPGKPQG")
+      expect_identical(edited$translation$patient_normal_protein, "MKPGKPGKP")
+      expect_identical(edited$germline_event_ids, "normal-distal")
+      expect_identical(edited$somatic_event_ids, "stop")
+    }
+    opposite <- t009_one(list(stop, deletion(side = "RIGHT")), f$tx)
+    expect_identical(opposite$translation$mutant_protein, "MKPGKPGKPQPG")
+    expect_length(opposite$germline_event_ids, 0L)
+    unknown <- t009_one(list(stop, deletion()), f$tx)
+    expect_identical(unknown$translation$reason, "EXTENSION_PHASE_UNRESOLVED")
+    expect_identical(unknown$translation$extension_event_ids, "normal-distal")
+  }
+  stop <- reconstruction_test_row("stop", "chrF", 38L, "T", "C", side = "LEFT")
+  deletion <- reconstruction_test_row("deletion", "chrF", 40L, "ACCC", "A",
+    role = "germline", both = TRUE)
+  # After deleting CCC, the new stop occupies mutant transcript bases
+  # 34--36, but still uses the original reference bases at genomic 47--49.
+  undecided <- reconstruction_test_row("uncertain-stop-base", "chrF", 47L, "T", "C",
+    role = "germline")
+  held <- t009_one(list(stop, deletion, undecided), "TF.1")
+  expect_identical(held$translation$reason, "EXTENSION_PHASE_UNRESOLVED")
+  expect_identical(held$translation$extension_event_ids, "uncertain-stop-base")
+  beyond <- reconstruction_test_row("beyond-stop", "chrF", 51L, "G", "A", role = "germline")
+  expect_identical(t009_one(list(stop, deletion, beyond), "TF.1")$translation$mutant_protein,
+    "MKPGKPGKPQG")
+})
+
 test_that("extension variants outside T008 context are recorded, not ignored", {
   stop <- reconstruction_test_row("stop", "chrF", 38L, "T", "C", side = "LEFT")
   downstream <- reconstruction_test_row("extension", "chrF", 41L, "C", "T",

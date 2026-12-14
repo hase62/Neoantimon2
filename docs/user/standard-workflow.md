@@ -184,9 +184,13 @@ location of the separate attempt artifacts. The original run and its report
 retain their evidence and status. Read the retry status and its result files
 under `project/intermediate/prediction-retries/`. A repeated attempt with the
 same identifier and source reads its saved artifacts. A changed model requires
-a separate analysis. Retry checks the declared provider, model and input
-bindings against the saved project. A changed model identity fails before an
-attempt is opened. Inspect the status JSON to distinguish a failed provider,
+a separate analysis. Retry checks the declared references, provider, model and
+input bindings against the saved project. A changed identity fails before an
+attempt is opened. Use `reopen` to inspect the saved analysis. A peptide-level
+retry would be needed if a batch repeatedly returns partial output, or if
+repeating its successful peptides is impractical due to provider limits or
+cost. Such a retry needs independent subset-score validation and separate raw
+row provenance for each invocation. Inspect the status JSON to distinguish a failed provider,
 partial scores and candidates outside the predictor's supported scope, which
 all return exit code 4. An unsupported candidate requires a compatible
 configuration and analysis. Standard preflight and run use an advisory project lock.
@@ -251,11 +255,14 @@ selected alleles evaluable. Invalid rows, incorrect allele indexes and known
 REF disagreements fail small-variant VCF input validation, including records
 outside the candidate search scope. [VCF 4.3 specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
 
-For stop loss, an explicitly cis somatic in-frame edit wholly projectable
-inside a downstream exon can contribute when translation reaches it. The
-pipeline recalculates the termination position after each admitted edit.
-Unresolved phase, splice-crossing and other edits that cannot be included
-safely retain a translation reason and the related event IDs.
+For stop loss, an in-frame edit wholly projectable inside a downstream exon
+can contribute when translation reaches it. A normal edit enters both
+sequence layers when its genotype confirms both copies or links the selected
+normal haplotype to the tumor event in cis. A cis somatic edit enters the tumor
+layer. The pipeline maps each recalculated stop back to reference coordinates
+before checking downstream edits. Unresolved phase, splice-crossing and
+out-of-frame extension edits retain a translation reason and the related
+event IDs when they affect the translated segment.
 
 ### Patient SNP self comparison
 
@@ -322,6 +329,11 @@ complex paths, unsupported SV types and unresolved pairs remain diagnostics.
 A declared VCF `EVENT` with more than two records stays unresolved as one
 complex event. The reader keeps its records without modeling separate
 fusion candidates from the individual reciprocal pairs.
+An isolated reciprocal pair with exact orientations, compatible transcript
+anchors and a single agreed insertion determines a retained sequence for
+each compatible transcript pair. Where normal evidence blocks a transcript
+pair, the held hypothesis keeps that pair's IDs and the blocking evidence.
+Multi-junction modeling requires the ordered, phased path across junctions.
 SAVANA support values and classifications stay with the original observations.
 [SAVANA VCF fields](https://github.com/cortes-ciriano-lab/savana#somatic-vcf) · [VCF specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
 
