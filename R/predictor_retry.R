@@ -32,7 +32,7 @@ predictor_reusable_batch <- function(prepared, previous, allele) {
 prediction_retry_token <- function(token) {
   scalar_text(token, "retry attempt")
   if (!grepl("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$", token))
-    stop("Retry attempt must be a safe 1–64 character identifier")
+    stop("Retry attempt must be a safe 1\u201364 character identifier")
   token
 }
 
