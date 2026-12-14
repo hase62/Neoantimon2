@@ -144,7 +144,7 @@ test_that("multi-normal phase closure retains transitive and conflicting shared 
     architecture_vcf(name, role, paste("chr1", pos, ".", ref, alt, ".", "PASS", ".",
       "GT:PS", paste(gt, block, sep = ":"), sep = "\t"))
   tumor <- input("tumor", "somatic_vcf", c(4, 40), c("G", "A"), c("C", "G"), "0|1", 101)
-  n1 <- input("normal-1", "germline_vcf", c(6, 40, 42, 45), "A", "G", "0|1",
+  n1 <- input("normal-1", "germline_vcf", c(6, 40, 42, 45), "A", c("G", "G", "<DEL>", "G"), "0|1",
     c(201, 201, 201, 999))
   other <- input("other-normal", "germline_vcf", c(40, 42, 46), "A", "G", "1|0", 201)
   other$sample_id <- "sample-2"
@@ -155,7 +155,7 @@ test_that("multi-normal phase closure retains transitive and conflicting shared 
   for (contradiction in c(FALSE, TRUE)) {
     n2 <- input("normal-2", "germline_vcf", c(7, 42, if (contradiction) 40, 46),
       c("C", rep("A", if (contradiction) 3 else 2)),
-      c("T", rep("G", if (contradiction) 3 else 2)),
+      c("T", "<DEL>", if (contradiction) "G", "G"),
       c("0|1", "0|1", if (contradiction) "1|0", "0|1"),
       c(301, 301, if (contradiction) 301, 999))
     p <- neo_project(samples = subjects, config = cfg, inputs = list(tumor, n1, n2, other))
@@ -173,9 +173,10 @@ test_that("multi-normal phase closure retains transitive and conflicting shared 
     expect_identical(cross(reduced), cross(full))
     expect_identical(cross(reduced)$relation, if (contradiction) "UNKNOWN" else "SAME_HAPLOTYPE")
     expect_equal(sort(unique(vapply(reduced, `[[`, 0L, "pos"))), c(4, 6, 7, 40, 42))
-    marker <- Filter(function(x) x$pos == 42L, reduced)[[1L]]
-    expect_setequal(vapply(marker$event_details_json$source_records, `[[`, "", "input_id"),
-      c("normal-1", "normal-2"))
+    markers <- Filter(function(x) x$pos == 42L, reduced)
+    records <- unlist(lapply(markers, function(x) x$event_details_json$source_records), recursive = FALSE)
+    expect_setequal(vapply(records, `[[`, "", "input_id"), c("normal-1", "normal-2"))
+    expect_true(all(vapply(markers, `[[`, "", "event_type") == "SV"))
   }
 })
 
