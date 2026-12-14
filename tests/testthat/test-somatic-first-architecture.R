@@ -78,6 +78,20 @@ test_that("supported somatic alleles are retained when a neighboring breakpoint 
     origin$peptide_phase_reason == "SOMATIC_ALLELE_UNRESOLVED", na.rm = TRUE))
 })
 
+test_that("an unresolved somatic ALT excluded by GT does not hold the selected ALT", {
+  one <- function(gt) architecture_vcf("tumor", "somatic_vcf",
+    paste0("chr1\t4\t.\tG\tC,<NON_REF>\t.\tPASS\t.\tGT\t", gt))
+  confirmed <- neo_run(architecture_project(list(one("0/1"))))
+  p <- Neoantimon2:::read_runtime_snapshot(confirmed)
+  symbolic <- Filter(function(x) x$alt == "<NON_REF>", p$events)[[1L]]
+  expect_true(symbolic$event_details_json$source_records[[1L]]$genotype_excludes_allele)
+  origins <- neo_origins(confirmed)
+  expect_gt(nrow(origins), 0L)
+  expect_false(any(origins$peptide_phase_reason == "SOMATIC_ALLELE_UNRESOLVED", na.rm = TRUE))
+  unknown <- neo_origins(neo_run(architecture_project(list(one("./.")))))
+  expect_true(any(unknown$peptide_phase_reason == "SOMATIC_ALLELE_UNRESOLVED", na.rm = TRUE))
+})
+
 test_that("mixed normal VCF and legacy table retain candidate-local evidence", {
   tumor <- architecture_vcf("tumor", "somatic_vcf",
     "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1")

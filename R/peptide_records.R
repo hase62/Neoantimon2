@@ -162,7 +162,8 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
   event_index <- stats::setNames(events, vapply(events, `[[`, "", "event_id"))
   deferred_somatic <- Filter(function(row) identical(row$event_role, "somatic") &&
       identical(row$reconstruction_status, "UNSUPPORTED") &&
-      "INCOMPLETE_SOURCE" %in% unlist(row$event_warning_codes), events)
+      any(vapply(row$event_details_json$source_records, function(record)
+        !is.null(record$interpretation) && !isTRUE(record$genotype_excludes_allele), TRUE)), events)
   deferred_somatic <- split(deferred_somatic, vapply(deferred_somatic, `[[`, "", "sample_id"))
   origins <- list(); peptides <- list(); statuses <- list()
   if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]

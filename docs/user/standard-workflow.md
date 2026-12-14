@@ -246,7 +246,8 @@ origins eligible for their usual evaluation. When an unresolved normal
 allele overlaps the translated transcript model, its Origins retain the
 candidate and record `GERMLINE_ALLELE_UNRESOLVED`. The patient WT comparison
 is held. A possibly co-occurring unresolved somatic allele has the reason
-`SOMATIC_ALLELE_UNRESOLVED`. Invalid rows, incorrect allele indexes and known
+`SOMATIC_ALLELE_UNRESOLVED`. A definite GT that excludes the ALT leaves the
+selected alleles evaluable. Invalid rows, incorrect allele indexes and known
 REF disagreements fail small-variant VCF input validation, including records
 outside the candidate search scope. [VCF 4.3 specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
 

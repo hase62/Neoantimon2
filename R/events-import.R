@@ -442,7 +442,12 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
           if (gt$status == "CALLED_NON_DIPLOID") prov$gt_phase_supported <- FALSE
           if (!is.null(plan)) prov$original_record_sha256 <- germline_record_hash(line)
         }
-        if (deferred) prov$interpretation <- reason
+        if (deferred) {
+          prov$interpretation <- reason
+          if (!germline && !gt$status %in% c("GT_ABSENT", "NO_CALL",
+              "PARTIAL_REFERENCE_ONLY", "PARTIAL_WITH_ALT"))
+            prov$genotype_excludes_allele <- !i %in% gt$called_alts
+        }
         prov$header_sources <- as.list(sources)
         prov$normalization <- list(source = list(pos = as.integer(pos), ref = ref, alt = alt),
                                    canonical = normalized[c("pos", "ref", "alt")], changed = normalized$changed)
