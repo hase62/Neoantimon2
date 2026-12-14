@@ -187,6 +187,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         altered_transcript = c(altered[c("sequence", "coordinates", "contigs",
           "coding_start", "junction_nt", "source_resume_nt", "blocks", "junction_basis",
           "novel_nt_intervals", "skipped_reference_coordinates", "retained_start", "status",
+          "germline_edits", "germline_event_ids",
           if (supplied) c("transcript_id", "reference", "comparison") else character())],
           list(reference_identity = bundle$resource_identity,
             reconstruction_policy = "source-reconstruction-v1",
@@ -306,6 +307,8 @@ source_stage_run <- function(project, phase_rows = list()) {
     source_artifacts(project))),
     config = list(version = source_extension_version(),
       parser = "source-provider-adapters-v1",
+      bnd_parser = if (length(source_bnd_inputs(project))) source_bnd_import_version() else NULL,
+      bnd_background = if (background) "diploid-retained-fragment-v2" else NULL,
       reconstruction = "source-reconstruction-v1", orf = "fusion-splice-orf-v1",
       peptides = peptide_policy(project$config$peptides), hla = project$hla),
     dependencies = dependencies)

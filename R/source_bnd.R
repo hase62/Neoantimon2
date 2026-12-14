@@ -213,6 +213,11 @@ source_bnd_rows <- function(input, reference) {
     out
   }
   mate_id <- function(r) if (severus) r$info$MATE_ID else r$info$MATEID
+  group_id <- function(r) {
+    id <- r$info$EVENT
+    if (is.character(id) && length(id) == 1L && nzchar(id) && id != ".") id else ""
+  }
+  group_size <- table(vapply(rows, group_id, ""))
   lapply(rows, function(a) {
     reason <- valid(a)
     if (!is.null(reason)) return(record(a, reason = reason))
@@ -223,6 +228,10 @@ source_bnd_rows <- function(input, reference) {
         is.null(ids[[mate]])) return(record(a, reason = "UNPAIRED_BREAKEND"))
     if (length(ids[[mate]]) != 1L) return(record(a, reason = "AMBIGUOUS_MATE"))
     b <- rows[[ids[[mate]]]]
+    groups <- unique(Filter(nzchar, c(group_id(a), group_id(b))))
+    if (length(groups) > 1L) return(record(a, b, reason = "INCONSISTENT_BREAKEND_EVENT"))
+    if (length(groups) && group_size[[groups[[1L]]]] > 2L)
+      return(record(a, b, reason = "COMPLEX_BREAKEND_EVENT_UNRESOLVED"))
     reason <- valid(b)
     if (!is.null(reason)) return(record(a, b, reason = paste0("MATE_", reason)))
     p <- source_bnd_alt(a$alt, a$ref, severus)

@@ -184,7 +184,7 @@ event_vcf_sample_column <- function(input, header, source = "VCF") {
 }
 
 event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL,
-                            collect_snp = NULL) {
+                            collect_snp = NULL, collect_marker = NULL, discovery_plan = NULL) {
   if (grepl("\\.[bB][cC][fF]$", input$resolved_path))
     stop("BCF input is unsupported for ", input$input_id,
       "; declare a matching VCF with original record provenance")
@@ -308,6 +308,9 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
         }
         if (!length(called_alts)) next
       }
+      marker_blocks <- if (!is.null(collect_marker))
+        germline_phase_blocks(format_values, input$input_id, chrom, line_number)
+      if (!is.null(collect_marker) && !length(marker_blocks)) next
       projected_format <- function(index) {
         if (is.null(raw_format)) return(list())
         out <- list()
@@ -323,7 +326,8 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
       }
       original <- list(chrom = chrom, pos = as.integer(pos), id = fields[["ID"]], ref = ref,
                        alts = as.list(alts), filter = fields[["FILTER"]], qual = fields[["QUAL"]])
-      phase_bridge <- !is.null(plan) && germline_plan_phase_bridge(format_values)
+      phase_bridge <- !is.null(plan) && is.null(plan$phase_markers) &&
+        germline_plan_phase_bridge(format_values)
       for (i in seq_along(alts)) {
         if (!i %in% called_alts) next
         alt <- alts[[i]]
@@ -334,8 +338,12 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
         source_overlap <- in_span
         # Single-base substitutions cannot move. Other alleles must be
         # normalized before excluding them, without assuming a bounded shift.
+        selected_marker <- function(p, r, a)
+          !is.null(plan$phase_markers) &&
+          exists(germline_phase_marker(chrom, p, r, a), plan$phase_markers, inherits = FALSE)
         if (!source_overlap && !phase_bridge && nchar(ref) == 1L &&
-            nchar(alt) == 1L && !deferred) next
+            nchar(alt) == 1L && !deferred && !selected_marker(pos, ref, alt)) next
+        if (!is.null(collect_marker) && deferred) next
         if (deferred) {
           event_validate_ref(reference, chrom, pos, ref)
           sv_end <- if (is.null(info_map$END)) pos + nchar(ref) - 1L else
@@ -370,9 +378,20 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
           # claimed across records until T022 establishes structural semantics.
           normalized$source_assertion <- list(input_id = input$input_id,
             source_record_id = fields[["ID"]], info = info_map)
+        } else if (!is.null(collect_marker) && nchar(ref) == 1L && nchar(alt) == 1L && ref != alt) {
+          # SNP identities cannot slide. Only retained records need a FASTA
+          # lookup during the later event materialization pass.
+          normalized <- list(contig = chrom, pos = as.integer(pos), end = as.integer(pos),
+            ref = ref, alt = alt)
         } else normalized <- event_normalize(reference, chrom, pos, ref, alt)
+        if (!is.null(collect_marker)) {
+          collect_marker(normalized, marker_blocks,
+            germline_plan_overlaps(discovery_plan, chrom, pos, pos + nchar(ref) - 1L))
+          next
+        }
         if (!source_overlap && !phase_bridge &&
-            !germline_plan_overlaps(plan, chrom, normalized$pos, normalized$end)) next
+            !germline_plan_overlaps(plan, chrom, normalized$pos, normalized$end) &&
+            !selected_marker(normalized$pos, normalized$ref, normalized$alt)) next
         prov <- event_source_record(input, "VCF", line_number, original, i, caller,
           fields[["INFO"]], raw_format,
           event_vcf_fields(fields[["INFO"]], info_defs, i, length(alts)), projected_format(i))
@@ -429,6 +448,8 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
     record$summary$materialization <- if (is.null(plan)) "ALL_ASSERTED_ALLELES" else
       "SOMATIC_TRANSCRIPT_AND_PHASE_DEPENDENCIES"
     if (!is.null(plan)) record$dependency_plan <- plan[c("transcripts", "windows", "anchors")]
+    if (!is.null(plan$phase_markers))
+      record$summary$connected_phase_markers <- length(plan$phase_markers)
     record$summary$lookup <- if (is.null(indexed)) list(method = "SOURCE_STREAM") else
       c(list(method = "TABIX_OVERLAP_WITH_SOURCE_AUDIT"), indexed$receipt)
     audit[[input$input_id]] <- record
@@ -839,16 +860,26 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
     late <- vapply(inputs, function(input) input$input_role == "germline_vcf", TRUE)
     inputs <- c(inputs[!late], inputs[late])
   }
-  other_normals <- function(input) {
-    sum(vapply(inputs, function(source) identical(source$sample_id, input$sample_id) &&
-      (startsWith(source$input_role, "germline_") || source$input_role == "canonical_events"), TRUE))
-  }
+  plans <- new.env(hash = TRUE, parent = emptyenv())
   for (input in inputs) {
     current <- integrity_record(input$resolved_path, project$config$checksum, input$integrity$declared)
     if (!identical(current, input$integrity)) stop("Event source changed since project binding: ", input$input_id)
-    plan <- if (scoped && input$input_role == "germline_vcf" &&
-      input$sample_id %in% somatic_samples && other_normals(input) == 1L)
-      germline_plan(bundle, rows, input$sample_id, bnd) else NULL
+  }
+  for (input in inputs) {
+    plan <- NULL
+    sample <- input$sample_id
+    if (scoped && input$input_role == "germline_vcf" && sample %in% somatic_samples) {
+      plan <- plans[[sample]]
+      if (is.null(plan)) {
+        own <- Filter(function(row) identical(row$sample_id, sample), rows)
+        normals <- Filter(function(source) identical(source$sample_id, sample) &&
+          source$input_role == "germline_vcf", inputs)
+        plan <- germline_plan(bundle, own, sample, bnd)
+        if (length(normals) > 1L)
+          plan$phase_markers <- germline_phase_closure(project, normals, reference, plan, own)
+        plans[[sample]] <- plan
+      }
+    }
     parsed <- switch(input$input_role,
       somatic_vcf = event_parse_vcf(project, input, reference),
       germline_vcf = event_parse_vcf(project, input, reference, audit, plan),

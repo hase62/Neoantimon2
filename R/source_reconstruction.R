@@ -152,30 +152,66 @@ source_fusion_background <- function(event, structure, rows, audit) {
         return(list(reason = "BND_GERMLINE_CALLABILITY_GAP"))
     }
   }
+  fragments <- list(seq_len(structure$left_length),
+    seq.int(if (is.null(structure$source_resume_nt)) structure$left_length + 1L else
+      structure$source_resume_nt, length(coordinates)))
+  strands <- c(event$structure$left$strand, event$structure$right$strand)
+  edits <- list()
   for (variant in own) {
     if (is.null(variant$contig) || is.null(variant$pos) || is.null(variant$end)) next
-    at <- which(structure$contigs == variant$contig & coordinates >= variant$pos &
-      coordinates <= variant$end)
-    if (!length(at)) next
-    if (variant$event_type != "SNV")
-      return(list(reason = "BND_GERMLINE_NON_SNP_UNRESOLVED"))
-    if (!reconstruction_homozygous(variant))
-      return(list(reason = "BND_GERMLINE_HAPLOTYPE_UNRESOLVED"))
-    for (i in at) {
-      left <- i <= structure$left_length
-      strand <- if (left) event$structure$left$strand else event$structure$right$strand
-      ref <- if (strand == "-") reconstruction_reverse_complement(variant$ref) else variant$ref
-      alt <- if (strand == "-") reconstruction_reverse_complement(variant$alt) else variant$alt
-      if (substring(structure$sequence, i, i) != ref)
-        return(list(reason = "BND_GERMLINE_REF_MISMATCH"))
-      substring(structure$sequence, i, i) <- alt
+    edit <- reconstruction_edit_core(variant)
+    start <- if (is.null(edit)) variant$pos else edit$start - as.integer(edit$insertion)
+    end <- if (is.null(edit)) variant$end else max(edit$start, edit$end)
+    for (side in seq_along(fragments)) {
+      indices <- fragments[[side]]
+      local <- coordinates[indices]
+      matching <- which(structure$contigs[indices] == variant$contig &
+        local >= start & local <= end)
+      if (!length(matching)) next
+      if (is.null(edit)) return(list(reason = "BND_GERMLINE_NON_SNP_UNRESOLVED"))
+      if (!reconstruction_homozygous(variant))
+        return(list(reason = "BND_GERMLINE_HAPLOTYPE_UNRESOLVED"))
+      projected <- translation_project_rows(list(variant), local, strands[[side]])
+      # An indel must be wholly internal to a retained fragment. If its edit
+      # touches a join or an exon discontinuity the apparent anchor is unsafe.
+      if (is.null(projected) || (edit$delta != 0L &&
+          (min(matching) == 1L || max(matching) == length(local) ||
+            (edit$insertion && length(matching) != 2L))))
+        return(list(reason = "BND_GERMLINE_EDIT_BOUNDARY_UNRESOLVED"))
+      e <- projected[[1L]]
+      offset <- indices[[1L]] - 1L
+      e$ref_start <- e$ref_start + offset
+      e$ref_end <- e$ref_end + offset
+      edits[[length(edits) + 1L]] <- e
     }
-    structure$germline_event_ids <- c(structure$germline_event_ids, list(variant$event_id))
   }
-  start <- structure$coding_start
-  if (length(structure$germline_event_ids) &&
-      substring(structure$sequence, start, start + 2L) != "ATG")
+  if (!length(edits)) return(structure)
+  altered <- translation_apply_map(structure$sequence, edits)
+  if (!identical(altered$status, "COMPLETE"))
+    return(list(reason = if (altered$status == "REFERENCE_ALLELE_MISMATCH")
+      "BND_GERMLINE_REF_MISMATCH" else "BND_GERMLINE_EDIT_CONFLICT"))
+  start <- match(structure$coding_start + 0:2, altered$origin)
+  if (anyNA(start) || any(diff(start) != 1L) ||
+      substring(altered$sequence, start[[1L]], start[[3L]]) != "ATG")
     return(list(reason = "BND_GERMLINE_START_LOST"))
+  shift <- function(cut) cut + sum(vapply(altered$edits,
+    function(e) if (e$ref_end <= cut) e$delta else 0L, 0L))
+  structure$sequence <- altered$sequence
+  structure$coordinates <- coordinates[altered$origin]
+  structure$contigs <- structure$contigs[altered$origin]
+  structure$coding_start <- start[[1L]]
+  structure$left_length <- shift(structure$left_length)
+  if (length(structure$junction_nt))
+    structure$junction_nt <- vapply(structure$junction_nt, shift, 0L)
+  if (length(structure$source_resume_nt))
+    structure$source_resume_nt <- shift(structure$source_resume_nt - 1L) + 1L
+  structure$novel_nt_intervals <- lapply(structure$novel_nt_intervals, function(interval) {
+    interval$start_nt <- shift(interval$start_nt - 1L) + 1L
+    interval$end_nt <- shift(interval$end_nt)
+    interval
+  })
+  structure$germline_event_ids <- as.list(unique(vapply(edits, `[[`, "", "event_id")))
+  structure$germline_edits <- edits
   structure
 }
 

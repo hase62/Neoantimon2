@@ -128,3 +128,115 @@ test_that("retained fusion fragments apply homozygous SNPs on both strands", {
   expect_identical(Neoantimon2:::source_fusion_background(event, structure,
     list(left, right), list())$reason, "BND_GERMLINE_HAPLOTYPE_UNRESOLVED")
 })
+
+test_that("multi-normal phase closure retains transitive and conflicting shared evidence", {
+  skip_if(Sys.which("samtools") == "", "fixture builds a temporary FASTA index")
+  base <- reconstruction_test_project()
+  cfg <- base$config
+  fa <- tempfile(fileext = ".fa")
+  seq <- readLines(cfg$resources$reference.genome_fasta$path)
+  seq[2L] <- paste0(seq[2L], strrep("A", 16L))
+  writeLines(seq, fa)
+  stopifnot(system2("samtools", c("faidx", shQuote(fa))) == 0L)
+  cfg$resources$reference.genome_fasta$path <- fa
+  cfg$resources$reference.genome_fai$path <- paste0(fa, ".fai")
+  input <- function(name, role, pos, ref, alt, gt, block)
+    architecture_vcf(name, role, paste("chr1", pos, ".", ref, alt, ".", "PASS", ".",
+      "GT:PS", paste(gt, block, sep = ":"), sep = "\t"))
+  tumor <- input("tumor", "somatic_vcf", c(4, 40), c("G", "A"), c("C", "G"), "0|1", 101)
+  n1 <- input("normal-1", "germline_vcf", c(6, 40, 42, 45), "A", "G", "0|1",
+    c(201, 201, 201, 999))
+  other <- input("other-normal", "germline_vcf", c(40, 42, 46), "A", "G", "1|0", 201)
+  other$sample_id <- "sample-2"
+  other$vcf_sample_id <- "sample-1"
+  other$binding_reason <- "The same VCF column label is reused by a different synthetic subject"
+  subjects <- data.frame(sample_id = c("sample-1", "sample-2"),
+    patient_id = c("patient-1", "patient-2"))
+  for (contradiction in c(FALSE, TRUE)) {
+    n2 <- input("normal-2", "germline_vcf", c(7, 42, if (contradiction) 40, 46),
+      c("C", rep("A", if (contradiction) 3 else 2)),
+      c("T", rep("G", if (contradiction) 3 else 2)),
+      c("0|1", "0|1", if (contradiction) "1|0", "0|1"),
+      c(301, 301, if (contradiction) 301, 999))
+    p <- neo_project(samples = subjects, config = cfg, inputs = list(tumor, n1, n2, other))
+    read <- function(scoped) Neoantimon2:::phase_resolve_events(
+      Neoantimon2:::event_import_project(p, scoped = scoped))
+    first <- function(rows) Filter(function(x) x$sample_id == "sample-1", rows)
+    full <- first(read(FALSE))
+    all <- read(TRUE)
+    reduced <- first(all)
+    expect_length(Filter(function(x) x$sample_id == "sample-2", all), 3L)
+    cross <- function(rows) {
+      at <- function(pos) Filter(function(x) x$pos == pos, rows)[[1L]]$event_id
+      Neoantimon2:::phase_relative_events(rows, at(4), at(7))
+    }
+    expect_identical(cross(reduced), cross(full))
+    expect_identical(cross(reduced)$relation, if (contradiction) "UNKNOWN" else "SAME_HAPLOTYPE")
+    expect_equal(sort(unique(vapply(reduced, `[[`, 0L, "pos"))), c(4, 6, 7, 40, 42))
+    marker <- Filter(function(x) x$pos == 42L, reduced)[[1L]]
+    expect_setequal(vapply(marker$event_details_json$source_records, `[[`, "", "input_id"),
+      c("normal-1", "normal-2"))
+  }
+})
+
+test_that("retained fragments project internal indels before translating a split sequence", {
+  x <- list(sequence = "ATGAAACCCGGGTTT", left_length = 6L, coding_start = 1L,
+    coordinates = c(1:6, rep(NA_integer_, 3), 10:5), contigs = c(rep("L", 6), rep(NA, 3), rep("R", 6)),
+    junction_nt = c(6L, 9L), source_resume_nt = 10L,
+    novel_nt_intervals = list(list(start_nt = 7L, end_nt = 9L, sequence = "CCC")))
+  event <- list(structure = list(sample_id = "case", left = list(strand = "+"), right = list(strand = "-")))
+  edit <- function(id, contig, start, ref, alt) list(event_id = id, event_role = "germline",
+    sample_id = "case", contig = contig, pos = start, end = start + nchar(ref) - 1L,
+    ref = ref, alt = alt, event_details_json = list(phase_assertions = list(list(genotype_state = "BOTH"))))
+  left <- edit("left-ins", "L", 4L, "A", "AC")
+  right <- edit("right-del", "R", 7L, "AC", "A")
+  out <- Neoantimon2:::source_fusion_background(event, x, list(left, right), list())
+  expect_identical(out$sequence, "ATGACAACCCGGTTT")
+  expect_identical(out$junction_nt, c(7L, 10L))
+  expect_identical(out$source_resume_nt, 11L)
+  expect_identical(out$novel_nt_intervals[[1L]]$start_nt, 8L)
+  expect_identical(out$germline_event_ids, list("left-ins", "right-del"))
+  edge <- edit("edge-del", "R", 9L, "CC", "C")
+  expect_identical(Neoantimon2:::source_fusion_background(event, x, list(edge), list())$reason,
+    "BND_GERMLINE_EDIT_BOUNDARY_UNRESOLVED")
+})
+
+test_that("reciprocal pairs in a multi-breakend EVENT do not create standalone fusions", {
+  path <- testthat::test_path("..", "fixtures", "source", "severus-v15-writer.vcf")
+  lines <- readLines(path)
+  lines[!startsWith(lines, "#")] <- sub("SVTYPE=BND", "SVTYPE=BND;EVENT=compound", lines[!startsWith(lines, "#")], fixed = TRUE)
+  changed <- tempfile(fileext = ".vcf")
+  writeLines(lines, changed)
+  ref <- Neoantimon2:::event_reference_open(Neoantimon2:::reference_bundle(reconstruction_test_project()))
+  on.exit(Neoantimon2:::event_reference_close(ref))
+  observed <- Neoantimon2:::source_bnd_rows(list(input_id = "complex-event",
+    sample_id = "fixture-tumor", vcf_sample_id = "fixture-tumor", version = "1.5",
+    resolved_path = changed, binding_reason = "synthetic"), ref)
+  expect_length(observed, 8L)
+  expect_true(all(vapply(observed, `[[`, "", "observed_status") == "COMPLEX_BREAKEND_EVENT_UNRESOLVED"))
+  expect_true(all(vapply(observed, function(row) length(row$raw_fields) >= 1L, TRUE)))
+})
+
+test_that("SAVANA retained background reaches the hypothesis and linked peptide origins", {
+  input <- list(input_id = "savana", input_role = "somatic_sv_vcf", sample_id = "sample-1",
+    path = normalizePath(testthat::test_path("..", "fixtures", "source", "savana-bnd.vcf"), mustWork = TRUE),
+    vcf_sample_id = "fixture-tumor", binding_reason = "synthetic", version = "fixture-v1")
+  normal <- architecture_vcf("normal", "germline_vcf", c(
+    "chrF\t8\tleft\tC\tCGAA\t.\tPASS\t.\tGT\t1/1",
+    "chrW\t6\tright\tACCC\tA\t.\tPASS\t.\tGT\t1/1"))
+  p <- neo_run(architecture_project(list(input, normal)))
+  result <- Neoantimon2:::source_read(neo_project(path = p$path))
+  h <- Filter(function(x) length(x$altered_transcript$germline_event_ids) == 2L,
+    result$hypotheses)[[1L]]
+  genome <- readLines(testthat::test_path("..", "fixtures", "reconstruction", "genome.fa"))
+  left <- genome[match(">chrF", genome) + 1L]
+  right <- genome[match(">chrW", genome) + 1L]
+  expected <- paste0(substr(left, 1L, 8L), "GAA", substr(left, 9L, 15L),
+    strrep("GCT", 8L), substr(right, 1L, 6L), substring(right, 10L))
+  expect_identical(h$altered_transcript$sequence, expected)
+  expect_identical(h$altered_transcript$junction_nt, c(18L, 42L))
+  observation <- Filter(function(x) x$observation_id %in% h$observation_ids, result$observations)[[1L]]
+  expect_setequal(vapply(observation$raw_fields, function(x) x$fields$ID, ""), c("A", "B"))
+  expect_true(any(vapply(result$origins, function(x) setequal(x$germline_context_ids,
+    h$altered_transcript$germline_event_ids), TRUE)))
+})
