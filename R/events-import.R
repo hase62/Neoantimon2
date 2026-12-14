@@ -343,7 +343,6 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
           exists(germline_phase_marker(chrom, p, r, a), plan$phase_markers, inherits = FALSE)
         if (!source_overlap && !phase_bridge && nchar(ref) == 1L &&
             nchar(alt) == 1L && !deferred && !selected_marker(pos, ref, alt)) next
-        if (!is.null(collect_marker) && deferred) next
         if (deferred) {
           event_validate_ref(reference, chrom, pos, ref)
           sv_end <- if (is.null(info_map$END)) pos + nchar(ref) - 1L else
