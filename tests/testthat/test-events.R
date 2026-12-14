@@ -239,14 +239,19 @@ test_that("separate phase sources retain raw GT and PS without interpretation", 
   expect_setequal(vapply(rows, `[[`, "", "event_role"), c("somatic", "germline"))
 })
 
-test_that("symbolic and BND records defer; star and invalid input fail explicitly", {
+test_that("symbolic, breakend and spanning deletion alleles are deferred", {
   rows <- Neoantimon2:::event_import_project(event_test_project("symbolic.vcf", "somatic_vcf"))
   expect_setequal(vapply(rows, `[[`, "", "event_type"), c("SV", "BND"))
   expect_identical(Filter(function(x) x$event_type == "SV", rows)[[1L]]$sv_type, "DEL")
   expect_true(all(vapply(rows, function(x) x$reconstruction_status == "UNSUPPORTED", TRUE)))
-  cases <- c(star.vcf = "spanning-deletion", bad_ref.vcf = "REF mismatch",
-             alias.vcf = "Contig absent", range.vcf = "outside",
-             bad_allele.vcf = "Unsupported VCF ALT")
+  star <- Neoantimon2:::event_import_project(event_test_project("star.vcf", "somatic_vcf"))
+  expect_identical(star[[1L]]$event_details_json$source_records[[1L]]$interpretation,
+    "UNRESOLVED_SPANNING_DELETION")
+  ambiguous <- Neoantimon2:::event_import_project(event_test_project("bad_allele.vcf", "somatic_vcf"))
+  expect_identical(ambiguous[[1L]]$event_details_json$source_records[[1L]]$interpretation,
+    "AMBIGUOUS_N_ALLELE")
+  cases <- c(bad_ref.vcf = "REF mismatch",
+             alias.vcf = "Contig absent", range.vcf = "outside")
   for (name in names(cases)) {
     p <- event_test_project(name, "somatic_vcf")
     expect_error(Neoantimon2:::event_import_project(p), cases[[name]], info = name)

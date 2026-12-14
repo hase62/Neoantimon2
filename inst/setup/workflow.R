@@ -430,7 +430,16 @@ tryCatch({
     project <- neo_run(project)
   } else {
     phase <- "EXECUTION_FAILED"
+    if (retry && !dir.exists(project_path)) stop("Retry requires an existing completed project")
     project <- neo_project(path = project_path)
+    if (retry) {
+      providers <- provider_requests()
+      requested <- internal("predictor_policy")(lapply(providers, `[[`, "request"))
+      if (!identical(internal("infra_hash")(requested), internal("infra_hash")(project$config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir for a different provider or model")
+      project <- declare_project(project$config, project_path)
+      check_predictors(project$config, providers, smoke = FALSE)
+    }
   }
   results <- neo_results(project)
   origins <- neo_origins(project)

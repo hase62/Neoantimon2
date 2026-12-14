@@ -1,4 +1,4 @@
-patient_snp_self_policy <- function() "observed-diploid-coding-snp-v1"
+patient_snp_self_policy <- function() "observed-diploid-coding-snp-v2-local-gaps"
 
 patient_snp_records <- function(project, input, reference) {
   cols <- c("contig", "pos", "ref", "left", "right", "block", "line")
@@ -6,6 +6,7 @@ patient_snp_records <- function(project, input, reference) {
   chunks <- list()
   buffer <- vector("list", capacity)
   observed <- new.env(parent = emptyenv())
+  gaps <- list()
   n <- 0L
   flush <- function() {
     if (!n) return()
@@ -16,7 +17,7 @@ patient_snp_records <- function(project, input, reference) {
     chunks[[length(chunks) + 1L]] <<- x
     n <<- 0L
   }
-  import <- function(contig, pos, ref, alts, fmt, status, line, filter) {
+  import <- function(contig, pos, ref, alts, fmt, status, line, filter, end, contig_length) {
     genotype <- phase_genotype(fmt$GT, length(alts))
     reason <- if (!filter %in% c("PASS", ".")) "FILTERED_RECORD" else if (!status %in% c("CALLED_REFERENCE", "CALLED_ALT")) status else
       if (status == "CALLED_REFERENCE") "CALLED_REFERENCE" else "IN_SCOPE"
@@ -26,7 +27,15 @@ patient_snp_records <- function(project, input, reference) {
       reason <- "NON_SNP_OR_UNINTERPRETABLE"
     count <- observed[[reason]]
     observed[[reason]] <- if (is.null(count)) 1 else count + 1
-    if (!identical(reason, "IN_SCOPE")) return()
+    if (!identical(reason, "IN_SCOPE")) {
+      if (reason != "CALLED_REFERENCE" || grepl("N", ref, fixed = TRUE)) {
+        span <- if (is.null(end) || identical(end, ".")) NULL else end
+        gaps[[length(gaps) + 1L]] <<- list(contig = contig, start = pos,
+          end = germline_vcf_gap_end(pos, ref, span, contig_length, input$input_id, line),
+          line = line, reason = if (reason == "CALLED_REFERENCE") "AMBIGUOUS_N_ALLELE" else reason)
+      }
+      return()
+    }
     event_validate_ref(reference, contig, pos, ref)
     # PS labels are scoped to this single declared input, sample and contig.
     block <- if (identical(genotype$state, "PHASED") && !is.null(fmt$PS) && fmt$PS != "." &&
@@ -41,20 +50,34 @@ patient_snp_records <- function(project, input, reference) {
   x <- if (length(chunks)) do.call(rbind, chunks) else NULL
   data <- if (is.null(x)) list() else lapply(split(x, x$contig), function(group)
     group[order(group$pos, group$line, method = "radix"), , drop = FALSE])
-  list(index = data, counts = as.list(observed, sorted = TRUE))
+  gaps <- split(gaps, vapply(gaps, `[[`, "", "contig"))
+  list(index = data, counts = as.list(observed, sorted = TRUE), gaps = gaps)
 }
 
-patient_snp_transcripts <- function(bundle, index) {
+patient_snp_transcripts <- function(bundle, index, gaps = list()) {
   ids <- character()
+  coordinates <- union(names(index), names(gaps))
+  coverage <- lapply(gaps, function(items) {
+    first <- vapply(items, `[[`, 0, "start")
+    last <- vapply(items, `[[`, 0, "end")
+    order <- order(first, method = "radix")
+    list(start = first[order], right = cummax(last[order]))
+  })
   reference_gtf(bundle$resources$annotation_gtf$resolved_path, visitor = function(x) {
-    x <- x[x$feature == "CDS" & !is.na(x$transcript_id) & x$seqname %in% names(index),
+    x <- x[x$feature == "CDS" & !is.na(x$transcript_id) & x$seqname %in% coordinates,
            , drop = FALSE]
     for (contig in unique(x$seqname)) {
       spans <- x[x$seqname == contig, , drop = FALSE]
       positions <- index[[contig]]$pos
-      lo <- findInterval(spans$start - 1L, positions)
-      hi <- findInterval(spans$end, positions)
-      ids <<- union(ids, spans$transcript_id[hi > lo])
+      found <- rep(FALSE, nrow(spans))
+      if (length(positions)) found <- findInterval(spans$end, positions) >
+        findInterval(spans$start - 1L, positions)
+      ranges <- coverage[[contig]]
+      if (!is.null(ranges)) {
+        i <- findInterval(spans$end, ranges$start)
+        found[i > 0L] <- found[i > 0L] | ranges$right[i[i > 0L]] >= spans$start[i > 0L]
+      }
+      ids <<- union(ids, spans$transcript_id[found])
     }
   })
   sort(ids, method = "radix")
@@ -114,16 +137,24 @@ patient_snp_sample <- function(project, candidates, input, bundle, reference) {
   peptides <- sort(unique(vapply(candidates, `[[`, "", "ligand_sequence")), method = "radix")
   reference_hits <- peptide_self_search(peptides, bundle$resources$protein_fasta$resolved_path)
   read <- patient_snp_records(project, input, reference)
-  ids <- patient_snp_transcripts(bundle, read$index)
+  ids <- patient_snp_transcripts(bundle, read$index, read$gaps)
   models <- Filter(Negate(is.null), reconstruction_models(bundle, ids))
   hits <- stats::setNames(lapply(peptides, function(s) list()), peptides)
   unresolved <- stats::setNames(as.list(setdiff(ids, names(models))), setdiff(ids, names(models)))
   if (length(unresolved)) unresolved[] <- rep(list("CDS_MODEL_UNRESOLVED"), length(unresolved))
   replaced <- character()
+  local_gaps <- list()
   for (model in models) {
-    translated <- patient_snp_proteins(model, read$index[[model$contig]], reference)
     id <- model$protein_id
     if (!is.na(id)) replaced <- c(replaced, id)
+    gaps <- Filter(function(x) any(model$segments$start <= x$end &
+      model$segments$end >= x$start), read$gaps[[model$contig]])
+    if (length(gaps)) {
+      unresolved[[model$transcript_id]] <- "CODING_SEQUENCE_COVERAGE_UNRESOLVED"
+      local_gaps[[model$transcript_id]] <- gaps
+      next
+    }
+    translated <- patient_snp_proteins(model, read$index[[model$contig]], reference)
     if (!is.null(translated$reason) || is.na(id)) {
       unresolved[[model$transcript_id]] <- if (is.na(id)) "UNBOUND_PROTEIN_ISOFORM" else translated$reason
       next
@@ -148,7 +179,8 @@ patient_snp_sample <- function(project, candidates, input, bundle, reference) {
     hits[[peptide]] <- list(modeled = hits[[peptide]], reference_only_not_edited = retained)
   }
   list(input_id = input$input_id, sample_id = input$sample_id, observed_gt_counts = read$counts,
-    affected_transcripts = as.list(ids), unresolved_transcripts = unresolved, hits = hits,
+    affected_transcripts = as.list(ids), unresolved_transcripts = unresolved,
+    coding_coverage_gaps = local_gaps, hits = hits,
     coverage = "OBSERVED_CODING_SNPS_ONLY_UNOBSERVED_OR_NON_SNP_SEQUENCE_UNVERIFIED")
 }
 

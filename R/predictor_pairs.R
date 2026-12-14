@@ -26,8 +26,8 @@ snv_pair_plan <- function(candidates, origins, events, task) {
     if (!length(snvs)) next
     wt <- origin$wt_peptide_sequence
     mutant <- candidate$ligand_sequence
-    no_call <- identical(origin$wt_comparison_status, "GERMLINE_CALLABILITY_GAP")
-    reason <- if (no_call) "GERMLINE_CALLABILITY_GAP" else
+    no_call <- isTRUE(origin$wt_comparison_status %in% c("GERMLINE_CALLABILITY_GAP", "GERMLINE_ALLELE_UNRESOLVED"))
+    reason <- if (no_call) origin$wt_comparison_status else
       if (length(ids) != 1L) "COMPOUND_SOMATIC_ORIGIN" else
       if (!isTRUE(peptide_phase_resolved(origin$peptide_phase_status)))
         "PEPTIDE_PHASE_UNRESOLVED" else

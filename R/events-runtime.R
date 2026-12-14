@@ -40,6 +40,10 @@ event_stage_fingerprints <- function(project) {
     assembly = project$config$scientific$genome_assembly,
     normalization = "t006-primary-small-variant-v1")
   if (germline_stage_enabled(project)) config$germline_vcf <- germline_vcf_import_version()
+  if (any(vapply(project$inputs, function(x) identical(x$input_role, "somatic_vcf"), TRUE)))
+    config$somatic_vcf <- "deferred-alleles-v1"
+  if (any(vapply(project$inputs, function(x) identical(x$input_role, "germline_snp_table"), TRUE)))
+    config$germline_snp_table <- "normalized-somatic-scope-v1"
   if (length(source_bnd_inputs(project))) config$bnd_import <- source_bnd_import_version()
   inputs <- list(input_fingerprint = project$input_fingerprint)
   indexes <- germline_index_identity(project)

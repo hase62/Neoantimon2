@@ -1,7 +1,7 @@
 source_bnd_inputs <- function(project)
   Filter(function(input) input$input_role == "somatic_sv_vcf", project$inputs)
 
-source_bnd_import_version <- function() "source-bnd-v3-event-group"
+source_bnd_import_version <- function() "source-bnd-v4-allele-syntax"
 
 source_bnd_stage_run <- function(project) {
   inputs <- source_bnd_inputs(project)

@@ -184,7 +184,12 @@ location of the separate attempt artifacts. The original run and its report
 retain their evidence and status. Read the retry status and its result files
 under `project/intermediate/prediction-retries/`. A repeated attempt with the
 same identifier and source reads its saved artifacts. A changed model requires
-a separate analysis. Standard preflight and run use an advisory project lock.
+a separate analysis. Retry checks the declared provider, model and input
+bindings against the saved project. A changed model identity fails before an
+attempt is opened. Inspect the status JSON to distinguish a failed provider,
+partial scores and candidates outside the predictor's supported scope, which
+all return exit code 4. An unsupported candidate requires a compatible
+configuration and analysis. Standard preflight and run use an advisory project lock.
 On shared storage, the writer uses both a kernel lock and a guard directory
 created atomically in the shared filesystem. The
 [shared run-lock probe](../../scripts/development/check_shared_run_lock.R)
@@ -224,11 +229,32 @@ VCF with its provenance. For multiple normal VCFs on one sample, a separate
 stream pass discovers shared markers and phase block connections. The
 materialization pass keeps required regions and connected evidence, including
 markers outside affected transcript windows. Source-local PS labels remain
-independent until linked by evidence. Non-VCF normal inputs retain their
-existing format-specific processing. A germline-only project keeps its existing
+independent until linked by evidence. A legacy germline SNP table in a mixed
+VCF/table run is scoped after allele normalization. Table observations retain
+their genotype-unknown provenance and cannot supply a phase block. Other
+non-VCF normal inputs use their format-specific readers. A germline-only project keeps its existing
 standalone event inventory. The audit reports which mode it used.
 Use `neo_events()` for retained materialized events and the germline audit
 for the total input record and asserted allele counts.
+
+Called ambiguous sequence (`N`), spanning deletions (`*`), symbolic alleles
+and single breakends are legal VCF observations. The importer records their
+unresolved interpretation and the original line and ALT index. A symbolic
+record uses its declared `END` when projecting the affected span. A paired
+breakend can affect either anchored side. Out-of-scope records leave unrelated
+origins eligible for their usual evaluation. When an unresolved normal
+allele overlaps the translated transcript model, its Origins retain the
+candidate and record `GERMLINE_ALLELE_UNRESOLVED`. The patient WT comparison
+is held. A possibly co-occurring unresolved somatic allele has the reason
+`SOMATIC_ALLELE_UNRESOLVED`. Invalid rows, incorrect allele indexes and known
+REF disagreements fail small-variant VCF input validation, including records
+outside the candidate search scope. [VCF 4.3 specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
+
+For stop loss, an explicitly cis somatic in-frame edit wholly projectable
+inside a downstream exon can contribute when translation reaches it. The
+pipeline recalculates the termination position after each admitted edit.
+Unresolved phase, splice-crossing and other edits that cannot be included
+safely retain a translation reason and the related event IDs.
 
 ### Patient SNP self comparison
 
@@ -243,7 +269,10 @@ same-Origin WT and Native decisions unchanged.
 
 The optional comparison reports matches across modeled phase states, possible
 phase-dependent matches, and reference hits lost from modeled copies.
-Isoforms and states outside CDS, genotype or phase coverage are recorded.
+An explicit no-call, filtered or non-SNP record that overlaps a coding region
+marks that isoform as unresolved for this comparison, with its source rows in
+`coding_coverage_gaps`. An absent site is outside the evidence supplied by
+the VCF. Isoforms and states outside CDS, genotype or phase coverage are recorded.
 Unobserved sequence and non-SNP differences limit interpretation of a
 negative result. Normal-germline inputs and patient comparison artifacts
 belong in the private run directory.

@@ -127,22 +127,34 @@ source_bnd_rows <- function(input, reference) {
   provider <- if (severus) "Severus" else if (savana) "SAVANA" else "paired_breakend_vcf"
   hash <- digest::digest(file = input$resolved_path, algo = "sha256", serialize = FALSE)
   rows <- lapply(seq_along(lines)[seq_along(lines) > h], function(i) {
-    f <- strsplit(lines[[i]], "\t", fixed = TRUE)[[1L]]
-    if (length(f) != length(header) || any(!nzchar(f))) stop("Malformed SV VCF row ", i)
+    fail <- function(reason) stop(reason, " for input ", input$input_id,
+      " at line ", i, call. = FALSE)
+    f <- stringi::stri_split_fixed(lines[[i]], "\t", omit_empty = FALSE)[[1L]]
+    if (length(f) != length(header) || any(!nzchar(f))) fail("Malformed SV VCF row")
+    if (!grepl("^[0-9]+$", f[[2L]]) || is.na(suppressWarnings(as.integer(f[[2L]]))))
+      fail("Invalid SV VCF POS")
+    if (!grepl("^[ACGTNacgtn]+$", f[[4L]])) fail("Malformed SV VCF REF")
+    alts <- stringi::stri_split_fixed(f[[5L]], ",", omit_empty = FALSE)[[1L]]
+    forms <- vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
+    if ("INVALID" %in% forms || ("NO_ALT" %in% forms && length(forms) != 1L))
+      fail("Malformed SV VCF ALT")
     info <- event_vcf_info_map(f[[8L]])
     format <- if (is.na(column)) NULL else event_vcf_format(list(keys = f[[9L]],
       sample = f[[column]]))
     gt <- format$GT
+    germline_vcf_gt(gt, if (identical(forms, "NO_ALT")) 0L else length(forms),
+      input$input_id, i, "SV")
     list(line = i, contig = f[[1L]], pos = suppressWarnings(as.integer(f[[2L]])),
       id = f[[3L]], ref = f[[4L]], alt = f[[5L]], filter = f[[7L]], info = info,
-      gt = gt, format = format, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
+      forms = forms, gt = gt, format = format, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
   })
   ids <- split(seq_along(rows), vapply(rows, `[[`, "", "id"))
   valid <- function(r) {
     type <- if (is.null(r$info$SVTYPE)) r$info$SV_TYPE else r$info$SVTYPE
-    if (startsWith(r$alt, ".") || endsWith(r$alt, "."))
+    if (length(r$forms) > 1L) return("MULTIALLELIC_BREAKEND_UNRESOLVED")
+    if (identical(r$forms, "SINGLE_BREAKEND"))
       return("UNPAIRED_BREAKEND")
-    if (grepl("^<", r$alt) || (!is.null(type) && !identical(type, "BND")))
+    if (!identical(r$forms, "BREAKEND") || (!is.null(type) && !identical(type, "BND")))
       return("UNSUPPORTED_SV_TYPE")
     if (r$filter != "PASS") return("FILTER_EXCLUDED")
     if (!is.null(r$info$IMPRECISE) || any(vapply(r$info[c("CIPOS", "CIEND")],
@@ -170,6 +182,7 @@ source_bnd_rows <- function(input, reference) {
     }
     if (is.na(r$pos) || r$pos < if (severus) 0L else 1L)
       return("INVALID_REFERENCE_ANCHOR")
+    if (!severus && identical(r$ref, "N")) return("UNRESOLVED_REFERENCE_ANCHOR")
     if (!grepl(if (severus) "^[ACGTN]$" else "^[ACGT]$", r$ref))
       return("INVALID_REFERENCE_ANCHOR")
     contig <- match(r$contig, reference$fai$contig)

@@ -40,7 +40,8 @@ peptide_origin <- function(p, context, project, events, contract = phase_window_
   wt <- p$normal_correspondence
   sequence_ref <- paste0("intermediate/translation_resolution.rds#", context$translation$translation_id)
   phase <- p$provenance$peptide_phase
-  no_call <- identical(wt$status, "GERMLINE_CALLABILITY_GAP")
+  no_call <- isTRUE(wt$status %in% c("GERMLINE_CALLABILITY_GAP", "GERMLINE_ALLELE_UNRESOLVED"))
+  unresolved_somatic <- identical(phase$reason, "SOMATIC_ALLELE_UNRESOLVED")
   values <- list(schema_version = contract$peptide_version, analysis_id = project$analysis_id,
     patient_id = ct$self_subject_id, sample_id = context$sample_id, origin_id = id,
     sample_peptide_id = sample_key, peptide_key = key, peptide_sequence = p$peptide_sequence,
@@ -70,7 +71,8 @@ peptide_origin <- function(p, context, project, events, contract = phase_window_
       p$peptide_end_aa + 1L, min(nchar(source), p$peptide_end_aa + 5L)) else NULL,
     mutant_sequence_ref = sequence_ref, normal_sequence_ref = if (no_call) NULL else sequence_ref,
     haplotype_id = haplotype, phase_status = context$phase_state,
-    sequence_certainty = if (no_call) "GERMLINE_CALLABILITY_GAP" else "T009_DETERMINISTIC",
+    sequence_certainty = if (unresolved_somatic) phase$reason else if (no_call) wt$status else
+      "T009_DETERMINISTIC",
     translation_status = context$translation$status,
     peptide_phase_status = phase$status, peptide_phase_reason = phase$reason,
     phase_causal_event_ids = phase$causal_event_ids,
@@ -78,7 +80,7 @@ peptide_origin <- function(p, context, project, events, contract = phase_window_
     phase_context = context$phase_context,
     isoform_source = "BOUND_REFERENCE", origin_validity = "VALID",
     origin_evidence_status = "NOT_EVALUATED",
-    origin_warning_codes = if (no_call || identical(peptide_phase_condition(context)$status,
+    origin_warning_codes = if (no_call || unresolved_somatic || identical(peptide_phase_condition(context)$status,
       "CONDITIONAL")) list("PHASE_UNCERTAIN") else list(),
     origin_evaluation_ref = paste0("intermediate/peptide_candidates.rds#", id),
     analysis_context = ct$context_id, source_protein_id = context$protein_id,
@@ -158,19 +160,58 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
   contract <- phase_window_contract()
   policy <- peptide_policy(project$config$peptides)
   event_index <- stats::setNames(events, vapply(events, `[[`, "", "event_id"))
+  deferred_somatic <- Filter(function(row) identical(row$event_role, "somatic") &&
+      identical(row$reconstruction_status, "UNSUPPORTED") &&
+      "INCOMPLETE_SOURCE" %in% unlist(row$event_warning_codes), events)
+  deferred_somatic <- split(deferred_somatic, vapply(deferred_somatic, `[[`, "", "sample_id"))
   origins <- list(); peptides <- list(); statuses <- list()
   if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
   for (context in contexts) {
     generated <- peptide_enumerate(context, policy, event_index)
     gaps <- germline_vcf_transcript_gaps(germline_audit, context)
-    if (length(gaps)) {
+    exons <- context$translation$spec$exon_segments
+    has_exons <- !is.null(exons) && nrow(exons) > 0L
+    boundaries <- if (has_exons) phase_window_splice_boundaries(exons)
+    starts <- c(exons$start, boundaries - 1L)
+    ends <- c(exons$end, boundaries + 2L)
+    unresolved <- if (length(germline_audit) && has_exons)
+      germline_vcf_unresolved(germline_audit, context$sample_id, context$contig,
+        starts, ends)
+    if (length(gaps) || length(unresolved)) {
+      reason <- if (length(unresolved)) "GERMLINE_ALLELE_UNRESOLVED" else "GERMLINE_CALLABILITY_GAP"
       generated$provenance$germline_callability <- gaps
+      generated$provenance$germline_unresolved <- unresolved
       generated$peptides <- lapply(generated$peptides, function(p) {
-        p$normal_correspondence <- list(status = "GERMLINE_CALLABILITY_GAP",
+        p$normal_correspondence <- list(status = reason,
           sequence = NULL, sequence_comparison = "UNRESOLVED")
         p$provenance$germline_callability <- gaps
+        p$provenance$germline_unresolved <- unresolved
         p$provenance$peptide_phase$status <- "undetermined"
-        p$provenance$peptide_phase$reason <- "GERMLINE_CALLABILITY_GAP"
+        p$provenance$peptide_phase$reason <- reason
+        if (length(unresolved)) p$provenance$peptide_phase$unresolved_event_ids <- as.list(
+          sort(unique(c(unlist(p$provenance$peptide_phase$unresolved_event_ids),
+            vapply(unresolved, `[[`, "", "event_id"))), method = "radix"))
+        p
+      })
+    }
+    uncertain <- Filter(function(row) {
+      local <- identical(row$contig, context$contig) && any(starts <= row$end & ends >= row$pos)
+      remote <- identical(row$mate_contig, context$contig) &&
+        any(starts <= row$mate_pos & ends >= row$mate_pos)
+      if (!local && !remote) return(FALSE)
+      relations <- vapply(context$somatic_event_ids, function(id)
+        phase_relative_events(events, row$event_id, id)$relation, "")
+      !length(relations) || any(relations != "OPPOSITE_HAPLOTYPE")
+    }, deferred_somatic[[context$sample_id]])
+    if (length(uncertain)) {
+      ids <- as.list(vapply(uncertain, `[[`, "", "event_id"))
+      generated$provenance$somatic_unresolved <- ids
+      generated$peptides <- lapply(generated$peptides, function(p) {
+        p$provenance$somatic_unresolved <- ids
+        p$provenance$peptide_phase$status <- "undetermined"
+        p$provenance$peptide_phase$reason <- "SOMATIC_ALLELE_UNRESOLVED"
+        p$provenance$peptide_phase$unresolved_event_ids <- as.list(sort(unique(c(
+          unlist(p$provenance$peptide_phase$unresolved_event_ids), unlist(ids))), method = "radix"))
         p
       })
     }

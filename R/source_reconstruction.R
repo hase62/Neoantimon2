@@ -143,6 +143,9 @@ source_fusion_background <- function(event, structure, rows, audit) {
   coordinates <- structure$coordinates
   for (contig in unique(stats::na.omit(structure$contigs))) {
     pos <- coordinates[which(structure$contigs == contig)]
+    unresolved <- germline_vcf_unresolved(own_audit, sample, contig, pos, pos)
+    if (length(unresolved))
+      return(list(reason = "BND_GERMLINE_ALLELE_UNRESOLVED", germline_unresolved = unresolved))
     for (input in own_audit) {
       gap <- input$gaps[[contig]]
       if (is.null(gap)) next

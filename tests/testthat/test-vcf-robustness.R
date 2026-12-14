@@ -71,12 +71,14 @@ test_that('germline GT selection and somatic source assertions retain their sepa
   expect_length(no_gt,2L)
   for (gt in c('1/3','99999999999999999999'))
     expect_error(vcf_robust_parse(vcf_robust_write(paste0('chrT\t2\t.\tA\tC,G\t.\tPASS\t.\tGT\t',gt),sample='S1'),role='germline_vcf'), 'germline GT|Germline GT')
-  for (case in list(c('0/0','UNPHASED','ABSENT'),c('.','MISSING','UNKNOWN'),c('0/3','INVALID_INDEX','UNKNOWN'))) {
+  for (case in list(c('0/0','UNPHASED','ABSENT'),c('.','MISSING','UNKNOWN'))) {
     rows <- vcf_robust_parse(vcf_robust_write(paste0('chrT\t2\t.\tA\tC\t.\tPASS\t.\tGT\t',case[1]),sample='S1'))
     expect_length(rows,1L)
     a <- Neoantimon2:::phase_source_assertions(rows[[1]],vcf_robust_source(rows[[1]]))[[1L]]
     expect_identical(a$status,case[2]); expect_identical(a$genotype_state,case[3])
   }
+  expect_error(vcf_robust_parse(vcf_robust_write('chrT\t2\t.\tA\tC\t.\tPASS\t.\tGT\t0/3',
+    sample='S1')), 'Somatic GT allele index exceeds ALT count')
 })
 
 test_that('valid omitted trailing FORMAT fields remain explicitly missing', {
@@ -116,9 +118,10 @@ test_that('header structure, POS spelling and authoritative sample bindings fail
 })
 
 test_that('unsupported sequence syntax and reference discrepancies are explicit rejections', {
-  for (alt in c('*','<NON_REF>bad','N','.','A,,C'))
+  for (alt in c('<NON_REF>bad','A,,C'))
     expect_error(vcf_robust_parse(vcf_robust_write(paste('chrT',2,'.','A',alt,'.','PASS','.',sep='\t'))),'unsupported|Unsupported|Malformed')
   expect_error(vcf_robust_parse(vcf_robust_write('chrT\t2\t.\tC\tG\t.\tPASS\t.')),'REF mismatch')
+  expect_length(vcf_robust_parse(vcf_robust_write('chrT\t2\t.\tA\t.\t.\tPASS\t.')), 0L)
   expect_error(vcf_robust_parse(vcf_robust_write('T\t2\t.\tA\tC\t.\tPASS\t.')),'Contig absent')
   expect_error(vcf_robust_parse(vcf_robust_write(meta='##reference=GRCh37')),'contradicts selected reference')
   expect_error(vcf_robust_parse(vcf_robust_write(meta='##contig=<ID=chrT,length=999>')),'contig length mismatch')

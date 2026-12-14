@@ -115,6 +115,7 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
       item$patient_snp_self <- list(coverage = sample$coverage, input_id = sample$input_id,
         observed_gt_counts = sample$observed_gt_counts,
         unresolved_transcripts = sample$unresolved_transcripts,
+        coding_coverage_gaps = sample$coding_coverage_gaps,
         comparison = sample$hits[[row$peptide_sequence]])
       item
     })

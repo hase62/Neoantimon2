@@ -217,9 +217,8 @@ reconstruction_layer <- function(model, reference, rows) {
   list(status = "COMPLETE", cds = paste0(sequences, collapse = ""), edits = projected)
 }
 
-# Bounded stop-loss repair: only length-preserving, explicitly cis somatic
-# substitutions that translation actually reaches are admitted. Unresolved,
-# opposing, complex and germline extension peers remain under the T009 guard.
+# Admit explicitly cis, exon-projectable somatic edits as translation reaches
+# them. Recompute the stop on the edited transcript before each next edit.
 reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) {
   if (!is.null(ref$reason) || model$incomplete || model$contig == "chrM" ||
       !nrow(model$stop_segments)) return(group)
@@ -242,38 +241,44 @@ reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) 
   candidates <- Filter(function(x) {
     if (!identical(x$contig, model$contig) ||
         !identical(x$sample_id, group[[1L]]$sample_id) ||
-        !identical(x$event_role, "somatic") || !substitution(x)) return(FALSE)
+        !identical(x$event_role, "somatic")) return(FALSE)
     e <- reconstruction_edit_core(x)
-    pos <- match(seq.int(e$start, e$end), ex)
-    !anyNA(pos) && all(pos > max(stop_pos)) &&
+    projected <- translation_project_rows(list(x), ex, model$strand)
+    !is.null(e) && e$delta %% 3L == 0L && length(projected) == 1L &&
+      projected[[1L]]$ref_start > max(stop_pos) &&
       identical(reconstruction_project_edit(e, model$exons)$status, "PROJECTED")
   }, rows)
+  if (!length(candidates)) return(group)
+  positions <- vapply(candidates, function(x)
+    translation_project_rows(list(x), ex, model$strand)[[1L]]$ref_start, 0L)
+  ord <- order(positions, vapply(candidates, `[[`, "", "event_id"), method = "radix")
+  candidates <- candidates[ord]
+  positions <- positions[ord]
   repeat {
     combined <- reconstruction_tumor_rows(normal_rows, group)
     if (combined$status != "COMPLETE") return(group)
-    tumor <- reconstruction_layer(tx_model, tx_ref, combined$rows)
+    edits <- translation_project_rows(combined$rows, ex, model$strand)
+    if (is.null(edits)) return(group)
+    tumor <- translation_apply_map(ref$transcript, edits)
     if (tumor$status != "COMPLETE" ||
-        substring(tumor$cds, min(stop_pos), max(stop_pos)) %in% c("TAA","TAG","TGA"))
+        substring(tumor$sequence, min(stop_pos), max(stop_pos)) %in% c("TAA","TAG","TGA"))
       return(group)
-    start <- min(cds); count <- (nchar(tumor$cds) - start + 1L) %/% 3L
-    if (count < 1L || substring(tumor$cds, start, start+2L) != "ATG") return(group)
-    protein <- reconstruction_translate(substring(tumor$cds, start, start+count*3L-1L))
+    start <- min(cds); count <- (nchar(tumor$sequence) - start + 1L) %/% 3L
+    if (count < 1L || substring(tumor$sequence, start, start + 2L) != "ATG") return(group)
+    protein <- reconstruction_translate(substring(tumor$sequence, start, start + count * 3L - 1L))
+    if (is.null(protein)) return(group)
     first_stop <- regexpr("*", protein, fixed=TRUE)[[1L]]
-    end <- if (first_stop > 0L) start + first_stop*3L-1L else nchar(tumor$cds)
+    end <- if (first_stop > 0L) max(tumor$origin[seq_len(start + first_stop * 3L - 1L)],
+      na.rm = TRUE) else length(ex)
+    already <- vapply(group, `[[`, "", "event_id")
+    eligible <- which(positions <= end & !vapply(candidates, `[[`, "", "event_id") %in% already)
     admitted <- Filter(function(x) {
-      if (x$event_id %in% vapply(group, `[[`, "", "event_id")) return(FALSE)
-      e <- reconstruction_edit_core(x); pos <- match(seq.int(e$start, e$end), ex)
-      all(pos <= end) && all(vapply(group, function(anchor)
+      all(vapply(group, function(anchor)
         identical(phase_relative_events(rows, anchor$event_id, x$event_id)$relation,
           "SAME_HAPLOTYPE"), TRUE))
-    }, candidates)
+    }, candidates[eligible])
     if (!length(admitted)) return(group)
-    # Pairwise consistency is mandatory; do not close a contradictory phase graph.
-    pair <- c(group, admitted)
-    for (a in pair) for (b in pair) if (a$event_id != b$event_id &&
-      !identical(phase_relative_events(rows,a$event_id,b$event_id)$relation,
-        "SAME_HAPLOTYPE")) return(group)
-    group <- pair
+    group <- c(group, admitted[1L])
   }
 }
 

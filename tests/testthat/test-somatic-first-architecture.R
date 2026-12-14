@@ -14,6 +14,97 @@ architecture_project <- function(inputs, patient_snp_self = NULL) {
     hla = list("patient-1" = "HLA-A*02:01"))
 }
 
+test_that("legal deferred VCF alleles hold only dependent origins and retain source records", {
+  tumor <- architecture_vcf("tumor", "somatic_vcf", c(
+    "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1",
+    "chrF\t4\t.\tA\tC\t.\tPASS\t.\tGT\t0/1"))
+  off <- architecture_vcf("outside", "germline_vcf", c(
+    "chrD\t4\t.\tN\tC\t.\tPASS\t.\tGT\t1/1",
+    "chrD\t5\t.\tA\t*\t.\tPASS\t.\tGT\t1/1",
+    "chrD\t6\t.\tA\t<NON_REF>\t.\tPASS\tEND=9\tGT\t0/0",
+    "chrD\t6\t.\tA\tA.\t.\tPASS\tSVTYPE=BND\tGT\t1/1"))
+  base <- neo_run(architecture_project(list(tumor, off)))
+  expect_true(all(!is.na(neo_origins(base)$wt_peptide_sequence)))
+  expect_identical(Neoantimon2:::germline_stage_read(base)$outside$summary$materialized_alleles, 0L)
+
+  inside <- architecture_vcf("inside", "germline_vcf", c(
+    "chr1\t5\t.\tA\tN\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t6\t.\tA\tG,*\t.\tPASS\t.\tGT\t1/2",
+    "chr1\t7\t.\tC\t<DEL>\t.\tPASS\tEND=8\tGT\t1/1",
+    "chrD\t4\t.\tA\tA]chr1:8]\t.\tPASS\tSVTYPE=BND\tGT\t1/1"))
+  p <- neo_run(architecture_project(list(tumor, off, inside)))
+  observed <- neo_origins(neo_project(path = p$path))
+  affected <- observed[observed$transcript_id == "TA", , drop = FALSE]
+  unaffected <- observed[observed$transcript_id == "TF", , drop = FALSE]
+  expect_gt(nrow(affected), 0L)
+  expect_gt(nrow(unaffected), 0L)
+  expect_true(all(affected$peptide_phase_reason == "GERMLINE_ALLELE_UNRESOLVED"))
+  expect_true(all(is.na(affected$wt_peptide_sequence)))
+  expect_true(all(!is.na(unaffected$wt_peptide_sequence)))
+  audit <- Neoantimon2:::germline_stage_read(p)$inside
+  expect_setequal(vapply(audit$unresolved$chr1, `[[`, "", "reason"),
+    c("AMBIGUOUS_N_ALLELE", "UNRESOLVED_SPANNING_DELETION",
+      "UNRESOLVED_SYMBOLIC_ALLELE", "UNRESOLVED_BREAKEND_ALLELE"))
+  star <- Filter(function(x) x$reason == "UNRESOLVED_SPANNING_DELETION", audit$unresolved$chr1)
+  expect_identical(star[[1L]]$selected_alt_index, 2L)
+  expect_identical(star[[1L]]$source_record, "inside:4")
+})
+
+test_that("out-of-scope corrupt VCF rows still fail before publishing candidates", {
+  tumor <- architecture_vcf("tumor", "somatic_vcf",
+    "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1")
+  invalid <- c("chrD\t4\t.\tA\tA]chr1:8[\t.\tPASS\t.\tGT\t1/1",
+    "chrD\t4\t.\tG\tC\t.\tPASS\t.\tGT\t1/1",
+    "chrD\t4\t.\tA\tC,*\t.\tPASS\t.\tGT\t0/3")
+  reasons <- c("Unsupported VCF ALT syntax", "REF mismatch", "allele index exceeds ALT count")
+  for (i in seq_along(invalid)) {
+    bad <- architecture_vcf("damaged-normal", "germline_vcf", invalid[[i]])
+    p <- Neoantimon2:::initialize_run(architecture_project(list(tumor, bad)))
+    expect_error(neo_run(p), paste0(reasons[[i]], ".*damaged-normal at line 3"))
+    expect_identical(Neoantimon2:::read_manifest(p$path)$status, "FAILED")
+  }
+})
+
+test_that("supported somatic alleles are retained when a neighboring breakpoint is unresolved", {
+  tumor <- architecture_vcf("tumor", "somatic_vcf", c(
+    "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t7\t.\tC\t.C\t.\tPASS\tSVTYPE=BND\tGT\t0/1",
+    "chrF\t4\t.\tA\tC\t.\tPASS\t.\tGT\t0/1"))
+  p <- neo_run(architecture_project(list(tumor)))
+  origin <- neo_origins(p)
+  expect_true(any(origin$transcript_id == "TA" &
+    origin$peptide_phase_reason == "SOMATIC_ALLELE_UNRESOLVED", na.rm = TRUE))
+  expect_false(any(origin$transcript_id == "TF" &
+    origin$peptide_phase_reason == "SOMATIC_ALLELE_UNRESOLVED", na.rm = TRUE))
+})
+
+test_that("mixed normal VCF and legacy table retain candidate-local evidence", {
+  tumor <- architecture_vcf("tumor", "somatic_vcf",
+    "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1")
+  normal <- architecture_vcf("normal", "germline_vcf",
+    "chr1\t6\t.\tA\tG\t.\tPASS\t.\tGT\t1/1")
+  path <- tempfile(fileext = ".tsv")
+  writeLines(c("CHROM\tPOS\tREF\tALT", "chr1\t6\tA\tG", "chrD\t4\tA\tC"), path)
+  table <- list(input_id = "legacy", input_role = "germline_snp_table", sample_id = "sample-1",
+    path = path)
+  p <- architecture_project(list(tumor, normal, table))
+  full <- Neoantimon2:::event_import_project(p)
+  scoped <- Neoantimon2:::event_import_project(p, scoped = TRUE)
+  expect_length(full, length(scoped) + 1L)
+  comparable <- lapply(scoped, function(x) {
+    x$event_details_json$source_records <- lapply(x$event_details_json$source_records, function(r) {
+      r$original_record_sha256 <- NULL
+      r
+    })
+    x
+  })
+  expect_identical(Filter(function(x) x$contig == "chr1", full), comparable)
+  source <- Filter(function(x) x$event_role == "germline", scoped)[[1L]]$event_details_json$source_records
+  expect_setequal(vapply(source, `[[`, "", "input_id"), c("legacy", "normal"))
+  expect_identical(source[[which(vapply(source, `[[`, "", "input_id") == "legacy")]]$genotype_status,
+    "UNKNOWN_NO_SAMPLE_GT")
+})
+
 test_that("somatic-first import keeps local evidence and counts without materializing off-target SNPs", {
   tumor <- architecture_vcf("tumor", "somatic_vcf", "chr1\t4\t.\tG\tC\t.\tPASS\t.\tGT\t0/1")
   normal <- architecture_vcf("normal", "germline_vcf", c(
@@ -57,6 +148,34 @@ test_that("optional patient SNP comparison reaches unrelated genes and OFF prese
   expect_null(neo_explain(off, peptide = "MQP")$candidates[[1L]]$patient_snp_self)
   p <- neo_project(path = on$path)
   expect_identical(neo_explain(p, peptide = "MQP")$candidates[[1L]]$patient_snp_self, view)
+})
+
+test_that("personalized SNP hits distinguish phase, monoallelic loss, biallelic loss and gaps", {
+  evaluate <- function(alt, records) {
+    tumor <- architecture_vcf("tumor", "somatic_vcf",
+      paste0("chr1\t4\t.\tG\t", alt, "\t.\tPASS\t.\tGT\t0/1"))
+    normal <- architecture_vcf("normal", "germline_vcf", records)
+    p <- neo_run(architecture_project(list(tumor, normal), TRUE))
+    peptide <- if (alt == "C") "MQP" else "MKP"
+    neo_explain(neo_project(path = p$path), peptide = peptide)$candidates[[1L]]$patient_snp_self
+  }
+  snp <- function(pos, alt, gt)
+    paste("chrF", pos, ".", "A", alt, ".", "PASS", ".", "GT", gt, sep = "\t")
+  # At PF's second codon AAA, CAA/AGA (trans) yields a Q copy and CGA/AAA
+  # (cis) yields none. The reference MKP remains in one copy after A>C.
+  phase <- evaluate("C", c(snp(4L, "C", "0/1"), snp(5L, "G", "0/1")))
+  possible <- phase$comparison$modeled[["PF.1"]]
+  expect_identical(possible$status, "POSSIBLE_HIT_BY_PHASE")
+  expect_equal(c(possible$copies_min, possible$copies_max), c(0, 1))
+  one <- evaluate("A", snp(4L, "C", "0/1"))$comparison$modeled[["PF.1"]]
+  both <- evaluate("A", snp(4L, "C", "1/1"))$comparison$modeled[["PF.1"]]
+  expect_equal(c(one$copies_min, one$copies_max), c(1, 1))
+  expect_identical(both$status, "NO_HIT_IN_MODELED_COPIES")
+  expect_equal(c(both$copies_min, both$copies_max), c(0, 0))
+  gap <- evaluate("A", c(snp(4L, "C", "1/1"),
+    "chrF\t7\t.\tC\t.\t.\tPASS\tEND=9\tGT\t./."))
+  expect_null(gap$comparison$modeled[["PF.1"]])
+  expect_identical(gap$unresolved_transcripts[["TF.1"]], "CODING_SEQUENCE_COVERAGE_UNRESOLVED")
 })
 
 test_that("Severus 1.5 originals recover all four ordered interbase directions", {
@@ -240,4 +359,21 @@ test_that("SAVANA retained background reaches the hypothesis and linked peptide 
   expect_setequal(vapply(observation$raw_fields, function(x) x$fields$ID, ""), c("A", "B"))
   expect_true(any(vapply(result$origins, function(x) setequal(x$germline_context_ids,
     h$altered_transcript$germline_event_ids), TRUE)))
+})
+
+test_that("unresolved structural normal background retains the actual supporting row", {
+  savana <- list(input_id = "savana", input_role = "somatic_sv_vcf", sample_id = "sample-1",
+    path = normalizePath(testthat::test_path("..", "fixtures", "source", "savana-bnd.vcf"), mustWork = TRUE),
+    vcf_sample_id = "fixture-tumor", binding_reason = "synthetic", version = "fixture-v1")
+  background <- architecture_vcf("normal-sv", "germline_vcf",
+    "chrF\t8\t.\tC\t<DEL>\t.\tPASS\tEND=10\tGT\t1/1")
+  p <- neo_run(architecture_project(list(savana, background)))
+  result <- Neoantimon2:::source_read(neo_project(path = p$path))
+  pending <- Filter(function(x) identical(x$status, "BND_GERMLINE_ALLELE_UNRESOLVED"),
+    result$hypotheses)
+  expect_true(length(pending) > 0L)
+  evidence <- pending[[1L]]$germline_unresolved[[1L]]
+  expect_identical(evidence$source_record, "normal-sv:3")
+  expect_identical(evidence$reason, "UNRESOLVED_SYMBOLIC_ALLELE")
+  expect_equal(c(evidence$start, evidence$end), c(8, 10))
 })

@@ -158,7 +158,8 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         altered <- source_fusion_background(event, altered, germline_rows, germline_audit)
         if (!is.null(altered$reason)) {
           hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
-            status = altered$reason, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")))
+            status = altered$reason, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")),
+            germline_unresolved = altered$germline_unresolved)
           next
         }
       }

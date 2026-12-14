@@ -58,15 +58,9 @@ prediction_retry <- function(project, token, from = NULL) {
     if (!identical(resolve_path(target), target)) stop("Unsafe prediction retry path")
     identity <- list(source_attempt = from, token = token)
     receipt <- file.path(retry_dir, "attempt.json")
-    dir.create(retry_dir, recursive = TRUE, showWarnings = FALSE)
-    if (file.exists(receipt)) {
-      if (!identical(jsonlite::read_json(receipt), identity))
-        stop("Retry token is already bound to another source attempt")
-    } else atomic_json(identity, receipt)
     source_root <- if (is.null(from)) predictor_artifact_root(project) else
       file.path(project$path, relative_root(from))
-    out <- list()
-    for (request in requests) {
+    pending <- lapply(requests, function(request) {
       prepared <- predictor_prepare_request(request, inputs, snapshot$events)
       options <- request$options
       if (!is.null(from)) options$retry_token <- from
@@ -76,7 +70,16 @@ prediction_retry <- function(project, token, from = NULL) {
           request$provider, " / ", request$task)
       previous <- list(root = source_root, run_id = old_id, options = options)
       options$retry_token <- token
-      result <- predictor_run(prepared, target, options, previous = previous,
+      list(prepared = prepared, options = options, previous = previous)
+    })
+    dir.create(retry_dir, recursive = TRUE, showWarnings = FALSE)
+    if (file.exists(receipt)) {
+      if (!identical(jsonlite::read_json(receipt), identity))
+        stop("Retry token is already bound to another source attempt")
+    } else atomic_json(identity, receipt)
+    out <- list()
+    for (request in pending) {
+      result <- predictor_run(request$prepared, target, request$options, previous = request$previous,
         evidence_root = target_rel)
       out[[result$run_id]] <- result
     }

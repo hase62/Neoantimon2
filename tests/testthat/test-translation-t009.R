@@ -229,6 +229,29 @@ test_that("stop loss without another known stop remains bounded", {
   expect_identical(x$translation$mutant_boundary, "TRANSCRIPT_END_NO_STOP")
 })
 
+test_that("a reached cis deletion changes the stop-loss extension on either strand", {
+  cases <- list(
+    list("TF.1", reconstruction_test_row("stop", "chrF", 38L, "T", "C", side = "LEFT"),
+      reconstruction_test_row("distal", "chrF", 40L, "ACCC", "A", side = "LEFT")),
+    list("TR.1", reconstruction_test_row("stop", "chrR", 15L, "A", "G", side = "LEFT"),
+      reconstruction_test_row("distal", "chrR", 9L, "CGGG", "C", side = "LEFT")))
+  for (case in cases) {
+    # In transcript orientation the extension reads CAA CCC GGG TAA;
+    # deleting CCC leaves CAA GGG TAA. The original protein is unchanged.
+    x <- t009_one(case[2:3], case[[1L]])
+    expect_identical(x$translation$patient_normal_protein, "MKPGKPGKP")
+    expect_identical(x$translation$mutant_protein, "MKPGKPGKPQG")
+    expect_identical(x$translation$extension_sequence, "QG")
+    expect_setequal(x$somatic_event_ids, c("stop", "distal"))
+    expect_identical(x$translation$termination_effect, "lost_with_recovered_stop")
+    unphased <- case[[3L]]
+    unphased$event_details_json$phase_assertions <- list()
+    pending <- t009_one(list(case[[2L]], unphased), case[[1L]])
+    expect_identical(pending$translation$reason, "EXTENSION_PHASE_UNRESOLVED")
+    expect_identical(pending$translation$extension_event_ids, "distal")
+  }
+})
+
 test_that("extension variants outside T008 context are recorded, not ignored", {
   stop <- reconstruction_test_row("stop", "chrF", 38L, "T", "C", side = "LEFT")
   downstream <- reconstruction_test_row("extension", "chrF", 41L, "C", "T",
