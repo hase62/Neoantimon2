@@ -168,11 +168,31 @@ after changing the checkout's Git revision or switching the selected library.
 For long stages, set `NEO_WORKFLOW_PROGRESS=1` to record private
 `project/intermediate/progress-<PID>.jsonl` stage timing, sampled resident memory
 and periodic germline record/allele counts. Those files can contain input IDs. A changed declaration needs a fresh work directory.
-For an explicitly retried predictor request use a new work directory with the
-updated predictor options, such as a distinct `retry_token`. Keep interrupted
-runs for diagnosis. Standard preflight and run use an advisory project lock.
+Keep interrupted runs for diagnosis. For an incomplete prediction on a
+completed biological run, retry with the same provider, executable, model,
+options and inputs. Use a fresh attempt identifier for each retry.
+
+```sh
+scripts/neoantimon2 retry-predictions "$config" attempt-1
+scripts/neoantimon2 retry-predictions "$config" attempt-2 attempt-1
+```
+
+Each attempt copies verified raw bytes from previously successful allele
+batches. It runs incomplete batches again, including any peptide in the batch
+with missing required metrics. The status JSON lists reused batches and the
+location of the separate attempt artifacts. The original run and its report
+retain their evidence and status. Read the retry status and its result files
+under `project/intermediate/prediction-retries/`. A repeated attempt with the
+same identifier and source reads its saved artifacts. A changed model requires
+a separate analysis. Standard preflight and run use an advisory project lock.
 On shared storage, use a filesystem with working advisory locking across
-the assigned hosts. The private writer receipt records the host, process and
+the assigned hosts. The [shared run-lock probe](../../scripts/development/check_shared_run_lock.R)
+can verify this on a disposable directory before a real run. On host A, run
+`Rscript --vanilla scripts/development/check_shared_run_lock.R hold /shared/new-probe`.
+After `LOCK_HELD`, run the same script with `contend` from host B and verify
+`CONTENDER_REJECTED`. Kill only the probe holder and then run `recover` from
+host B to verify `LOCK_REACQUIRED`. Use identical installed Core revisions on
+both hosts and preserve the probe receipts. The private writer receipt records the host, process and
 scheduler job ID. A new writer can restart an interrupted stage and reuse
 verified completed stages after acquiring the lock. If a previous release
 left a run without a matching writer receipt or a legacy metadata lock is
@@ -182,7 +202,7 @@ together so that the saved hashes can be checked on reopen.
 ## Indexed germline and normal comparison
 
 Declare the original matched-normal VCF with its own column binding.
-For a single normal VCF bound to the same sample, the pipeline scopes
+For normal VCFs bound to a somatic sample, the pipeline scopes
 germline events to somatic transcript and retained BND dependencies,
 matching variant anchors, and records that bridge supported phase encodings.
 An adjacent TBI or CSI on a BGZF VCF enables the overlap query when
@@ -190,9 +210,12 @@ An adjacent TBI or CSI on a BGZF VCF enables the overlap query when
 records and genotypes, preserve original line numbers and find alleles that
 shift when normalized. Plain VCF and ordinary gzip use that stream without
 an index. Supply one matching index per input. For BCF, supply the original
-VCF with its provenance. Mixed normal source types or multiple normal
-inputs for one sample use broader germline materialization to preserve
-existing cross-source evidence. A germline-only project keeps its existing
+VCF with its provenance. For multiple normal VCFs on one sample, a separate
+stream pass discovers shared markers and phase block connections. The
+materialization pass keeps required regions and connected evidence, including
+markers outside affected transcript windows. Source-local PS labels remain
+independent until linked by evidence. Non-VCF normal inputs retain their
+existing format-specific processing. A germline-only project keeps its existing
 standalone event inventory. The audit reports which mode it used.
 Use `neo_events()` for retained materialized events and the germline audit
 for the total input record and asserted allele counts.
@@ -256,6 +279,9 @@ directions can yield transcript hypotheses. Passing exonic anchors allow an
 agreed inserted sequence; both intronic anchors can use retained exon
 boundaries without an inserted sequence. Mixed exonic/intronic anchors,
 complex paths, unsupported SV types and unresolved pairs remain diagnostics.
+A declared VCF `EVENT` with more than two records stays unresolved as one
+complex event. The reader keeps its records without modeling separate
+fusion candidates from the individual reciprocal pairs.
 SAVANA support values and classifications stay with the original observations.
 [SAVANA VCF fields](https://github.com/cortes-ciriano-lab/savana#somatic-vcf) · [VCF specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
 
@@ -293,10 +319,11 @@ The complete selected input and reference digests are stored in the project.
 Version 1.5 has a distinct paired ALT convention for mixed directions. The
 parser verifies the ordered `_1` and `_2` writer records and their shared
 `STRANDS` before deriving retained directions. A missing or inconsistent mate
-remains unresolved. For a retained fragment that overlaps a homozygous germline
-SNP, the reference-checked allele is applied in transcript orientation.
-Germline gaps, unresolved genotype or a non-SNP on a retained fragment can
-leave the fusion sequence unresolved.
+remains unresolved. For retained fragments, reference-checked homozygous
+germline substitutions and fully internal short indels are applied in
+transcript orientation. The hypothesis keeps the edit IDs and coordinates.
+Indels at a retained boundary, edits that conflict, germline callability
+gaps, and unresolved haplotypes leave the fusion sequence unresolved.
 
 Severus 1.7 writes the same read-derived `INSSEQ` into both mates. The VCF alone
 does not establish the read traversal relative to the ordered anchors. The

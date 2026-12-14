@@ -5,6 +5,7 @@ usage <- paste(
   "scripts/neoantimon2 demo-config CONFIG.yaml",
   "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
   "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
+  "scripts/neoantimon2 retry-predictions CONFIG.yaml ATTEMPT [FROM_ATTEMPT]",
   "somatic_sv_vcf: SAVANA or Severus 1.5/1.7 paired BND; bind the tumor column.",
   "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
   "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
@@ -14,8 +15,10 @@ if (!length(args) || identical(args, "--help")) {
 }
 action <- args[[1L]]
 download <- length(args) == 3L && action == "prepare" && args[[3L]] == "--download"
-if ((!download && length(args) != 2L) ||
-    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen")) stop(usage)
+retry <- action == "retry-predictions" && length(args) %in% c(3L, 4L)
+if ((!download && !retry && length(args) != 2L) ||
+    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen", "retry-predictions") ||
+    (action == "retry-predictions" && !retry)) stop(usage)
 lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
 if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
 checkout <- Sys.getenv("NEO_WORKFLOW_CHECKOUT")
@@ -302,11 +305,7 @@ check_hla <- function(project, providers) {
   }
 }
 
-expected_metrics <- function(provider, task) {
-  if (provider != "mhcflurry") return(c("BA_nM", "BA_rank", "EL_score", "EL_rank"))
-  if (task == "mhc1_binding") c("BA_nM", "BA_rank") else
-    c("BA_nM", "BA_rank", "presentation_score", "presentation_percentile")
-}
+expected_metrics <- internal("predictor_required_metrics")
 
 check_predictors <- function(config, providers, smoke) {
   if (!length(providers)) return(list())
@@ -339,13 +338,13 @@ check_predictors <- function(config, providers, smoke) {
   })
 }
 
-prediction_summary <- function(project, results) {
+prediction_summary <- function(project, results, stored = NULL) {
   requests <- project$config$predictors
   if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list(),
     snv_pairs = list(status = "NOT_REQUESTED")))
   if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list(),
     snv_pairs = list(status = "NO_CANDIDATES")))
-  stored <- internal("somatic_prediction_runs")(project)
+  if (is.null(stored)) stored <- internal("somatic_prediction_runs")(project)
   detail <- lapply(requests, function(request) {
     ii <- startsWith(request$task, "mhc2_")
     ids <- results$candidate_id[results$hla_class == if (ii) "II" else "I"]
@@ -390,7 +389,7 @@ prediction_summary <- function(project, results) {
 phase <- "INPUT_INSUFFICIENT"
 germline_import <- NULL
 tryCatch({
-  if (action != "reopen") {
+  if (!action %in% c("reopen", "retry-predictions")) {
     refs <- reference_configuration(download)
     providers <- provider_requests()
     config <- make_config(refs, providers)
@@ -448,10 +447,17 @@ tryCatch({
       write_json(unclass(neo_explain(project, candidate_id = results$candidate_id[[1L]])),
         explanation_path)
   }
-  prediction <- prediction_summary(project, results)
+  retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
+    if (length(args) == 4L) args[[4L]]) else NULL
+  prediction <- prediction_summary(project, results, retried)
+  retry_receipt <- if (retry) list(attempt = args[[3L]],
+    path = file.path(project_path, "intermediate", "prediction-retries", args[[3L]]),
+    batches_reused = sum(vapply(retried, function(r) sum(vapply(r$commands,
+      function(x) !is.null(x$reused_from_run_id), TRUE)), 0L))) else NULL
   state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    retry_receipt = retry_receipt,
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
     project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
   quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)

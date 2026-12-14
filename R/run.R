@@ -11,6 +11,22 @@ empty_runtime_snapshot <- function(project) {
        neoantigen_results = list(), multisample_summary = list())
 }
 
+prediction_inputs <- function(peptide, extension, long_read) {
+  prediction_input <- peptide
+  candidates <- c(peptide$candidates, extension$candidates, long_read$candidates)
+  if (length(candidates) > length(peptide$candidates)) {
+    ids <- vapply(candidates, `[[`, "", "candidate_id")
+    shared <- split(which(duplicated(ids) | duplicated(ids, fromLast = TRUE)),
+      ids[duplicated(ids) | duplicated(ids, fromLast = TRUE)])
+    for (indices in shared) {
+      origin_ids <- unlist(lapply(candidates[indices], `[[`, "origin_ids"))
+      candidates[[indices[[1L]]]]$origin_ids <- as.list(sort(unique(origin_ids), method = "radix"))
+    }
+    prediction_input$candidates <- candidates[!duplicated(ids)]
+  }
+  prediction_input
+}
+
 default_runtime_adapter <- function(project) {
   snapshot <- empty_runtime_snapshot(project)
   if (longitudinal_aggregate(project)) return(snapshot)
@@ -29,18 +45,7 @@ default_runtime_adapter <- function(project) {
       source_stage_run(project, snapshot$events))
     long_read <- run_progress_stage(project, "long_read",
       long_read_stage_run(project))
-    prediction_input <- peptide
-    candidates <- c(peptide$candidates, extension$candidates, long_read$candidates)
-    if (length(candidates) > length(peptide$candidates)) {
-      ids <- vapply(candidates, `[[`, "", "candidate_id")
-      shared <- split(which(duplicated(ids) | duplicated(ids, fromLast = TRUE)),
-        ids[duplicated(ids) | duplicated(ids, fromLast = TRUE)])
-      for (indices in shared) {
-        origin_ids <- unlist(lapply(candidates[indices], `[[`, "origin_ids"))
-        candidates[[indices[[1L]]]]$origin_ids <- as.list(sort(unique(origin_ids), method = "radix"))
-      }
-      prediction_input$candidates <- candidates[!duplicated(ids)]
-    }
+    prediction_input <- prediction_inputs(peptide, extension, long_read)
     if (isTRUE(project$config$patient_snp_self))
       run_progress_stage(project, "patient_snp_self",
         patient_snp_self_run(project, prediction_input$candidates))
