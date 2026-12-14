@@ -114,22 +114,20 @@ event_check_build_declaration <- function(value, assembly, label) {
   invisible(TRUE)
 }
 
-event_vcf_fields <- function(raw, defs, alt_index, alt_count) {
-  if (is.null(raw) || raw == "." || !nzchar(raw)) return(list())
-  fields <- event_vcf_info_map(raw)
+event_vcf_arrays <- function(fields, defs, alt_count, kind) {
   out <- list()
   for (key in names(fields)) {
-    value <- fields[[key]]
     number <- defs[[key]]$Number
     if (is.null(number) || !number %in% c("A", "R")) next
-    items <- event_vcf_allele_values(value, number, alt_count, paste("INFO", key))
-    if (is.null(items)) next
-    if (number == "A") out[[key]] <- items[[alt_index]]
-    if (number == "R")
-      out[[key]] <- list(ref = items[[1L]], alt = items[[alt_index + 1L]])
+    items <- event_vcf_allele_values(fields[[key]], number, alt_count, paste(kind, key))
+    if (!is.null(items)) out[[key]] <- list(number = number, items = items)
   }
   out
 }
+
+event_vcf_project_arrays <- function(arrays, index) lapply(arrays, function(x) {
+  if (x$number == "A") x$items[[index]] else list(ref = x$items[[1L]], alt = x$items[[index + 1L]])
+})
 
 event_vcf_info_map <- function(raw) {
   if (is.null(raw) || raw == ".") return(list())
@@ -167,13 +165,53 @@ event_vcf_format <- function(raw) {
   stats::setNames(as.list(values), keys)
 }
 
-event_parse_vcf <- function(project, input, reference, audit = NULL) {
+event_vcf_sample_column <- function(input, header, source = "VCF") {
+  if (length(header) == 8L && is.null(input$vcf_sample_id)) return(NA_integer_)
+  if (length(header) > 10L && is.null(input$vcf_sample_id))
+    stop("Multi-sample VCF requires a single explicit sample input [", input$input_id, "]",
+      call. = FALSE)
+  sample <- if (is.null(input$vcf_sample_id)) input$sample_id else input$vcf_sample_id
+  column <- match(sample, header)
+  diagnostic <- if (source == "SV VCF") "SV VCF requires an exact, explicitly bound sample column" else
+    "VCF sample does not match authoritative input sample binding"
+  if (is.na(column) || column < 10L)
+    stop(diagnostic, " [#CHROM sample column, input ",
+      input$input_id, "]. Inspect sample_id or vcf_sample_id and binding_reason against the original header.",
+      call. = FALSE)
+  column
+}
+
+event_vcf_alt_class <- function(alt) {
+  if (grepl("^[ACGTNacgtn]+$", alt)) return("SEQUENCE")
+  if (alt == ".") return("NO_ALT")
+  if (alt == "*") return("SPANNING_DELETION")
+  if (grepl("^<[^<>,[:space:]]+>$", alt)) return("SYMBOLIC")
+  if (grepl("^(?:[ACGTNacgtn]+[.]|[.][ACGTNacgtn]+)$", alt, perl = TRUE))
+    return("SINGLE_BREAKEND")
+  mate <- "(?:\\[[^\\[\\],[:space:]]+:[0-9]+\\[|\\][^\\[\\],[:space:]]+:[0-9]+\\])"
+  if (grepl(paste0("^(?:[ACGTNacgtn]+", mate, "|", mate, "[ACGTNacgtn]+)$"),
+      alt, perl = TRUE)) return("BREAKEND")
+  "INVALID"
+}
+
+event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL,
+                            collect_snp = NULL, collect_marker = NULL, discovery_plan = NULL) {
+  if (grepl("\\.[bB][cC][fF]$", input$resolved_path))
+    stop("BCF input is unsupported for ", input$input_id,
+      "; declare a matching VCF with original record provenance")
+  indexed <- if (!is.null(plan)) germline_index_query(input, plan)
   con <- reference_connection(input$resolved_path); on.exit(close(con))
   info_defs <- list(); format_defs <- list(); contigs <- list(); sources <- character()
   declared_reference <- NULL; header <- NULL; sample_column <- NA_integer_; line_number <- 0L; rows <- list(); n <- 0L
   germline <- identical(input$input_role, "germline_vcf")
   audited <- germline && !is.null(audit)
-  counts <- gaps <- list()
+  counts <- gaps <- unresolved <- list()
+  ref_page <- list(contig = NULL)
+  asserted_alleles <- 0
+  progress_path <- if (audited) run_progress_path(project)
+  audit_started <- proc.time()
+  last_update <- audit_started[["elapsed"]]
+  record_count <- 0
   repeat {
     chunk <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(chunk)) break
@@ -208,14 +246,7 @@ event_parse_vcf <- function(project, input, reference, audit = NULL) {
         if (anyDuplicated(header) || length(header) == 9L ||
             (length(header) >= 10L && header[[9L]] != "FORMAT"))
           stop("Malformed VCF column header")
-        if (length(header) > 10L && is.null(input$vcf_sample_id))
-          stop("Multi-sample VCF requires a single explicit sample input")
-        sample <- if (is.null(input$vcf_sample_id)) input$sample_id else input$vcf_sample_id
-        sample_column <- match(sample, header)
-        if (length(header) == 8L && is.null(input$vcf_sample_id)) sample_column <- NA_integer_
-        if ((length(header) > 8L || !is.null(input$vcf_sample_id)) &&
-            (is.na(sample_column) || sample_column < 10L))
-          stop("VCF sample does not match authoritative input sample binding [#CHROM sample column]. Inspect the declared sample_id or vcf_sample_id and binding_reason against the original header.", call. = FALSE)
+        sample_column <- event_vcf_sample_column(input, header)
         event_check_build_declaration(declared_reference, reference$assembly, "VCF reference declaration")
         for (contig in names(contigs)) {
           d <- contigs[[contig]]; i <- match(contig, reference$fai$contig)
@@ -227,111 +258,181 @@ event_parse_vcf <- function(project, input, reference, audit = NULL) {
         next
       }
       if (startsWith(line, "#")) next
-      if (is.null(header)) stop("VCF data before column header")
+      fail <- function(reason) stop(reason, " for input ", input$input_id,
+        " at line ", line_number, call. = FALSE)
+      if (is.null(header)) fail("VCF data before column header")
       fields <- stringi::stri_split_fixed(line, "\t", omit_empty = FALSE)[[1L]]
-      if (length(fields) != length(header)) stop("Malformed VCF record at line ", line_number)
-      if (any(!nzchar(fields))) stop("Malformed VCF record: empty field at line ", line_number)
+      if (length(fields) != length(header)) fail("Malformed VCF record")
+      if (any(!nzchar(fields))) fail("Malformed VCF record: empty field")
       names(fields) <- header
       pos <- suppressWarnings(as.numeric(fields[["POS"]]))
       if (!grepl("^[0-9]+$", fields[["POS"]]) || !is.finite(pos) ||
           pos != floor(pos) || pos < 1 || pos > 2147483647)
-        stop("Invalid VCF POS at line ", line_number)
+        fail("Invalid VCF POS")
       chrom <- fields[["#CHROM"]]
       contig_index <- match(chrom, reference$fai$contig)
-      if (is.na(contig_index)) stop("Contig absent from selected primary reference: ", chrom)
-      ref <- fields[["REF"]]
-      if (!grepl("^[ACGT]+$", ref)) stop("Malformed VCF REF at line ", line_number)
+      if (is.na(contig_index)) fail(paste0("Contig absent from selected primary reference: ", chrom))
+      ref <- toupper(fields[["REF"]])
+      if (!grepl("^[ACGTN]+$", ref)) fail("Malformed VCF REF")
+      ref_end <- pos + nchar(ref) - 1L
+      contig_length <- reference$fai$length[[contig_index]]
+      if (ref_end > contig_length) fail("VCF REF span outside selected primary reference")
+      if (nchar(ref) == 1L) {
+        start <- floor((pos - 1) / 65536) * 65536 + 1
+        if (!identical(ref_page$contig, chrom) || ref_page$start != start)
+          ref_page <- list(contig = chrom, start = start, bases = event_reference_fetch(
+            reference, chrom, start, min(start + 65535, contig_length)))
+        offset <- pos - start + 1L
+        observed <- substr(ref_page$bases, offset, offset)
+      } else observed <- event_reference_fetch(reference, chrom, pos, ref_end)
+      if (ref != observed) {
+        expected <- strsplit(ref, "", fixed = TRUE)[[1L]]
+        actual <- strsplit(observed, "", fixed = TRUE)[[1L]]
+        if (any(expected != "N" & expected != actual)) fail(paste0("REF mismatch at ", chrom, ":", pos))
+      }
       alts <- stringi::stri_split_fixed(fields[["ALT"]], ",", omit_empty = FALSE)[[1L]]
-      if (!length(alts) || any(!nzchar(alts))) stop("Malformed VCF ALT")
+      if (!length(alts) || any(!nzchar(alts)) || ("." %in% alts && length(alts) != 1L))
+        fail("Malformed VCF ALT")
+      forms <- vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
+      if ("INVALID" %in% forms) fail("Unsupported VCF ALT syntax")
+      if (!grepl("N", ref, fixed = TRUE) && any(forms == "SEQUENCE" & toupper(alts) == ref))
+        fail("No-op REF=ALT allele")
       caller <- if (length(unique(sources)) == 1L) unique(sources) else NULL
       raw_format <- if (!is.na(sample_column)) list(keys = fields[["FORMAT"]], sample = fields[[sample_column]]) else NULL
       if (!is.null(input$vcf_sample_id)) {
         raw_format$vcf_sample_id <- input$vcf_sample_id
         raw_format$binding_reason <- input$binding_reason
       }
-      format_values <- event_vcf_format(raw_format)
-      info_map <- event_vcf_info_map(fields[["INFO"]])
-      called_alts <- seq_along(alts)
+      format_values <- tryCatch(event_vcf_format(raw_format),
+        error = function(e) fail(conditionMessage(e)))
+      info_map <- tryCatch(event_vcf_info_map(fields[["INFO"]]),
+        error = function(e) fail(conditionMessage(e)))
+      alt_count <- if (identical(alts, ".")) 0L else length(alts)
+      projections <- tryCatch(list(
+        info = event_vcf_arrays(info_map, info_defs, alt_count, "INFO"),
+        format = event_vcf_arrays(format_values, format_defs, alt_count, "FORMAT")),
+        error = function(e) fail(conditionMessage(e)))
+      in_span <- germline_plan_overlaps(plan, chrom, pos, pos + nchar(ref) - 1)
+      if (!is.null(indexed)) {
+        stop_at <- suppressWarnings(as.numeric(info_map$END))
+        if (length(stop_at) && !isTRUE(info_map$END) && is.finite(stop_at) && stop_at >= pos)
+          in_span <- in_span || germline_plan_overlaps(plan, chrom, pos, stop_at)
+        if (in_span && is.null(indexed$rows[[germline_record_hash(line)]]))
+          stop("Indexed overlap omitted a source record for input ", input$input_id,
+            " at line ", line_number, "; verify matching BGZF and TBI/CSI", call. = FALSE)
+      }
+      called_alts <- if (identical(alts, ".")) integer() else seq_along(alts)
+      gt <- germline_vcf_gt(format_values$GT, length(called_alts), input$input_id,
+        line_number, if (germline) "germline" else "somatic")
       if (germline) {
-        gt <- germline_vcf_gt(format_values$GT, if (identical(alts, ".")) 0L else length(alts),
-          input$input_id, line_number)
         if (!is.null(gt$called_alts)) called_alts <- gt$called_alts
         # ALT=. declares zero alternate alleles. An absent GT with real ALT
         # values still follows the existing source-assertion contract.
         if (identical(alts, ".")) called_alts <- integer()
+        if (!is.null(collect_snp)) {
+          collect_snp(chrom, pos, ref, alts, format_values, gt$status, line_number,
+            fields[["FILTER"]], info_map$END, contig_length)
+          next
+        }
+        asserted_alleles <- asserted_alleles + length(called_alts)
         if (audited) {
           filter[[chunk_line]] <- fields[["FILTER"]]
           gt_state[[chunk_line]] <- gt$status
           outcome[[chunk_line]] <- if (length(called_alts)) "EVENT" else gt$status
           if (gt$status %in% c("NO_CALL", "PARTIAL_REFERENCE_ONLY", "PARTIAL_WITH_ALT")) {
-            gap_contig[[chunk_line]] <- contig_index
-            gap_start[[chunk_line]] <- as.integer(pos)
-            gap_end[[chunk_line]] <- germline_vcf_gap_end(pos, ref, info_map$END,
+            gap_stop <- germline_vcf_gap_end(pos, ref, info_map$END,
               reference$fai$length[[contig_index]], input$input_id, line_number)
+            if (germline_plan_overlaps(plan, chrom, pos, gap_stop)) {
+              gap_contig[[chunk_line]] <- contig_index
+              gap_start[[chunk_line]] <- as.integer(pos)
+              gap_end[[chunk_line]] <- gap_stop
+            }
           }
         }
         if (!length(called_alts)) next
       }
-      projected_format <- function(index) {
-        if (is.null(raw_format)) return(list())
-        out <- list()
-        for (key in names(format_values)) {
-          number <- format_defs[[key]]$Number
-          if (is.null(number) || !number %in% c("A", "R")) next
-          items <- event_vcf_allele_values(format_values[[key]], number, length(alts), paste("FORMAT", key))
-          if (is.null(items)) next
-          if (number == "A") out[[key]] <- items[[index]]
-          if (number == "R") out[[key]] <- list(ref = items[[1L]], alt = items[[index + 1L]])
-        }
-        out
-      }
-      original <- list(chrom = chrom, pos = as.integer(pos), id = fields[["ID"]], ref = ref,
+      marker_blocks <- if (!is.null(collect_marker))
+        germline_phase_blocks(format_values, input$input_id, chrom, line_number)
+      if (!is.null(collect_marker) && !length(marker_blocks)) next
+      original <- list(chrom = chrom, pos = as.integer(pos), id = fields[["ID"]], ref = fields[["REF"]],
                        alts = as.list(alts), filter = fields[["FILTER"]], qual = fields[["QUAL"]])
+      phase_bridge <- !is.null(plan) && is.null(plan$phase_markers) &&
+        germline_plan_phase_bridge(format_values)
       for (i in seq_along(alts)) {
         if (!i %in% called_alts) next
-        alt <- alts[[i]]
-        if (alt == "*") stop("VCF spanning-deletion '*' allele is unsupported at line ", line_number)
-        is_bnd <- grepl("[", alt, fixed = TRUE) || grepl("]", alt, fixed = TRUE)
-        deferred <- grepl("^<[^>]+>$", alt) || is_bnd
-        if (!deferred && !grepl("^[ACGT]+$", alt)) stop("Unsupported VCF ALT syntax at line ", line_number)
+        form <- forms[[i]]
+        alt <- if (form == "SEQUENCE") toupper(alts[[i]]) else alts[[i]]
+        is_bnd <- form %in% c("BREAKEND", "SINGLE_BREAKEND")
+        reason <- switch(form,
+          SEQUENCE = if (grepl("N", ref, fixed = TRUE) || grepl("N", alt, fixed = TRUE))
+            "AMBIGUOUS_N_ALLELE",
+          SYMBOLIC = "UNRESOLVED_SYMBOLIC_ALLELE",
+          SPANNING_DELETION = "UNRESOLVED_SPANNING_DELETION",
+          SINGLE_BREAKEND = "UNPAIRED_BREAKEND",
+          BREAKEND = "UNRESOLVED_BREAKEND_ALLELE")
+        deferred <- !is.null(reason)
+        source_overlap <- in_span
+        # Single-base substitutions cannot move. Other alleles must be
+        # normalized before excluding them, without assuming a bounded shift.
+        selected_marker <- function(p, r, a)
+          !is.null(plan$phase_markers) &&
+          exists(germline_phase_marker(chrom, p, r, a), plan$phase_markers, inherits = FALSE)
+        if (!source_overlap && !phase_bridge && nchar(ref) == 1L &&
+            nchar(alt) == 1L && !deferred && !selected_marker(pos, ref, alt)) next
         if (deferred) {
-          event_validate_ref(reference, chrom, pos, ref)
-          sv_end <- if (is.null(info_map$END)) pos + nchar(ref) - 1L else
-            suppressWarnings(as.numeric(info_map$END))
-          if (!is.finite(sv_end) || sv_end != floor(sv_end) || sv_end < pos ||
-              sv_end > reference$fai$length[match(chrom, reference$fai$contig)])
-            stop("Invalid symbolic event END at line ", line_number)
-          mate <- if (is_bnd) {
+          sv_end <- ref_end
+          if (form == "SYMBOLIC" && !is.null(info_map$END) && !identical(info_map$END, ".")) {
+            sv_end <- suppressWarnings(as.numeric(info_map$END))
+            if (!is.character(info_map$END) || !grepl("^[0-9]+$", info_map$END) ||
+                !is.finite(sv_end) || sv_end < ref_end || sv_end > contig_length)
+              fail("Invalid symbolic event END")
+          }
+          mate <- if (form == "BREAKEND") {
             pieces <- strsplit(gsub("]", "[", alt, fixed = TRUE), "[", fixed = TRUE)[[1L]]
-            parts <- strsplit(pieces[grepl(":", pieces, fixed = TRUE)], ":", fixed = TRUE)
-            if (length(parts) != 1L || length(parts[[1L]]) != 2L ||
-                !grepl("^[0-9]+$", parts[[1L]][[2L]]))
-              stop("Malformed BND mate syntax at line ", line_number)
-            parts[[1L]]
+            target <- pieces[[2L]]
+            c(sub(":[0-9]+$", "", target), sub("^.*:", "", target))
           } else character()
-          if (is_bnd) {
+          if (length(mate)) {
             mate_pos <- suppressWarnings(as.numeric(mate[[2L]]))
             mate_index <- match(mate[[1L]], reference$fai$contig)
-            if (is.na(mate_index)) stop("BND mate contig absent from selected primary reference at line ", line_number)
+            if (is.na(mate_index)) fail("BND mate contig absent from selected primary reference")
             if (!is.finite(mate_pos) || mate_pos != floor(mate_pos) || mate_pos < 1 ||
                 mate_pos > reference$fai$length[[mate_index]] || mate_pos > 2147483647)
-              stop("BND mate position outside selected primary reference at line ", line_number)
+              fail("BND mate position outside selected primary reference")
+            source_overlap <- source_overlap || germline_plan_overlaps(plan, mate[[1L]], mate_pos, mate_pos)
           }
           normalized <- list(contig = chrom, pos = as.integer(pos), end = as.integer(pos + nchar(ref) - 1L),
                              ref = ref, alt = alt, event_type = if (is_bnd) "BND" else "SV",
                              changed = FALSE)
           normalized$end <- as.integer(sv_end)
-          normalized$sv_type <- if (is_bnd) "BND" else gsub("[<>]", "", alt)
-          normalized$mate_contig <- if (is_bnd) mate[[1L]] else NULL
-          normalized$mate_pos <- if (is_bnd) as.integer(mate[[2L]]) else NULL
+          normalized$sv_type <- if (is_bnd) "BND" else if (form == "SYMBOLIC")
+            gsub("[<>]", "", alt) else form
+          normalized$mate_contig <- if (length(mate)) mate[[1L]] else NULL
+          normalized$mate_pos <- if (length(mate)) as.integer(mate_pos) else NULL
           # Deferred identity denotes a source assertion. No SV equivalence is
           # claimed across records until T022 establishes structural semantics.
           normalized$source_assertion <- list(input_id = input$input_id,
             source_record_id = fields[["ID"]], info = info_map)
+        } else if (!is.null(collect_marker) && nchar(ref) == 1L && nchar(alt) == 1L && ref != alt) {
+          # SNP identities cannot slide. Only retained records need a FASTA
+          # lookup during the later event materialization pass.
+          normalized <- list(contig = chrom, pos = as.integer(pos), end = as.integer(pos),
+            ref = ref, alt = alt)
         } else normalized <- event_normalize(reference, chrom, pos, ref, alt)
+        if (!is.null(collect_marker)) {
+          collect_marker(normalized, marker_blocks,
+            germline_plan_overlaps(discovery_plan, chrom, normalized$pos, normalized$end) ||
+              (!is.null(normalized$mate_contig) && germline_plan_overlaps(discovery_plan,
+                normalized$mate_contig, normalized$mate_pos, normalized$mate_pos)))
+          next
+        }
+        if (!source_overlap && !phase_bridge &&
+            !germline_plan_overlaps(plan, chrom, normalized$pos, normalized$end) &&
+            !selected_marker(normalized$pos, normalized$ref, normalized$alt)) next
         prov <- event_source_record(input, "VCF", line_number, original, i, caller,
           fields[["INFO"]], raw_format,
-          event_vcf_fields(fields[["INFO"]], info_defs, i, length(alts)), projected_format(i))
+          event_vcf_project_arrays(projections$info, i),
+          event_vcf_project_arrays(projections$format, i))
         if (!is.null(format_values$AF) && !is.null(format_defs$AF))
           prov$evidence_format_definitions <- list(AF=format_defs$AF)
         prov$declared_reference <- declared_reference
@@ -339,16 +440,34 @@ event_parse_vcf <- function(project, input, reference, audit = NULL) {
           prov$genotype_status <- if (gt$status == "GT_ABSENT") "UNKNOWN_NO_GT" else
             "RAW_GT_PRESENT"
           if (gt$status == "CALLED_NON_DIPLOID") prov$gt_phase_supported <- FALSE
+          if (!is.null(plan)) prov$original_record_sha256 <- germline_record_hash(line)
+        }
+        if (deferred) {
+          prov$interpretation <- reason
+          if (!germline && !gt$status %in% c("GT_ABSENT", "NO_CALL",
+              "PARTIAL_REFERENCE_ONLY", "PARTIAL_WITH_ALT"))
+            prov$genotype_excludes_allele <- !i %in% gt$called_alts
         }
         prov$header_sources <- as.list(sources)
         prov$normalization <- list(source = list(pos = as.integer(pos), ref = ref, alt = alt),
                                    canonical = normalized[c("pos", "ref", "alt")], changed = normalized$changed)
         role <- if (startsWith(input$input_role, "somatic")) "somatic" else "germline"
         n <- n + 1L; rows[[n]] <- event_record_row(project, input, normalized, prov, role, caller, deferred)
+        if (deferred) {
+          rows[[n]]$event_warning_codes <- list("INCOMPLETE_SOURCE")
+          if (audited) {
+            span <- function(contig, start, end) list(contig = contig, start = start, end = end,
+              reason = reason, event_id = rows[[n]]$event_id,
+              source_record = rows[[n]]$original_record_ref, selected_alt_index = i)
+            unresolved[[length(unresolved) + 1L]] <- span(chrom, pos, normalized$end)
+            if (length(mate)) unresolved[[length(unresolved) + 1L]] <- span(mate[[1L]], mate_pos, mate_pos)
+          }
+        }
       }
     }
     if (audited) {
       keep <- nzchar(gt_state)
+      record_count <- record_count + sum(keep)
       if (any(keep)) {
         tab <- as.data.frame(table(filter = filter[keep], gt_status = gt_state[keep],
           outcome = outcome[keep]), stringsAsFactors = FALSE)
@@ -357,12 +476,42 @@ event_parse_vcf <- function(project, input, reference, audit = NULL) {
       keep <- gap_contig > 0L
       if (any(keep)) gaps[[length(gaps) + 1L]] <- data.frame(
         contig = gap_contig[keep], start = gap_start[keep], end = gap_end[keep])
+      if (!is.null(progress_path)) {
+        now <- proc.time()[["elapsed"]]
+        if (now - last_update >= 30) {
+          run_progress(progress_path, "germline_vcf_audit", "UPDATE", audit_started,
+            list(input_id = input$input_id, contig = chrom, records = record_count,
+              asserted_alleles = asserted_alleles, materialized_alleles = n,
+              records_per_sec = record_count / max(now - audit_started[["elapsed"]], 1)))
+          last_update <- now
+        }
+      }
     }
   }
   if (is.null(header)) stop("Missing VCF column header")
   if (audited) {
+    run_progress(progress_path, "germline_vcf_audit", "COMPLETED", audit_started,
+      list(input_id = input$input_id, records = record_count,
+        asserted_alleles = asserted_alleles, materialized_alleles = n,
+        indexed_intervals = indexed$receipt$query_intervals,
+        indexed_distinct_records = indexed$receipt$distinct_raw_records))
     sample <- if (!is.na(sample_column)) header[[sample_column]] else NULL
-    audit[[input$input_id]] <- germline_vcf_audit(input, sample, counts, gaps, reference$fai$contig)
+    record <- germline_vcf_audit(input, sample, counts, gaps, reference$fai$contig)
+    record$summary$asserted_alleles <- asserted_alleles
+    record$summary$materialized_alleles <- n
+    if (length(unresolved)) {
+      record$unresolved <- split(unresolved, vapply(unresolved, `[[`, "", "contig"))
+      record$summary$unresolved_alleles <- sum(vapply(rows,
+        function(row) identical(row$reconstruction_status, "UNSUPPORTED"), TRUE))
+    }
+    record$summary$materialization <- if (is.null(plan)) "ALL_ASSERTED_ALLELES" else
+      "SOMATIC_TRANSCRIPT_AND_PHASE_DEPENDENCIES"
+    if (!is.null(plan)) record$dependency_plan <- plan[c("transcripts", "windows", "anchors")]
+    if (!is.null(plan$phase_markers))
+      record$summary$connected_phase_markers <- length(plan$phase_markers)
+    record$summary$lookup <- if (is.null(indexed)) list(method = "SOURCE_STREAM") else
+      c(list(method = "TABIX_OVERLAP_WITH_SOURCE_AUDIT"), indexed$receipt)
+    audit[[input$input_id]] <- record
   }
   rows
 }
@@ -497,7 +646,7 @@ event_parse_annovar <- function(project, input, reference) {
   rows
 }
 
-event_parse_snp_table <- function(project, input, reference) {
+event_parse_snp_table <- function(project, input, reference, plan = NULL) {
   con <- reference_connection(input$resolved_path); on.exit(close(con))
   header <- strsplit(readLines(con, n = 1L, warn = FALSE), "\t", fixed = TRUE)[[1L]]
   if (anyDuplicated(header) || length(setdiff(c("CHROM", "POS", "REF", "ALT"), header)))
@@ -521,6 +670,7 @@ event_parse_snp_table <- function(project, input, reference) {
       for (i in seq_along(alts)) {
         normalized <- event_normalize(reference, fields[["CHROM"]], as.integer(pos),
           fields[["REF"]], alts[[i]])
+        if (!germline_plan_overlaps(plan, normalized$contig, normalized$pos, normalized$end)) next
         prov <- event_source_record(input, "legacy_SNP_table", line_number, original, i)
         prov$genotype_status <- "UNKNOWN_NO_SAMPLE_GT"
         prov$normalization <- list(source = list(pos = as.integer(pos), ref = fields[["REF"]],
@@ -754,7 +904,7 @@ event_parse_canonical <- function(project, input, reference) {
   rows
 }
 
-event_import_project <- function(project, audit = NULL) {
+event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = list()) {
   if (!length(project$inputs)) stop("Real event run requires event input; no-input production is not implemented in T004")
   roles <- vapply(project$inputs, `[[`, "", "input_role")
   if (any(!roles %in% c(event_input_roles(), source_input_roles(), long_read_roles(), recognition_roles(), presentation_roles(), longitudinal_roles(), "peptide_fasta")))
@@ -764,12 +914,37 @@ event_import_project <- function(project, audit = NULL) {
   bundle <- reference_bundle(project)
   reference <- event_reference_open(bundle); on.exit(event_reference_close(reference))
   rows <- list()
+  somatic_samples <- vapply(Filter(function(input) startsWith(input$input_role, "somatic_"),
+    project$inputs), `[[`, "", "sample_id")
+  if (scoped) {
+    late <- vapply(inputs, function(input) input$input_role %in%
+      c("germline_vcf", "germline_snp_table"), TRUE)
+    inputs <- c(inputs[!late], inputs[late])
+  }
+  plans <- new.env(hash = TRUE, parent = emptyenv())
   for (input in inputs) {
     current <- integrity_record(input$resolved_path, project$config$checksum, input$integrity$declared)
     if (!identical(current, input$integrity)) stop("Event source changed since project binding: ", input$input_id)
+  }
+  for (input in inputs) {
+    plan <- NULL
+    sample <- input$sample_id
+    if (scoped && input$input_role %in% c("germline_vcf", "germline_snp_table") &&
+        sample %in% somatic_samples) {
+      plan <- plans[[sample]]
+      if (is.null(plan)) {
+        own <- Filter(function(row) identical(row$sample_id, sample), rows)
+        normals <- Filter(function(source) identical(source$sample_id, sample) &&
+          source$input_role == "germline_vcf", inputs)
+        plan <- germline_plan(bundle, own, sample, bnd)
+        if (length(normals) > 1L)
+          plan$phase_markers <- germline_phase_closure(project, normals, reference, plan, own)
+        plans[[sample]] <- plan
+      }
+    }
     parsed <- switch(input$input_role,
       somatic_vcf = event_parse_vcf(project, input, reference),
-      germline_vcf = event_parse_vcf(project, input, reference, audit),
+      germline_vcf = event_parse_vcf(project, input, reference, audit, plan),
       somatic_maf = event_parse_maf(project, input, reference),
       germline_maf = event_parse_maf(project, input, reference),
       canonical_events = event_parse_canonical(project, input, reference),
@@ -779,7 +954,7 @@ event_import_project <- function(project, audit = NULL) {
       germline_vep = event_parse_vep(project, input, reference),
       sequence_fragment = event_parse_sequence(project, input),
       sequence_entire_region = event_parse_sequence(project, input),
-      germline_snp_table = event_parse_snp_table(project, input, reference),
+      germline_snp_table = event_parse_snp_table(project, input, reference, plan),
       somatic_bnd_table = event_parse_bnd_table(project, input, reference))
     rows <- c(rows, parsed)
   }

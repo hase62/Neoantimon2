@@ -49,12 +49,111 @@ check_run_location <- function(path, config) {
   path
 }
 
-with_run_lock <- function(path, action) {
-  path <- resolve_path(path)
-  lock <- file.path(path, ".metadata-lock")
-  if (!dir.create(lock, showWarnings = FALSE)) stop("Run is locked; inspect interrupted writer before manual recovery")
-  on.exit(unlink(lock, recursive = TRUE), add = TRUE)
+run_lock_identity <- local({
+  cached <- NULL
+  function() {
+    pid <- Sys.getpid()
+    if (!is.null(cached) && identical(cached$pid, pid)) return(cached)
+    system <- Sys.info()
+    context <- NULL
+    if (identical(system[["sysname"]], "Linux")) {
+      boot <- tryCatch(readLines("/proc/sys/kernel/random/boot_id", n = 1L, warn = FALSE),
+        error = function(e) character())
+      namespace <- Sys.readlink("/proc/self/ns/pid")
+      if (length(boot) == 1L && grepl("^[[:xdigit:]-]+$", boot) &&
+          !is.na(namespace) && grepl("^pid:", namespace))
+        context <- paste(boot, namespace, sep = "/")
+    } else if (identical(system[["sysname"]], "Darwin")) {
+      sysctl <- Sys.which("sysctl")
+      boot <- if (nzchar(sysctl)) tryCatch(suppressWarnings(system2(sysctl,
+        c("-n", "kern.bootsessionuuid"), stdout = TRUE, stderr = FALSE)),
+        error = function(e) character()) else character()
+      if (length(boot) == 1L && grepl("^[[:xdigit:]-]+$", boot))
+        context <- boot
+    }
+    cached <- list(pid = pid, host = system[["nodename"]], user = system[["effective_user"]],
+      system = system[["sysname"]], context = context)
+    cached
+  }
+})
+
+run_lock_owner_dead <- function(owner, self) {
+  if (is.null(self$context) || is.null(owner) ||
+      !identical(owner[c("host", "user", "system", "context")],
+        self[c("host", "user", "system", "context")]) ||
+      !is.numeric(owner$pid) || length(owner$pid) != 1L ||
+      is.na(owner$pid) || !is.finite(owner$pid) || owner$pid <= 0L ||
+      owner$pid >= .Machine$integer.max || owner$pid != trunc(owner$pid))
+    return(FALSE)
+  pid <- as.integer(owner$pid)
+  # Check in the same boot and PID namespace. Cross-host ownership cannot
+  # be inferred from an advisory lock on a different client.
+  if (identical(self$system, "Linux")) return(!file.exists(file.path("/proc", pid)))
+  identical(tryCatch(tools::pskill(pid, signal = 0L),
+    error = function(e) NA), FALSE)
+}
+
+with_advisory_run_lock <- function(path, name, action) {
+  root <- resolve_path(path)
+  file <- file.path(root, name)
+  if (dir.exists(file) || !identical(resolve_path(file), file))
+    stop("Unsafe run lock path")
+  lock <- filelock::lock(file, exclusive = TRUE, timeout = 0)
+  if (is.null(lock)) stop("Run is locked by another process")
+  on.exit(filelock::unlock(lock))
+  # Some shared filesystem clients do not propagate advisory locks. A
+  # shared, atomic mkdir also guards writes. Never reap a remote receipt.
+  guard <- paste0(file, ".guard")
+  owner_path <- file.path(guard, "owner.json")
+  if (!identical(resolve_path(guard), guard)) stop("Unsafe run lock guard path")
+  self <- run_lock_identity()
+  if (!dir.create(guard, mode = "0700", showWarnings = FALSE)) {
+    owner <- tryCatch(jsonlite::read_json(owner_path), error = function(e) NULL)
+    if (!run_lock_owner_dead(owner, self))
+      stop("Run is locked by another process or by a remote or unverified writer receipt")
+    if (unlink(guard, recursive = TRUE) != 0L ||
+        !dir.create(guard, mode = "0700", showWarnings = FALSE))
+      stop("Run is locked by another process")
+  }
+  on.exit(unlink(guard, recursive = TRUE), add = TRUE, after = FALSE)
+  atomic_json(self, owner_path)
   action()
+}
+
+with_run_lock <- function(path, action) {
+  if (dir.exists(file.path(path, ".metadata-lock")))
+    stop("Run is locked by legacy metadata; inspect the previous writer before recovery")
+  with_advisory_run_lock(path, ".metadata-lock-v2", action)
+}
+
+with_pipeline_writer <- function(project, action) {
+  check_run_location(project$path, project$config)
+  with_advisory_run_lock(project$path, ".pipeline-writer-lock", function() {
+    manifest <- read_manifest(project$path)
+    if (manifest$status == "COMPLETED") return(action())
+    owner_path <- file.path(project$path, "manifest", "writer.json")
+    if (!identical(resolve_path(owner_path), owner_path))
+      stop("Unsafe run writer receipt path")
+    running <- vapply(manifest$checkpoints, function(x) x$status == "RUNNING", TRUE)
+    if (manifest$status == "RUNNING" || any(running)) {
+      previous <- if (file.exists(owner_path)) jsonlite::read_json(owner_path)
+      if (is.null(previous) || !identical(previous$run_id, project$run_id))
+        stop("Unfinished run has no matching writer receipt; inspect the previous execution before resuming")
+      mutate_manifest(project, function(m) {
+        if (m$status == "RUNNING") m$status <- "INTERRUPTED"
+        for (i in which(running)) {
+          m$checkpoints[[i]]$status <- "FAILED"
+          m$checkpoints[[i]]$error <- list(code = "INTERRUPTED_WRITER")
+        }
+        m
+      })
+    }
+    owner <- list(run_id = project$run_id, pid = Sys.getpid(), host = Sys.info()[["nodename"]],
+      scheduler_job_id = Sys.getenv(c("JOB_ID", "SLURM_JOB_ID", "PBS_JOBID"), unset = ""),
+      started_at = utc_now())
+    atomic_json(owner, owner_path)
+    action()
+  })
 }
 
 seal_manifest <- function(m) {

@@ -65,6 +65,26 @@ source_severus_insertion <- function(a, b, p, q) {
   list(sequence = sequence)
 }
 
+# The 1.5 writer emits STRANDS in _1/_2 order on both records and
+# reverses the mixed-direction ALT branches. Verify the original encoding
+# before converting the ordered interbase directions to canonical anchors.
+source_severus15_pair <- function(a, b, p, q) {
+  if (!grepl("_[12]$", a$id) || !grepl("_[12]$", b$id) ||
+      identical(substring(a$id, nchar(a$id)), substring(b$id, nchar(b$id))) ||
+      !identical(sub("_[12]$", "", a$id), sub("_[12]$", "", b$id))) return(NULL)
+  strands <- a$info$STRANDS
+  if (is.null(strands) || !grepl("^[+-]{2}$", strands) ||
+      !identical(strands, b$info$STRANDS)) return(NULL)
+  sides <- strsplit(strands, "", fixed = TRUE)[[1L]] == "+"
+  if (endsWith(a$id, "_2")) sides <- rev(sides)
+  encoded <- if (sides[[1L]] == sides[[2L]]) sides else !sides
+  if (!identical(c(p$local_low, p$mate_low), encoded) ||
+      !identical(c(q$local_low, q$mate_low), rev(encoded))) return(NULL)
+  p$local_low <- q$mate_low <- sides[[1L]]
+  q$local_low <- p$mate_low <- sides[[2L]]
+  list(local = p, mate = q)
+}
+
 source_bnd_rows <- function(input, reference) {
   lines <- reference_lines(input$resolved_path)
   headers <- which(startsWith(lines, "#CHROM\t"))
@@ -74,14 +94,11 @@ source_bnd_rows <- function(input, reference) {
   fixed <- c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO")
   if (length(header) < 8L || !identical(header[1:8], fixed))
     stop("Malformed SV VCF column header")
-  sample <- if (is.null(input$vcf_sample_id)) input$sample_id else input$vcf_sample_id
-  column <- match(sample, header)
-  if (length(header) == 8L && !is.null(input$vcf_sample_id))
-    stop("Declared SV VCF sample column is absent")
-  if (length(header) != 8L && (length(header) < 10L || header[[9L]] != "FORMAT" ||
-      anyDuplicated(header) || is.na(column) || column < 10L ||
-      (length(header) > 10L && is.null(input$vcf_sample_id))))
-    stop("SV VCF requires an exact, explicitly bound sample column")
+  if (length(header) == 9L || anyDuplicated(header) ||
+      (length(header) >= 10L && header[[9L]] != "FORMAT"))
+    stop("Malformed SV VCF column header")
+  column <- event_vcf_sample_column(input, header, "SV VCF")
+  sample <- header[column]
   meta <- lines[seq_len(h - 1L)]
   declarations <- grep("^##reference=", meta, value = TRUE)
   for (line in declarations)
@@ -98,9 +115,10 @@ source_bnd_rows <- function(input, reference) {
   caller_header <- grep("^##(source|SAVANA|savana)", meta, value = TRUE)
   severus_header <- grep("^##source=Severus", caller_header, value = TRUE)
   severus <- length(severus_header) > 0L
-  if (severus && (!identical(severus_header, "##source=Severus_v1.7") ||
-      !identical(sub("^v", "", input$version), "1.7")))
-    stop("Severus requires the supported 1.7 source header and declared caller version",
+  version <- sub("^v", "", input$version)
+  if (severus && (length(version) != 1L || !version %in% c("1.5", "1.7") ||
+      !identical(severus_header, paste0("##source=Severus_v", version))))
+    stop("Severus requires a supported 1.5 or 1.7 source header matching the declared caller version",
       " for input ", input$input_id, ". Preserve the caller's original VCF and version.",
       call. = FALSE)
   if (severus && (is.na(column) || is.null(input$vcf_sample_id)))
@@ -109,22 +127,34 @@ source_bnd_rows <- function(input, reference) {
   provider <- if (severus) "Severus" else if (savana) "SAVANA" else "paired_breakend_vcf"
   hash <- digest::digest(file = input$resolved_path, algo = "sha256", serialize = FALSE)
   rows <- lapply(seq_along(lines)[seq_along(lines) > h], function(i) {
-    f <- strsplit(lines[[i]], "\t", fixed = TRUE)[[1L]]
-    if (length(f) != length(header) || any(!nzchar(f))) stop("Malformed SV VCF row ", i)
+    fail <- function(reason) stop(reason, " for input ", input$input_id,
+      " at line ", i, call. = FALSE)
+    f <- stringi::stri_split_fixed(lines[[i]], "\t", omit_empty = FALSE)[[1L]]
+    if (length(f) != length(header) || any(!nzchar(f))) fail("Malformed SV VCF row")
+    if (!grepl("^[0-9]+$", f[[2L]]) || is.na(suppressWarnings(as.integer(f[[2L]]))))
+      fail("Invalid SV VCF POS")
+    if (!grepl("^[ACGTNacgtn]+$", f[[4L]])) fail("Malformed SV VCF REF")
+    alts <- stringi::stri_split_fixed(f[[5L]], ",", omit_empty = FALSE)[[1L]]
+    forms <- vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
+    if ("INVALID" %in% forms || ("NO_ALT" %in% forms && length(forms) != 1L))
+      fail("Malformed SV VCF ALT")
     info <- event_vcf_info_map(f[[8L]])
     format <- if (is.na(column)) NULL else event_vcf_format(list(keys = f[[9L]],
       sample = f[[column]]))
     gt <- format$GT
+    germline_vcf_gt(gt, if (identical(forms, "NO_ALT")) 0L else length(forms),
+      input$input_id, i, "SV")
     list(line = i, contig = f[[1L]], pos = suppressWarnings(as.integer(f[[2L]])),
       id = f[[3L]], ref = f[[4L]], alt = f[[5L]], filter = f[[7L]], info = info,
-      gt = gt, format = format, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
+      forms = forms, gt = gt, format = format, raw = as.list(stats::setNames(f, header)), raw_line = lines[[i]])
   })
   ids <- split(seq_along(rows), vapply(rows, `[[`, "", "id"))
   valid <- function(r) {
     type <- if (is.null(r$info$SVTYPE)) r$info$SV_TYPE else r$info$SVTYPE
-    if (startsWith(r$alt, ".") || endsWith(r$alt, "."))
+    if (length(r$forms) > 1L) return("MULTIALLELIC_BREAKEND_UNRESOLVED")
+    if (identical(r$forms, "SINGLE_BREAKEND"))
       return("UNPAIRED_BREAKEND")
-    if (grepl("^<", r$alt) || (!is.null(type) && !identical(type, "BND")))
+    if (!identical(r$forms, "BREAKEND") || (!is.null(type) && !identical(type, "BND")))
       return("UNSUPPORTED_SV_TYPE")
     if (r$filter != "PASS") return("FILTER_EXCLUDED")
     if (!is.null(r$info$IMPRECISE) || any(vapply(r$info[c("CIPOS", "CIEND")],
@@ -152,6 +182,7 @@ source_bnd_rows <- function(input, reference) {
     }
     if (is.na(r$pos) || r$pos < if (severus) 0L else 1L)
       return("INVALID_REFERENCE_ANCHOR")
+    if (!severus && identical(r$ref, "N")) return("UNRESOLVED_REFERENCE_ANCHOR")
     if (!grepl(if (severus) "^[ACGTN]$" else "^[ACGT]$", r$ref))
       return("INVALID_REFERENCE_ANCHOR")
     contig <- match(r$contig, reference$fai$contig)
@@ -195,6 +226,11 @@ source_bnd_rows <- function(input, reference) {
     out
   }
   mate_id <- function(r) if (severus) r$info$MATE_ID else r$info$MATEID
+  group_id <- function(r) {
+    id <- r$info$EVENT
+    if (is.character(id) && length(id) == 1L && nzchar(id) && id != ".") id else ""
+  }
+  group_size <- table(vapply(rows, group_id, ""))
   lapply(rows, function(a) {
     reason <- valid(a)
     if (!is.null(reason)) return(record(a, reason = reason))
@@ -205,6 +241,10 @@ source_bnd_rows <- function(input, reference) {
         is.null(ids[[mate]])) return(record(a, reason = "UNPAIRED_BREAKEND"))
     if (length(ids[[mate]]) != 1L) return(record(a, reason = "AMBIGUOUS_MATE"))
     b <- rows[[ids[[mate]]]]
+    groups <- unique(Filter(nzchar, c(group_id(a), group_id(b))))
+    if (length(groups) > 1L) return(record(a, b, reason = "INCONSISTENT_BREAKEND_EVENT"))
+    if (length(groups) && group_size[[groups[[1L]]]] > 2L)
+      return(record(a, b, reason = "COMPLEX_BREAKEND_EVENT_UNRESOLVED"))
     reason <- valid(b)
     if (!is.null(reason)) return(record(a, b, reason = paste0("MATE_", reason)))
     p <- source_bnd_alt(a$alt, a$ref, severus)
@@ -215,7 +255,12 @@ source_bnd_rows <- function(input, reference) {
         !identical(p$position, b$pos) || !identical(q$position, a$pos) ||
         p$mate_low != q$local_low || q$mate_low != p$local_low)
       return(record(a, b, reason = "INCONSISTENT_MATE"))
-    if (severus) {
+    if (severus && version == "1.5") {
+      oriented <- source_severus15_pair(a, b, p, q)
+      if (is.null(oriented)) return(record(a, b, reason = "INCONSISTENT_SEVERUS15_STRANDS"))
+      p <- oriented$local
+      q <- oriented$mate
+    } else if (severus) {
       signs <- function(x) paste0(if (x$local_low) "+" else "-", if (x$mate_low) "+" else "-")
       if (!identical(a$info$STRANDS, signs(p)) || !identical(b$info$STRANDS, signs(q)))
         return(record(a, b, reason = "INCONSISTENT_BREAKEND_STRANDS"))

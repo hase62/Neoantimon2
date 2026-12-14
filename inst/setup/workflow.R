@@ -5,7 +5,8 @@ usage <- paste(
   "scripts/neoantimon2 demo-config CONFIG.yaml",
   "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
   "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
-  "somatic_sv_vcf: SAVANA or Severus 1.7 paired BND; bind the tumor column.",
+  "scripts/neoantimon2 retry-predictions CONFIG.yaml ATTEMPT [FROM_ATTEMPT]",
+  "somatic_sv_vcf: SAVANA or Severus 1.5/1.7 paired BND; bind the tumor column.",
   "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
   "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
 if (!length(args) || identical(args, "--help")) {
@@ -14,11 +15,25 @@ if (!length(args) || identical(args, "--help")) {
 }
 action <- args[[1L]]
 download <- length(args) == 3L && action == "prepare" && args[[3L]] == "--download"
-if ((!download && length(args) != 2L) ||
-    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen")) stop(usage)
+retry <- action == "retry-predictions" && length(args) %in% c(3L, 4L)
+if ((!download && !retry && length(args) != 2L) ||
+    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen", "retry-predictions") ||
+    (action == "retry-predictions" && !retry)) stop(usage)
 lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
 if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
+checkout <- Sys.getenv("NEO_WORKFLOW_CHECKOUT")
+if (nzchar(checkout)) {
+  marker <- file.path(lib, "Neoantimon2", "setup", "workflow-source.txt")
+  installed <- if (file.exists(marker)) readLines(marker, n = 1L, warn = FALSE) else character()
+  if (!identical(installed, checkout))
+    stop("NEO_WORKFLOW_R_LIB does not contain Core from this checkout: ", lib,
+      ". Run scripts/neoantimon2 bootstrap for this checkout.", call. = FALSE)
+}
 suppressPackageStartupMessages(library(Neoantimon2))
+if (nzchar(lib) && nzchar(checkout) && !identical(
+    normalizePath(find.package("Neoantimon2"), mustWork = TRUE),
+    normalizePath(file.path(lib, "Neoantimon2"), mustWork = TRUE)))
+  stop("Neoantimon2 loaded from a different R library; check NEO_WORKFLOW_R_LIB", call. = FALSE)
 internal <- function(name) getFromNamespace(name, "Neoantimon2")
 keys <- internal("strict_keys")
 path_at <- internal("resolve_path")
@@ -49,12 +64,23 @@ keys(declaration, c("work_dir", "mode", "samples", "hla", "inputs", "core",
   "reference", "predictors", "synthetic"), "standard workflow")
 internal("scalar_text")(declaration$work_dir, "work_dir")
 work <- path_at(declaration$work_dir, dirname(config_path))
-if (!dir.exists(work) && !dir.create(work, recursive = TRUE)) stop("Cannot create work_dir")
+if (internal("inside_git_worktree")(work))
+  stop("work_dir resolves inside a Git worktree: ", work, call. = FALSE)
+if (action %in% c("reopen", "retry-predictions") && !dir.exists(file.path(work, "project"))) {
+  message("An existing project is required for ", action, ": ", work)
+  quit(status = 3L)
+}
+if (!dir.exists(work) && !dir.create(work, recursive = TRUE))
+  stop("Cannot create work_dir at ", work, call. = FALSE)
 project_path <- file.path(work, "project")
 report_path <- file.path(work, "report")
+if (file.exists(report_path) && !dir.exists(project_path))
+  stop("work_dir contains report without its project: ", report_path, call. = FALSE)
 mode <- declaration$mode
 if (!identical(mode, "predict") && !identical(mode, "sequence_only"))
   stop("Declare mode as predict or sequence_only")
+if (!is.null(declaration$synthetic))
+  internal("setup_flag")(declaration$synthetic, "synthetic")
 synthetic <- isTRUE(declaration$synthetic)
 relative <- function(p) if (is.null(p)) NULL else path_at(p, dirname(config_path))
 version <- as.character(packageVersion("Neoantimon2"))
@@ -76,41 +102,6 @@ if (!is.null(config_core$predictors)) stop("Declare standard predictors in predi
 if (!is.null(config_core$paths)) stop("Use work_dir and YAML-relative input or resource paths")
 resources <- config_core$resources
 config_core$resources <- NULL
-
-# Cache a scoped view for a no-alt genome. The original annotation and
-# out-of-scope catalogs remain bound in provenance. No contig rename occurs.
-scope_gtf <- function(path, fai) {
-  identity <- list(gtf_sha256 = sha(path), contigs = as.list(sort(unique(fai$contig), method = "radix")))
-  prefix <- file.path(work, paste0("annotation-", internal("infra_hash")(identity)))
-  scoped <- paste0(prefix, ".gtf.gz")
-  receipt <- paste0(prefix, ".json")
-  if (file.exists(receipt)) {
-    record <- jsonlite::read_json(receipt)
-    if (!file.exists(record$path) || !identical(record$sha256, sha(record$path))) stop("Scoped GTF hash mismatch")
-    return(record)
-  }
-  temp <- tempfile(".annotation-", tmpdir = work)
-  on.exit(unlink(temp))
-  source <- internal("reference_connection")(path)
-  dest <- gzfile(temp, "wt")
-  excluded <- integer()
-  tryCatch(repeat {
-    lines <- readLines(source, n = 50000L, warn = FALSE)
-    if (!length(lines)) break
-    contigs <- sub("\t.*", "", lines)
-    keep <- startsWith(lines, "#") | contigs %in% fai$contig
-    counts <- table(contigs[!keep])
-    for (contig in names(counts)) excluded[contig] <-
-      counts[[contig]] + if (contig %in% names(excluded)) excluded[[contig]] else 0L
-    writeLines(lines[keep], dest)
-  }, finally = {close(source); close(dest)})
-  record <- list(path = if (length(excluded)) scoped else path,
-    sha256 = if (length(excluded)) sha(temp) else identity$gtf_sha256,
-    original_sha256 = identity$gtf_sha256, excluded_gtf_rows = as.list(excluded))
-  if (length(excluded) && !file.rename(temp, scoped)) stop("Cannot publish scoped GTF")
-  write_json(record, receipt)
-  record
-}
 
 reference_configuration <- function(acquire = FALSE) {
   r <- declaration$reference
@@ -173,7 +164,7 @@ reference_configuration <- function(acquire = FALSE) {
       bound$reference.genome_fai <- list(path = fai_path, required = TRUE,
         version = "GRCh38.p14", source = "Index for user-supplied GRCh38 FASTA")
       if (isTRUE(r$allow_missing_aux_contigs) && !is.null(bound$reference.annotation_gtf)) {
-        scope <- scope_gtf(bound$reference.annotation_gtf$path, fai)
+        scope <- internal("setup_scope_gtf")(bound$reference.annotation_gtf$path, fai, work)
         bound$reference.annotation_gtf$path <- scope$path
         bound$reference.annotation_gtf$checksum <- list(algorithm = "sha256", scope = "file",
           value = scope$sha256)
@@ -283,11 +274,7 @@ check_hla <- function(project, providers) {
   }
 }
 
-expected_metrics <- function(provider, task) {
-  if (provider != "mhcflurry") return(c("BA_nM", "BA_rank", "EL_score", "EL_rank"))
-  if (task == "mhc1_binding") c("BA_nM", "BA_rank") else
-    c("BA_nM", "BA_rank", "presentation_score", "presentation_percentile")
-}
+expected_metrics <- internal("predictor_required_metrics")
 
 check_predictors <- function(config, providers, smoke) {
   if (!length(providers)) return(list())
@@ -320,13 +307,13 @@ check_predictors <- function(config, providers, smoke) {
   })
 }
 
-prediction_summary <- function(project, results) {
+prediction_summary <- function(project, results, stored = NULL) {
   requests <- project$config$predictors
   if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list(),
     snv_pairs = list(status = "NOT_REQUESTED")))
   if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list(),
     snv_pairs = list(status = "NO_CANDIDATES")))
-  stored <- internal("somatic_prediction_runs")(project)
+  if (is.null(stored)) stored <- internal("somatic_prediction_runs")(project)
   detail <- lapply(requests, function(request) {
     ii <- startsWith(request$task, "mhc2_")
     ids <- results$candidate_id[results$hla_class == if (ii) "II" else "I"]
@@ -371,7 +358,7 @@ prediction_summary <- function(project, results) {
 phase <- "INPUT_INSUFFICIENT"
 germline_import <- NULL
 tryCatch({
-  if (action != "reopen") {
+  if (!action %in% c("reopen", "retry-predictions")) {
     refs <- reference_configuration(download)
     providers <- provider_requests()
     config <- make_config(refs, providers)
@@ -381,26 +368,25 @@ tryCatch({
       paste(c(refs_check$files$message[nzchar(refs_check$files$message)],
         if (refs_check$reference_validation$status == "FAILED")
           refs_check$reference_validation$message), collapse = "\n"))
+    existing <- dir.exists(project_path)
+    if (action != "prepare" && existing) {
+      saved <- internal("read_manifest")(project_path)$config$predictors
+      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
+    }
     if (action != "prepare") {
-      project <- declare_project(config)
+      project <- declare_project(config, if (existing) project_path else NULL)
       check_hla(project, providers)
     }
     checks <- check_predictors(config, providers, smoke = action == "prepare")
+    if (action != "prepare" && !existing)
+      project <- internal("initialize_run")(project, project_path)
     if (action == "preflight") {
-      audit <- new.env(parent = emptyenv())
-      events <- internal("event_import_project")(project, audit)
-      germline_import <- internal("germline_vcf_audit_summary")(as.list(audit, sorted = TRUE))
-      source_inputs <- Filter(function(i) i$input_role == "somatic_sv_vcf", project$inputs)
-      bnd <- list()
-      if (length(source_inputs)) {
-        bundle <- internal("reference_bundle")(project)
-        ref <- internal("event_reference_open")(bundle)
-        bnd <- tryCatch(unlist(lapply(source_inputs, internal("source_bnd_rows"), ref),
-          recursive = FALSE), finally = internal("event_reference_close")(ref))
-      }
-      status("READY", event_count = length(events),
+      scope <- internal("preflight_event_scope")(project)
+      germline_import <- scope$germline_import
+      status("READY", event_count = length(scope$events),
         germline_import = germline_import,
-        bnd_statuses = as.list(table(vapply(bnd, `[[`, "", "observed_status"))),
+        bnd_statuses = as.list(table(vapply(scope$bnd, `[[`, "", "observed_status"))),
         input_bindings = project$inputs, reference_scope = refs$scope, predictors = checks)
       quit(status = 0L)
     }
@@ -409,16 +395,20 @@ tryCatch({
         predictors = checks)
       quit(status = 0L)
     }
-    if (dir.exists(project_path)) {
-      saved <- internal("read_manifest")(project_path)$config$predictors
-      if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
-        stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
-    }
     phase <- "EXECUTION_FAILED"
-    project <- neo_run(declare_project(config, project_path))
+    project <- neo_run(project)
   } else {
     phase <- "EXECUTION_FAILED"
     project <- neo_project(path = project_path)
+    if (retry) {
+      providers <- provider_requests()
+      requested <- internal("predictor_policy")(lapply(providers, `[[`, "request"))
+      if (!identical(internal("infra_hash")(requested), internal("infra_hash")(project$config$predictors)))
+        stop("Predictor declarations changed; use a new work_dir for a different provider or model")
+      refs <- reference_configuration()
+      project <- declare_project(make_config(refs, providers), project_path)
+      check_predictors(project$config, providers, smoke = FALSE)
+    }
   }
   results <- neo_results(project)
   origins <- neo_origins(project)
@@ -435,10 +425,17 @@ tryCatch({
       write_json(unclass(neo_explain(project, candidate_id = results$candidate_id[[1L]])),
         explanation_path)
   }
-  prediction <- prediction_summary(project, results)
+  retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
+    if (length(args) == 4L) args[[4L]]) else NULL
+  prediction <- prediction_summary(project, results, retried)
+  retry_receipt <- if (retry) list(attempt = args[[3L]],
+    path = file.path(project_path, "intermediate", "prediction-retries", args[[3L]]),
+    batches_reused = sum(vapply(retried, function(r) sum(vapply(r$commands,
+      function(x) !is.null(x$reused_from_run_id), TRUE)), 0L))) else NULL
   state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    retry_receipt = retry_receipt,
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
     project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
   quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)

@@ -39,7 +39,7 @@ neo_config <- function(file = NULL, ..., env = Sys.getenv()) {
     species = "NCBITaxon:9606", policy_id = NULL),
     runtime = list(threads = 1, verbosity = "info"), checksum = "metadata",
     resources = list(), peptides = NULL, predictors = NULL, somatic_evidence = NULL,
-    somatic_priority = NULL, hla_loh = NULL, vaccine_set = NULL)
+    somatic_priority = NULL, hla_loh = NULL, vaccine_set = NULL, patient_snp_self = NULL)
   base <- NULL
   if (!is.null(file)) {
     file <- resolve_path(file)
@@ -83,6 +83,9 @@ neo_config <- function(file = NULL, ..., env = Sys.getenv()) {
   cfg$resources <- validate_resources(cfg$resources)
   if (!is.null(cfg$peptides)) cfg$peptides <- peptide_policy(cfg$peptides)
   if (!is.null(cfg$predictors)) cfg$predictors <- predictor_policy(cfg$predictors)
+  if (!is.null(cfg$patient_snp_self)) setup_flag(cfg$patient_snp_self, "patient_snp_self")
+  # An explicit OFF has the same run identity as the default.
+  if (!isTRUE(cfg$patient_snp_self)) cfg$patient_snp_self <- NULL
   if (!is.null(cfg$somatic_evidence)) cfg$somatic_evidence <- somatic_evidence_policy(cfg$somatic_evidence)
   priority_input <- cfg$somatic_priority
   if (is.null(priority_input)) priority_input <- list()

@@ -25,15 +25,10 @@ class AcquisitionTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def curl(self, *args, **kwargs):
-        if args[0] == 'curl':
-            Path(args[args.index('--output') + 1]).write_bytes(self.good.read_bytes())
-        else:
-            return self.real_run(*args, **kwargs)
-
     def acquire(self, output):
-        self.real_run = a.run
-        with patch.object(a, 'run', side_effect=self.curl):
+        def transfer(url, stage, state):
+            stage.write_bytes(self.good.read_bytes())
+        with patch.object(a, 'http_transfer', side_effect=transfer):
             return a.acquire('https://example.invalid/release-1/source.fa.gz', output)
 
     def test_truncated_prior_download_is_replaced_only_after_validation(self):
@@ -46,14 +41,11 @@ class AcquisitionTests(unittest.TestCase):
     def test_failed_downloader_preserves_old_destination(self):
         out = self.root / 'destination.fa.gz'
         out.write_bytes(b'partial')
-        self.real_run = a.run
-        def fail(*args, **kwargs):
-            if args[0] == 'curl':
-                Path(args[args.index('--output') + 1]).write_bytes(b'half-new')
-                raise subprocess.CalledProcessError(22, 'curl')
-            return self.real_run(*args, **kwargs)
-        with patch.object(a, 'run', side_effect=fail):
-            with self.assertRaises(subprocess.CalledProcessError):
+        def fail(url, stage, state):
+            stage.write_bytes(b'half-new')
+            raise RuntimeError('transfer interrupted')
+        with patch.object(a, 'http_transfer', side_effect=fail):
+            with self.assertRaisesRegex(RuntimeError, 'transfer interrupted'):
                 a.acquire('https://example.invalid/failed', out)
         self.assertEqual(out.read_bytes(), b'partial')
 
@@ -63,11 +55,10 @@ class AcquisitionTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.acquire(out)
         self.assertFalse(out.exists())
 
-    def test_complete_download_reused_without_curl(self):
-        self.real_run = a.run
-        with patch.object(a, 'run', wraps=a.run) as call:
+    def test_complete_download_reused_without_http(self):
+        with patch.object(a, 'http_transfer') as download:
             a.acquire('https://example.invalid/never-needed', self.good)
-            self.assertFalse(any(c.args[0] == 'curl' for c in call.call_args_list))
+            download.assert_not_called()
 
     def test_truncated_plain_fasta_reconstructed_from_valid_gzip(self):
         fasta = self.root / 'reference.fa'
@@ -107,30 +98,24 @@ class AcquisitionTests(unittest.TestCase):
     def test_vcf_index_pair_validated_before_promotion_and_reused(self):
         panel = self.panel()
         output = self.root/'paired/panel.vcf.gz'
-        real = a.run
-        def copy(*args, **kwargs):
-            if args[0]=='curl':
-                target=Path(args[args.index('--output')+1])
-                source=Path(str(panel)+'.tbi') if target.name.endswith('.tbi') else panel
-                target.write_bytes(source.read_bytes())
-            else: return real(*args,**kwargs)
-        with patch.object(a,'run',side_effect=copy):
-            a.acquire_pair('https://example.invalid/panel.vcf.gz',output,'.tbi',a.vcf_pair)
+        def copy(url, target, state):
+            source = Path(str(panel) + '.tbi') if target.name.endswith('.tbi') else panel
+            target.write_bytes(source.read_bytes())
+        with patch.object(a, 'http_transfer', side_effect=copy):
+            a.acquire_pair('https://example.invalid/panel.vcf.gz', output, '.tbi', a.vcf_pair)
         a.vcf_pair(output)
-        with patch.object(a,'run',wraps=a.run) as calls:
-            a.acquire_pair('https://example.invalid/never-needed',output,'.tbi',a.vcf_pair)
-            self.assertFalse(any(c.args[0]=='curl' for c in calls.call_args_list))
+        with patch.object(a, 'http_transfer') as download:
+            a.acquire_pair('https://example.invalid/never-needed', output, '.tbi', a.vcf_pair)
+            download.assert_not_called()
 
     def test_vcf_pair_index_failure_does_not_promote_main_file(self):
-        panel=self.panel();output=self.root/'paired/panel.vcf.gz';real=a.run
-        def fail_index(*args,**kwargs):
-            if args[0]=='curl':
-                target=Path(args[args.index('--output')+1])
-                target.write_bytes(b'bad index' if target.name.endswith('.tbi') else panel.read_bytes())
-            else: return real(*args,**kwargs)
-        with patch.object(a,'run',side_effect=fail_index):
+        panel = self.panel()
+        output = self.root / 'paired/panel.vcf.gz'
+        def fail_index(url, target, state):
+            target.write_bytes(b'bad index' if target.name.endswith('.tbi') else panel.read_bytes())
+        with patch.object(a, 'http_transfer', side_effect=fail_index):
             with self.assertRaises(subprocess.CalledProcessError):
-                a.acquire_pair('https://example.invalid/panel.vcf.gz',output,'.tbi',a.vcf_pair)
+                a.acquire_pair('https://example.invalid/panel.vcf.gz', output, '.tbi', a.vcf_pair)
         self.assertFalse(output.exists())
         self.assertFalse(Path(str(output)+'.tbi').exists())
 

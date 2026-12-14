@@ -196,7 +196,7 @@ translation_extension_events <- function(context, rows, spec, tumor, termination
   included <- c(context$germline_event_ids, context$somatic_event_ids)
   first <- spec$annotated_stop_tx + 3L
   limit <- if (is.null(tumor$stop_nt)) spec$transcript_length else
-    min(spec$transcript_length, tumor$stop_nt + 2L)
+    translation_reference_reach(tumor$origin, tumor$edits, tumor$stop_nt + 2L)
   if (first > limit) return(list(status = "NONE", event_ids = character()))
   touched <- spec$exon_coordinates[seq.int(first, limit)]
   found <- list()

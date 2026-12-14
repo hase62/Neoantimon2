@@ -108,9 +108,18 @@ predictor_read_run <- function(artifact_root, run_id) {
   old
 }
 
-predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw = NULL) {
+predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw = NULL,
+                          previous = NULL, evidence_root = file.path("intermediate", "prediction_runs")) {
   predictor_options_validate(prepared$provider,prepared$task,options)
   run_id <- predictor_run_identity(prepared,options)
+  if (!is.null(previous)) {
+    if (!identical(previous$run_id, predictor_run_identity(prepared, previous$options)) ||
+        !identical(options[names(options) != "retry_token"],
+          previous$options[names(previous$options) != "retry_token"]))
+      stop("Prediction retry identity mismatch")
+    previous$result <- predictor_read_run(previous$root, previous$run_id)
+    previous$path <- file.path(previous$root, previous$run_id)
+  }
   target <- file.path(artifact_root,run_id)
   stored <- file.path(target,"result.rds")
   if (file.exists(stored)) return(predictor_read_run(artifact_root,run_id))
@@ -135,8 +144,6 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     input_path <- file.path(temp,input_name); output_path <- file.path(temp,raw_name)
     writeLines(predictor_input(prepared,allele),input_path,useBytes=TRUE)
     execute_input <- if (is.null(dtu_scratch)) input_path else file.path(dtu_scratch, "peptides.txt")
-    if (!is.null(dtu_scratch) && !file.copy(input_path, execute_input, overwrite = TRUE))
-      stop("Cannot stage DTU peptide input")
     command <- predictor_command(prepared,allele,execute_input,output_path)
     # Only relative artifact names and a digest are stored; temp paths are
     # excluded from deterministic run identity and persisted command evidence.
@@ -148,6 +155,23 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
           if (prepared$provider=="netmhciipan") c("-inptype","1") else character(),
           "-a",allele,"-BA"),
       input_file=input_name,input_sha256=digest::digest(file=input_path,algo="sha256",serialize=FALSE))
+    reused <- if (!is.null(previous)) predictor_reusable_batch(prepared, previous, allele)
+    if (!is.null(reused)) {
+      if (!identical(commands[[allele]]$input_sha256, reused$command$input_sha256))
+        stop("Prediction retry batch input digest changed")
+      for (item in reused$artifacts) {
+        if (!file.copy(file.path(previous$path, item$file), file.path(temp, item$file)))
+          stop("Cannot copy verified prediction batch artifact")
+      }
+      artifacts <- c(artifacts, reused$artifacts)
+      commands[[allele]]$exit_status <- 0L
+      commands[[allele]]$reused_from_run_id <- previous$run_id
+      raw[[allele]] <- reused$payload
+      raw_refs[[allele]] <- file.path(evidence_root, run_id, raw_name)
+      next
+    }
+    if (!is.null(dtu_scratch) && !file.copy(input_path, execute_input, overwrite = TRUE))
+      stop("Cannot stage DTU peptide input")
     output <- NULL
     if (!is.null(fixture_raw)) output <- fixture_raw[[allele]]
     else if (prepared$provider=="fixture") output <- NULL
@@ -183,7 +207,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
       raw[[allele]] <- output
       artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=raw_name,kind="raw_output",
         sha256=digest::digest(file=output_path,algo="sha256",serialize=FALSE))
-      raw_refs[[allele]] <- file.path("intermediate","prediction_runs",run_id,raw_name)
+      raw_refs[[allele]] <- file.path(evidence_root,run_id,raw_name)
     }
   }
   normalized <- predictor_normalize(prepared,raw,run_id,raw_refs,
@@ -210,18 +234,23 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   result
 }
 
+predictor_prepare_request <- function(request, peptide_result, events) {
+  cap <- predictor_capability(request$provider, request$executable, request$model_path)
+  candidates <- peptide_result$candidates
+  plan <- if (isTRUE(request$options$snv_pairs))
+    snv_pair_plan(candidates, peptide_result$origins, events, request$task)
+  prepared <- predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap)
+  if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
+  prepared
+}
+
 prediction_stage_run <- function(project, peptide_result, events = list()) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
   out <- list()
   for (request in policy) {
-    cap <- predictor_capability(request$provider,request$executable,request$model_path)
-    candidates <- peptide_result$candidates
+    prepared <- predictor_prepare_request(request, peptide_result, events)
     options <- request$options
-    plan <- if (isTRUE(options$snv_pairs))
-      snv_pair_plan(candidates, peptide_result$origins, events, request$task) else NULL
-    prepared <- predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap)
-    if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
     run_id <- predictor_run_identity(prepared,options)
     step <- paste0("prediction_",sub("^predictor-run-","",run_id))
     fp <- predictor_fingerprints(project,prepared,options)

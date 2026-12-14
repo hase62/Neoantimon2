@@ -4,7 +4,8 @@ translation_stage_path <- function(project)
 translation_stage_fingerprints <- function(project) checkpoint_fingerprints(
   inputs = list(reconstruction_output = reconstruction_stage_output(project),
                 phase_output = phase_stage_output(project)),
-  config = list(policy = translation_policy(), analysis_id = project$analysis_id),
+  config = list(policy = translation_policy(), extension_reach = "reference-coordinates-v1",
+    analysis_id = project$analysis_id),
   dependencies = list(reference = sorted_records(identity_records(project$resources))))
 
 translation_stage_output <- function(project) list(

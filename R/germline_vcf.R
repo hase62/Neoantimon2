@@ -1,8 +1,8 @@
 # Import genotype calls separately from the diploid phase model. A missing
 # allele has no alternate assertion, including the unknown side of a partial call.
-germline_vcf_import_version <- function() "germline-callability-v1"
+germline_vcf_import_version <- function() "germline-callability-v5-deferred-alleles"
 
-germline_vcf_gt <- function(gt, alt_count, input_id, line_number) {
+germline_vcf_gt <- function(gt, alt_count, input_id, line_number, role = "germline") {
   if (is.null(gt)) return(list(status = "GT_ABSENT", called_alts = NULL))
   if (gt %in% c(".", "./.", ".|."))
     return(list(status = "NO_CALL", called_alts = integer()))
@@ -11,13 +11,14 @@ germline_vcf_gt <- function(gt, alt_count, input_id, line_number) {
   fail <- function(reason) stop(reason, " for input ", input_id, " at line ",
     line_number, call. = FALSE)
   if (!grepl("^(?:[0-9]+|[.])(?:[/|](?:[0-9]+|[.]))*$", gt, perl = TRUE))
-    fail("Malformed germline GT")
+    fail(paste("Malformed", role, "GT"))
   tokens <- strsplit(gt, "[/|]", perl = TRUE)[[1L]]
   missing <- tokens == "."
   if (all(missing)) return(list(status = "NO_CALL", called_alts = integer()))
   indexes <- suppressWarnings(as.numeric(tokens[!missing]))
   if (any(!is.finite(indexes)) || any(indexes > alt_count))
-    fail("Germline GT allele index exceeds ALT count")
+    fail(paste0(toupper(substring(role, 1L, 1L)), substring(role, 2L),
+      " GT allele index exceeds ALT count"))
   alts <- sort(unique(as.integer(indexes[indexes > 0L])))
   if (any(missing)) return(list(status = if (length(alts)) "PARTIAL_WITH_ALT" else
     "PARTIAL_REFERENCE_ONLY", called_alts = integer()))
@@ -28,7 +29,7 @@ germline_vcf_gt <- function(gt, alt_count, input_id, line_number) {
 
 germline_vcf_gap_end <- function(pos, ref, end, contig_length, input_id, line_number) {
   ref_end <- pos + nchar(ref) - 1L
-  stop_at <- if (is.null(end)) ref_end else suppressWarnings(as.numeric(end))
+  stop_at <- if (is.null(end) || identical(end, ".")) ref_end else suppressWarnings(as.numeric(end))
   if (isTRUE(end) || !is.finite(stop_at) || stop_at != floor(stop_at) ||
       stop_at < ref_end || stop_at > min(contig_length, .Machine$integer.max))
     stop("Invalid germline no-call span for input ", input_id, " at line ",
@@ -64,6 +65,13 @@ germline_vcf_audit <- function(input, vcf_sample_id, counts, gaps, contigs) {
 }
 
 germline_vcf_audit_summary <- function(audit) unname(lapply(audit, `[[`, "summary"))
+
+germline_vcf_unresolved <- function(audit, sample, contig, starts, ends) {
+  unlist(lapply(audit, function(input) {
+    if (!identical(input$summary$sample_id, sample)) return(NULL)
+    Filter(function(x) any(starts <= x$end & ends >= x$start, na.rm = TRUE), input$unresolved[[contig]])
+  }), recursive = FALSE, use.names = FALSE)
+}
 
 # Scope uncertainty to the logical sample and the translated transcript.
 # An unknown germline edit can affect splicing or the reading frame beyond

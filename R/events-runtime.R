@@ -40,8 +40,16 @@ event_stage_fingerprints <- function(project) {
     assembly = project$config$scientific$genome_assembly,
     normalization = "t006-primary-small-variant-v1")
   if (germline_stage_enabled(project)) config$germline_vcf <- germline_vcf_import_version()
+  if (any(vapply(project$inputs, function(x) identical(x$input_role, "somatic_vcf"), TRUE)))
+    config$somatic_vcf <- "deferred-alleles-v1"
+  if (any(vapply(project$inputs, function(x) identical(x$input_role, "germline_snp_table"), TRUE)))
+    config$germline_snp_table <- "normalized-somatic-scope-v1"
+  if (length(source_bnd_inputs(project))) config$bnd_import <- source_bnd_import_version()
+  inputs <- list(input_fingerprint = project$input_fingerprint)
+  indexes <- germline_index_identity(project)
+  if (length(indexes)) inputs$germline_indexes <- indexes
   checkpoint_fingerprints(
-    inputs = list(input_fingerprint = project$input_fingerprint),
+    inputs = inputs,
     config = config,
     dependencies = list(reference = sorted_records(identity_records(project$resources))))
 }
@@ -60,7 +68,8 @@ event_stage_run <- function(project) {
   checkpoint_update(project, "event_import", "RUNNING", fp)
   tryCatch({
     audit <- if (germline_stage_enabled(project)) new.env(parent = emptyenv())
-    rows <- event_import_project(project, audit)
+    bnd <- if (!is.null(audit)) unlist(source_bnd_stage_run(project), recursive = FALSE) else list()
+    rows <- event_import_project(project, audit, scoped = TRUE, bnd = bnd)
     validate_table(rows, "events")
     atomic_json(rows, event_stage_path(project))
     outputs <- list(event_stage_output(project))
@@ -71,5 +80,21 @@ event_stage_run <- function(project) {
     checkpoint_update(project, "event_import", "FAILED", fp,
                       error = list(code = runtime_error_code(e)))
     stop(e)
+  })
+}
+
+preflight_event_scope <- function(project) {
+  with_pipeline_writer(project, function() {
+    completed <- identical(read_manifest(project$path)$status, "COMPLETED")
+    if (completed) {
+      events <- read_runtime_snapshot(project)$events
+      bnd <- Filter(function(row) row$provider %in%
+        c("Severus", "SAVANA", "paired_breakend_vcf"), source_read(project)$observations)
+    } else {
+      events <- run_progress_stage(project, "preflight_event_import", event_stage_run(project))
+      bnd <- unlist(source_bnd_stage_run(project), recursive = FALSE)
+    }
+    list(events = events, bnd = bnd,
+      germline_import = germline_vcf_audit_summary(germline_stage_read(project)))
   })
 }

@@ -217,63 +217,71 @@ reconstruction_layer <- function(model, reference, rows) {
   list(status = "COMPLETE", cds = paste0(sequences, collapse = ""), edits = projected)
 }
 
-# Bounded stop-loss repair: only length-preserving, explicitly cis somatic
-# substitutions that translation actually reaches are admitted. Unresolved,
-# opposing, complex and germline extension peers remain under the T009 guard.
+# Admit exon-projectable edits with a determined haplotype as translation
+# reaches them. A normal edit must be applied to both sequence layers.
 reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) {
+  current <- function() list(somatic = group, germline = normal_rows)
   if (!is.null(ref$reason) || model$incomplete || model$contig == "chrM" ||
-      !nrow(model$stop_segments)) return(group)
+      !nrow(model$stop_segments)) return(current())
   substitution <- function(x) {
     e <- reconstruction_edit_core(x)
     !is.null(e) && !e$insertion && e$delta == 0L
   }
-  if (!all(vapply(c(group, normal_rows), substitution, TRUE))) return(group)
+  if (!all(vapply(c(group, normal_rows), substitution, TRUE))) return(current())
   ex <- translation_coordinates(model$exons, model$strand)
   cds <- match(translation_coordinates(model$segments, model$strand), ex)
   stop_pos <- match(translation_coordinates(model$stop_segments, model$strand), ex)
   if (length(stop_pos) != 3L || anyNA(c(cds, stop_pos)) ||
-      !identical(as.integer(stop_pos), as.integer(max(cds) + 1:3))) return(group)
+      !identical(as.integer(stop_pos), as.integer(max(cds) + 1:3))) return(current())
   tx_model <- model; tx_model$segments <- model$exons
   tx_ref <- list(forward = ref$exon_forward)
   normal <- reconstruction_layer(tx_model, tx_ref, normal_rows)
   if (normal$status != "COMPLETE" ||
       !substring(normal$cds, min(stop_pos), max(stop_pos)) %in% c("TAA","TAG","TGA"))
-    return(group)
+    return(current())
   candidates <- Filter(function(x) {
     if (!identical(x$contig, model$contig) ||
         !identical(x$sample_id, group[[1L]]$sample_id) ||
-        !identical(x$event_role, "somatic") || !substitution(x)) return(FALSE)
+        !x$event_role %in% c("somatic", "germline")) return(FALSE)
     e <- reconstruction_edit_core(x)
-    pos <- match(seq.int(e$start, e$end), ex)
-    !anyNA(pos) && all(pos > max(stop_pos)) &&
+    projected <- translation_project_rows(list(x), ex, model$strand)
+    !is.null(e) && e$delta %% 3L == 0L && length(projected) == 1L &&
+      projected[[1L]]$ref_start > max(stop_pos) &&
       identical(reconstruction_project_edit(e, model$exons)$status, "PROJECTED")
   }, rows)
+  if (!length(candidates)) return(current())
+  positions <- vapply(candidates, function(x)
+    translation_project_rows(list(x), ex, model$strand)[[1L]]$ref_start, 0L)
+  ord <- order(positions, vapply(candidates, `[[`, "", "event_id"), method = "radix")
+  candidates <- candidates[ord]
+  positions <- positions[ord]
   repeat {
     combined <- reconstruction_tumor_rows(normal_rows, group)
-    if (combined$status != "COMPLETE") return(group)
-    tumor <- reconstruction_layer(tx_model, tx_ref, combined$rows)
+    if (combined$status != "COMPLETE") return(current())
+    edits <- translation_project_rows(combined$rows, ex, model$strand)
+    if (is.null(edits)) return(current())
+    tumor <- translation_apply_map(ref$transcript, edits)
     if (tumor$status != "COMPLETE" ||
-        substring(tumor$cds, min(stop_pos), max(stop_pos)) %in% c("TAA","TAG","TGA"))
-      return(group)
-    start <- min(cds); count <- (nchar(tumor$cds) - start + 1L) %/% 3L
-    if (count < 1L || substring(tumor$cds, start, start+2L) != "ATG") return(group)
-    protein <- reconstruction_translate(substring(tumor$cds, start, start+count*3L-1L))
+        substring(tumor$sequence, min(stop_pos), max(stop_pos)) %in% c("TAA","TAG","TGA"))
+      return(current())
+    start <- min(cds); count <- (nchar(tumor$sequence) - start + 1L) %/% 3L
+    if (count < 1L || substring(tumor$sequence, start, start + 2L) != "ATG") return(current())
+    protein <- reconstruction_translate(substring(tumor$sequence, start, start + count * 3L - 1L))
+    if (is.null(protein)) return(current())
     first_stop <- regexpr("*", protein, fixed=TRUE)[[1L]]
-    end <- if (first_stop > 0L) start + first_stop*3L-1L else nchar(tumor$cds)
+    end <- if (first_stop > 0L) translation_reference_reach(tumor$origin,
+      tumor$edits, start + first_stop * 3L - 1L) else length(ex)
+    already <- vapply(c(group, normal_rows), `[[`, "", "event_id")
+    eligible <- which(positions <= end & !vapply(candidates, `[[`, "", "event_id") %in% already)
     admitted <- Filter(function(x) {
-      if (x$event_id %in% vapply(group, `[[`, "", "event_id")) return(FALSE)
-      e <- reconstruction_edit_core(x); pos <- match(seq.int(e$start, e$end), ex)
-      all(pos <= end) && all(vapply(group, function(anchor)
+      if (identical(x$event_role, "germline") && reconstruction_homozygous(x)) return(TRUE)
+      all(vapply(group, function(anchor)
         identical(phase_relative_events(rows, anchor$event_id, x$event_id)$relation,
           "SAME_HAPLOTYPE"), TRUE))
-    }, candidates)
-    if (!length(admitted)) return(group)
-    # Pairwise consistency is mandatory; do not close a contradictory phase graph.
-    pair <- c(group, admitted)
-    for (a in pair) for (b in pair) if (a$event_id != b$event_id &&
-      !identical(phase_relative_events(rows,a$event_id,b$event_id)$relation,
-        "SAME_HAPLOTYPE")) return(group)
-    group <- pair
+    }, candidates[eligible])
+    if (!length(admitted)) return(current())
+    if (identical(admitted[[1L]]$event_role, "germline"))
+      normal_rows <- c(normal_rows, admitted[1L]) else group <- c(group, admitted[1L])
   }
 }
 
@@ -471,12 +479,14 @@ reconstruction_contexts <- function(project, bundle, rows) {
         opposite = spec$opposite, sole_both = spec$sole_both)
       for (background in backgrounds) {
       normal_rows <- background$rows
-      group <- reconstruction_stoploss_peers(model, ref, spec$events, normal_rows, rows)
+      reachable <- reconstruction_stoploss_peers(model, ref, spec$events, normal_rows, rows)
+      group <- reachable$somatic
+      normal_rows <- reachable$germline
       phase_state <- background$phase_state
       germ_ids <- sort(vapply(normal_rows, `[[`, "", "event_id"), method = "radix")
       som_ids <- sort(vapply(group, `[[`, "", "event_id"), method = "radix")
       phase_rows <- c(relevant, Filter(function(x) !x$event_id %in%
-        vapply(relevant, `[[`, "", "event_id"), group))
+        vapply(relevant, `[[`, "", "event_id"), c(group, normal_rows)))
       phase_rows <- phase_rows[order(vapply(phase_rows, `[[`, "", "event_id"), method = "radix")]
       phase_context <- lapply(phase_rows, function(x) list(event_id = x$event_id,
         relation = if (reconstruction_homozygous(x)) "BOTH" else
