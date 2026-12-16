@@ -241,9 +241,15 @@ core:
     mode: pass_only
 ```
 
-Use `mode: all` to reproduce the legacy asserted-ALT behavior. Omission has
-the same behavior and identity as explicit `all`. When callers require other
-FILTERs, `mode: allowlist` and `allow: [PASS, q10, panel]` admit a row when
+Use this declaration to reproduce the legacy asserted-ALT behavior.
+
+```yaml
+core:
+  somatic_vcf_filter: {mode: all}
+```
+
+Omission has the same behavior and identity as explicit `all`. When callers
+require other FILTERs, `mode: allowlist` and `allow: [PASS, q10, panel]` admit a row when
 every semicolon-delimited token is listed. Literal `.` is unevaluated under
 `pass_only` and `allowlist`. A row combining `PASS` with failure tokens
 is excluded in either restrictive mode.
@@ -296,6 +302,27 @@ completed input checkpoint has a receipt with hashes. An unfinished write
 is recomputed. A modified committed file fails the integrity check. The
 pipeline writer lock applies to recovery. The previous paragraph on shared
 storage describes when a site can release an unverified writer guard.
+
+The [WGS fixture generator](../../scripts/development/generate_wgs_import_fixture.py)
+creates artificial inputs distributed across 24 chromosomes of a supplied
+public GRCh38 reference. The [preflight benchmark](../../scripts/development/benchmark_wgs_preflight.py)
+records elapsed time, CPU, peak RSS and the timeout exit separately from the
+CLI stage records. Use the [audit benchmark](../../scripts/development/benchmark_wgs_audit.R)
+for a component comparison on the same VCF and query intervals.
+
+In one synthetic component measurement on macOS arm64 with R 4.5.1 and
+local APFS, both versions audited 599,821 normal records and emitted the same
+26,267 event IDs and source rows. The raw and unique interval counts were
+10,628 and 10,604. The merged query used 9,579 intervals with the same
+86,920 source observations. Parser elapsed time was 798.90 s on the previous
+revision and 580.67 s after this change. CPU time was 365.34 s and 225.86 s.
+Peak process RSS was approximately 486 MiB and 463 MiB. Other validation
+jobs ran concurrently and the filesystem cache was shared.
+
+The larger synthetic preflight with 1,071,216 somatic rows and 16,258,985
+normal rows reached its 900 s measurement limit during primary GTF validation.
+The timed trial contributes a stage observation. End-to-end runtime on the
+declared reference, predictors and site remains a separate measurement.
 
 Called ambiguous sequence (`N`), spanning deletions (`*`), symbolic alleles
 and single breakends are legal VCF observations. The importer records their
