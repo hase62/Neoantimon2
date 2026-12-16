@@ -320,6 +320,26 @@ test_that("tabix scope includes REF spans and END gaps and preserves physical ro
     from = status$gaps$chr1$start))
 })
 
+test_that("tabix BED keeps WGS-scale coordinates in decimal with exact boundaries", {
+  tabix <- Sys.which("tabix")
+  bgzip <- Sys.which("bgzip")
+  skip_if(!nzchar(tabix) || !nzchar(bgzip), "HTSlib fixtures require tabix and bgzip")
+  records <- c(
+    "chr1\t10000000\toutside\tA\tC\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t10000001\tinside\tA\tC\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t10000002\toutside\tA\tC\t.\tPASS\t.\tGT\t0/1")
+  source <- architecture_vcf("normal", "germline_vcf", records)
+  input <- c(source, list(resolved_path = paste0(source$path, ".gz")))
+  expect_identical(system2(bgzip, c("-c", shQuote(source$path)), stdout = input$resolved_path), 0L)
+  expect_identical(system2(tabix, c("-C", "-p", "vcf", shQuote(input$resolved_path))), 0L)
+  ranges <- list(windows = list(list(contig = "chr1", start = 10000001, end = 10000001)),
+    anchors = list())
+  hit <- Neoantimon2:::germline_index_query(input, ranges)
+  expect_equal(hit$receipt$returned_rows, 1)
+  expect_true(exists(Neoantimon2:::germline_record_hash(records[[2L]]),
+    envir = hit$rows, inherits = FALSE))
+})
+
 test_that("retained fusion fragments apply homozygous SNPs on both strands", {
   structure <- list(sequence = "ATGAACGTA", left_length = 6L, coding_start = 1L,
     coordinates = c(1:6, 9:7), contigs = c(rep("L", 6), rep("R", 3)))

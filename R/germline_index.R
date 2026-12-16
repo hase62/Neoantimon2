@@ -37,9 +37,10 @@ germline_index_query <- function(input, plan) {
   flags <- "-l"
   if (nrow(bed$regions)) {
     regions <- bed$regions
-    regions$start <- regions$start - 1
-    utils::write.table(regions, target_file, quote = FALSE, sep = "\t", row.names = FALSE,
-      col.names = FALSE)
+    # BED needs decimal integers even for large round coordinates, which
+    # write.table() can render in scientific notation.
+    writeLines(sprintf("%s\t%.0f\t%.0f", regions$contig, regions$start - 1, regions$end),
+      target_file, useBytes = TRUE)
     flags <- c("-R", shQuote(target_file))
   }
   started <- proc.time()[["elapsed"]]
