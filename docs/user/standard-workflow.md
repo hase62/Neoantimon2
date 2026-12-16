@@ -231,6 +231,12 @@ left a run without a matching writer receipt or a legacy metadata lock is
 present, establish the old writer's state before any manual recovery. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
 
+On GNU/Linux, the [staged acceptance runner](../../scripts/development/run_wgs_acceptance.sh)
+executes `prepare`, `preflight`, `run`, and `reopen` using a new log directory.
+It saves each stage's output, timing and exit code. The runner checks
+`reopen` after a `run` exit of 4 and returns 4 when the saved result can be
+read. A failed integrity check returns its own exit code.
+
 ## Somatic FILTER and audit
 
 For WGS with assessed small variants, make literal PASS selection explicit.

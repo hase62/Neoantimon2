@@ -51,6 +51,36 @@ reference_fasta <- function(path, kind = c("transcript", "protein", "legacy")) {
   }
   reference_sort(out)
 }
+reference_gtf_attributes <- local({
+  keys <- c("gene_id", "gene_name", "transcript_id", "protein_id", "gene_type",
+    "transcript_type", "gene_biotype", "transcript_biotype", "exon_id", "exon_number")
+  suffix <- paste0("[[:space:]]*", keys, '[[:space:]]+(?:"([^"]+)"|([0-9]+));')
+  duplicate_patterns <- paste0("(?:^|(?<=;))", suffix)
+  first_patterns <- paste0(";", suffix)
+  function(raw) {
+    # A literal count is an upper bound for matches of a complete key.
+    # Retain the original boundary check for possible duplicates. Prefixing
+    # one delimiter gives the first-match search a fixed leading character
+    # while also covering an attribute at the beginning of the field.
+    prefixed <- paste0(";", raw)
+    columns <- lapply(seq_along(keys), function(i) {
+      count <- stringi::stri_count_fixed(raw, keys[[i]])
+      repeat_key <- which(count > 1L)
+      if (length(repeat_key) && any(stringi::stri_count_regex(
+          raw[repeat_key], duplicate_patterns[[i]]) > 1L))
+        stop("Duplicate GTF attribute: ", keys[[i]])
+      possible <- which(count > 0L)
+      result <- rep(NA_character_, length(raw))
+      if (length(possible)) {
+        matches <- stringi::stri_match_first_regex(prefixed[possible], first_patterns[[i]])
+        result[possible] <- ifelse(is.na(matches[, 2L]), matches[, 3L], matches[, 2L])
+      }
+      result
+    })
+    stats::setNames(columns, keys)
+  }
+})
+
 reference_gtf <- function(path, genome = NULL, collect = c("transcripts", "all"), visitor = NULL) {
   collect <- match.arg(collect)
   con <- reference_connection(path); on.exit(close(con))
@@ -82,16 +112,8 @@ reference_gtf <- function(path, genome = NULL, collect = c("transcripts", "all")
     pattern <- '[A-Za-z_][A-Za-z0-9_]*[[:space:]]+("[^"\\r\\n]*"|[0-9]+)[[:space:]]*;'
     residue <- trimws(gsub(pattern, "", x$raw_attributes, perl = TRUE))
     if (any(nzchar(residue))) stop("Malformed GTF attributes")
-    keys <- c("gene_id", "gene_name", "transcript_id", "protein_id", "gene_type", "transcript_type",
-      "gene_biotype", "transcript_biotype", "exon_id", "exon_number")
-    for (key in keys) {
-      pat <- paste0('(?:^|(?<=;))[[:space:]]*', key, '[[:space:]]+(?:"([^"]+)"|([0-9]+));')
-      if (any(stringi::stri_count_regex(x$raw_attributes, pat) > 1L))
-        stop("Duplicate GTF attribute: ", key)
-      matches <- stringi::stri_match_first_regex(x$raw_attributes, pat)
-      value <- ifelse(is.na(matches[, 2]), matches[, 3], matches[, 2])
-      x[[key]] <- value
-    }
+    attributes <- reference_gtf_attributes(x$raw_attributes)
+    x[names(attributes)] <- attributes
     if (anyNA(x$gene_id) || any(is.na(x$transcript_id) & x$feature != "gene")) stop("Missing GTF identity")
     if (!is.null(visitor)) visitor(x)
     counts <- table(x$feature)
