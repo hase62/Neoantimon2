@@ -325,10 +325,21 @@ revision and 580.67 s after this change. CPU time was 365.34 s and 225.86 s.
 Peak process RSS was approximately 486 MiB and 463 MiB. Other validation
 jobs ran concurrently and the filesystem cache was shared.
 
-The larger synthetic preflight with 1,071,216 somatic rows and 16,258,985
-normal rows reached its 900 s measurement limit during primary GTF validation.
-The timed trial contributes a stage observation. End-to-end runtime on the
-declared reference, predictors and site remains a separate measurement.
+An earlier concurrent trial reached its 900 s limit during Primary GTF
+validation. In subsequent isolated sequence-only trials with the same
+synthetic inputs and public reference, PASS-only preflight reached READY in
+3,131.39 s at the comparison revision (`04e65f3`) and in 2,210.29 s after
+the GTF lookup change. Both runs audited 1,071,216 somatic rows and
+16,258,985 normal rows, accepted 88,440 PASS rows, and wrote the same
+243,440-event checkpoint with an identical SHA-256.
+
+A separate profile over all 11,254,876 Primary GTF rows timed reading,
+parsing and validation independently. Attribute lookup went from 570.58 s
+to 99.46 s, and total GTF processing went from 653.61 s to 184.50 s.
+The returned transcript metadata had an identical SHA-256. The sequential
+macOS arm64 trials used R 4.5.1, local APFS and the normal OS cache.
+End-to-end runtime with predictors at the target site remains a separate
+measurement.
 
 Called ambiguous sequence (`N`), spanning deletions (`*`), symbolic alleles
 and single breakends are legal VCF observations. The importer records their
