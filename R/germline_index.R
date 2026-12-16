@@ -26,35 +26,42 @@ germline_index_query <- function(input, plan) {
   # BGZF requires a gzip extra field. Tabix validates the complete format.
   if (!gzip || !bitwAnd(as.integer(signature[[4L]]), 4L))
     stop("Invalid BGZF stream for index of input ", input$input_id)
-  targets <- c(plan$windows, plan$anchors)
-  receipt <- list(index = basename(index), query_intervals = length(targets))
+  bed <- plan$query
+  if (is.null(bed)) bed <- germline_query_ranges(c(plan$windows, plan$anchors))
+  receipt <- c(list(index = basename(index)), bed$summary)
   rows <- new.env(hash = TRUE, parent = emptyenv())
   target_file <- tempfile("germline-regions-", fileext = ".bed")
   result_file <- tempfile("germline-query-")
   errors <- tempfile("germline-query-errors-")
   on.exit(unlink(c(target_file, result_file, errors)))
   flags <- "-l"
-  if (length(targets)) {
-    bed <- do.call(rbind, lapply(targets, function(x)
-      data.frame(contig = x$contig, begin = x$start - 1, end = x$end)))
-    bed <- unique(bed)
-    bed <- bed[order(bed$contig, bed$begin, bed$end, method = "radix"), , drop = FALSE]
-    utils::write.table(bed, target_file, quote = FALSE, sep = "\t", row.names = FALSE,
+  if (nrow(bed$regions)) {
+    regions <- bed$regions
+    regions$start <- regions$start - 1
+    utils::write.table(regions, target_file, quote = FALSE, sep = "\t", row.names = FALSE,
       col.names = FALSE)
     flags <- c("-R", shQuote(target_file))
   }
+  started <- proc.time()[["elapsed"]]
   rc <- suppressWarnings(system2(tabix, c(flags,
     shQuote(input$resolved_path)), stdout = result_file, stderr = errors))
   if (rc != 0L)
     stop("Tabix overlap query failed for input ", input$input_id, "; verify BGZF and TBI/CSI")
-  if (!length(targets)) return(list(rows = rows, receipt = receipt))
+  receipt$tabix_seconds <- proc.time()[["elapsed"]] - started
+  receipt$returned_rows <- 0
+  receipt$distinct_raw_records <- 0
+  receipt$result_bytes <- unname(file.size(result_file))
+  if (!nrow(bed$regions)) return(list(rows = rows, receipt = receipt))
   con <- file(result_file, open = "rt")
   on.exit(close(con), add = TRUE, after = FALSE)
+  started <- proc.time()[["elapsed"]]
   repeat {
     lines <- readLines(con, 10000L, warn = FALSE)
     if (!length(lines)) break
-    for (line in lines) rows[[germline_record_hash(line)]] <- TRUE
+    receipt$returned_rows <- receipt$returned_rows + length(lines)
+    for (line in unique(lines)) rows[[germline_record_hash(line)]] <- TRUE
   }
+  receipt$query_read_hash_seconds <- proc.time()[["elapsed"]] - started
   receipt$distinct_raw_records <- length(rows)
   list(rows = rows, receipt = receipt)
 }

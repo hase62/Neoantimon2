@@ -127,12 +127,16 @@ neo_project <- function(samples = NULL, hla = NULL, reference = NULL, config = N
   }
   resources <- resolve_resources(config)
   records <- input_records(inputs, config, samples)
+  if (!is.null(config$somatic_vcf_filter) &&
+      !any(vapply(records, function(x) x$input_role == "somatic_vcf", TRUE)))
+    stop("somatic_vcf_filter requires a somatic_vcf input")
   c <- schema_contract()
   scientific <- list(contract_version = infra_version(), schema_version = c$schema_version,
     id_schema_version = c$id_schema_version, scientific = config$scientific, hla = hla,
     contexts = contexts, resources = sorted_records(identity_records(resources)))
   if (!is.null(config$peptides)) scientific$peptides <- config$peptides
   if (isTRUE(config$patient_snp_self)) scientific$patient_snp_self <- patient_snp_self_policy()
+  if (!is.null(config$somatic_vcf_filter)) scientific$somatic_vcf_filter <- config$somatic_vcf_filter
   identity <- list(config = scientific, samples = samples, inputs = sorted_records(identity_records(records)))
   p <- structure(list(project_id = project_id, analysis_context = contexts, samples = samples,
     config = config, resources = resources, inputs = records, hla = hla,

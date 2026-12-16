@@ -92,14 +92,14 @@ validate_table <- function(rows, name, contract = schema_contract()) {
     rows <- lapply(seq_len(nrow(rows)), function(i) lapply(rows, function(col) col[[i]]))
   }
   if (!is.list(rows) || !is.null(names(rows))) stop("Table must be array of records")
-  keys <- character()
+  keys <- character(length(rows))
+  primary <- unlist(def$primary_key, use.names = FALSE)
   for (i in seq_along(rows)) {
     row <- rows[[i]]
     validate_record(row, def, contract, paste0(name, "[", i, "]"))
-    key <- canonical_bytes(unname(row[unlist(def$primary_key)]))
-    if (key %in% keys) stop(name, ": duplicate primary key")
-    keys <- c(keys, key)
+    keys[[i]] <- canonical_bytes(unname(row[primary]))
   }
+  if (anyDuplicated(keys)) stop(name, ": duplicate primary key")
   invisible(TRUE)
 }
 

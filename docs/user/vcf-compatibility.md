@@ -33,12 +33,16 @@ documents paired somatic BND reconstruction and native prediction.
   retains an anchor for unequal-length alleles; repeat indels are left aligned
   against the selected reference. No-op REF=ALT and unsupported sequence syntax
   fail. This phase does not change the existing normalization or event ID rules.
-- `somatic_vcf` retains asserted ALTs regardless of GT and FILTER. It does not
-  silently apply a PASS-only or genotype filter. `germline_vcf` selects unique
+- `somatic_vcf` retains asserted ALTs regardless of GT and FILTER by default.
+  Explicit `core.somatic_vcf_filter` selects records by FILTER. The policy
+  leaves sample binding, GT interpretation and original ALT indexes independent.
+  See [Somatic FILTER and audit](standard-workflow.md#somatic-filter-and-audit).
+  `germline_vcf` selects unique
   non-reference GT indices: `0/0` contributes no events, `1/1` contributes one
   occurrence, and `1/2` selects both ALTs. Missing GT fields leave allele selection
-  unknown and retain ALTs. An explicitly unresolved/malformed germline GT such as
-  `./.` or an out-of-range index is rejected under the existing contract.
+  unknown and retain ALTs. Legal no-calls (`.`, `./.`, `.|.`) and partial
+  genotypes contribute no confirmed ALT and are audited separately from `0/0`.
+  Malformed GT and out-of-range allele indexes fail with the input ID and line.
 - FORMAT fields are looked up by name. Valid omitted trailing sample values are
   treated as missing while original FORMAT text is retained. Empty/duplicate
   keys and excess sample values are rejected. Do not replace missing values with

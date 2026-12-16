@@ -288,15 +288,18 @@ neo_check_resources <- function(profile=NULL,resources=NULL,dest=NULL,config=NUL
     catalog_sha256=attr(catalog,'sha256'))
 }
 
-setup_reference_validation <- function(config) {
+setup_reference_validation <- function(config, retain_bundle = FALSE, progress = function(stage) NULL) {
   tryCatch({
     project <- structure(list(resources=resolve_resources(config),config=config,
       analysis_id='setup-reference-validation'),class=c('neo_project','list'))
-    bundle <- reference_bundle(project)
-    list(status='PASSED',message='Existing full reference validator passed',profile=bundle$profile)
+    bundle <- reference_bundle(project, progress = progress, retain_indexes = retain_bundle)
+    report <- list(status='PASSED',message='Existing full reference validator passed',profile=bundle$profile)
+    if (retain_bundle) attr(report, "bundle") <- bundle
+    report
   },error=function(e)list(status='FAILED',message=conditionMessage(e)))
 }
-setup_check_config <- function(config,checksum,validate_reference) {
+setup_check_config <- function(config,checksum,validate_reference,retain_bundle=FALSE,
+                               progress = function(stage) NULL) {
   if(!inherits(config,'neo_config')) stop('config must be a neo_config object')
   names_all <- names(config$resources)
   legacy <- any(paste0('reference.',reference_roles('legacy')) %in% names_all)
@@ -347,7 +350,7 @@ setup_check_config <- function(config,checksum,validate_reference) {
       at <- files$role=='genome_fai';files$status[at]<-'INVALID';files$message[at]<-message
     }
   }
-  reference <- if(validate_reference) setup_reference_validation(config) else
+  reference <- if(validate_reference) setup_reference_validation(config, retain_bundle, progress) else
     list(status='NOT_RUN',message='Full cross-resource reference validation not requested')
   list(ok=all(files$status=='OK') && reference$status!='FAILED',selected_resources='configured',
     destination=config$paths$data_root,files=files,resources=config$resources,

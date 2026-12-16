@@ -8,6 +8,8 @@ germline_vcf_gt <- function(gt, alt_count, input_id, line_number, role = "germli
     return(list(status = "NO_CALL", called_alts = integer()))
   if (gt %in% c("0/0", "0|0"))
     return(list(status = "CALLED_REFERENCE", called_alts = integer()))
+  if (alt_count > 0L && gt %in% c("0/1", "1/0", "1/1", "0|1", "1|0", "1|1"))
+    return(list(status = "CALLED_ALT", called_alts = 1L))
   fail <- function(reason) stop(reason, " for input ", input_id, " at line ",
     line_number, call. = FALSE)
   if (!grepl("^(?:[0-9]+|[.])(?:[/|](?:[0-9]+|[.]))*$", gt, perl = TRUE))

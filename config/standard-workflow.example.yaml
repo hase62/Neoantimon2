@@ -73,6 +73,8 @@ predictors:
   #   model_path: ./mhcflurry-models/models.combined
   #   task: mhc1_presentation # mhc1_binding with options.affinity_only: true for BA
 core:
+  somatic_vcf_filter:
+    mode: pass_only  # For SV-only or transcript-only runs, omit this block.
   # patient_snp_self: true  # Optional observed normal coding SNP comparison, default false
   peptides:
     class_i_lengths: [8, 9, 10, 11]

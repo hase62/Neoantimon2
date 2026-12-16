@@ -52,29 +52,30 @@ reconstruction_candidate_ids <- function(bundle, rows) {
   by_contig <- lapply(split(intervals, vapply(intervals, `[[`, "", "contig")), function(x) {
     start <- vapply(x, `[[`, 0L, "start"); end <- vapply(x, `[[`, 0L, "end")
     order <- order(start, method = "radix")
-    list(start = start[order], max_end = cummax(end[order]))
+    list(start = start[order], right = cummax(end[order]))
   })
   con <- reference_connection(bundle$resources$annotation_gtf$resolved_path); on.exit(close(con))
-  ids <- character()
+  ids <- list()
   repeat {
     lines <- readLines(con, n = 10000L, warn = FALSE)
     if (!length(lines)) break
     lines <- lines[!startsWith(lines, "#")]
     if (!length(lines)) next
     parts <- stringi::stri_split_fixed(lines, "\t", omit_empty = FALSE)
-    for (p in parts) {
-      if (!p[[3L]] %in% c("CDS", "stop_codon") ||
-          is.null(by_contig[[p[[1L]]]])) next
-      start <- as.integer(p[[4L]]); end <- as.integer(p[[5L]])
-      index <- by_contig[[p[[1L]]]]
-      k <- findInterval(end, index$start)
-      relevant <- k > 0L && index$max_end[[k]] >= start
-      if (!relevant) next
-      id <- stringi::stri_match_first_regex(p[[9L]], 'transcript_id "([^"]+)";')[, 2L]
-      if (!is.na(id)) ids <- c(ids, id)
-    }
+    wanted <- vapply(parts, function(p) p[[3L]] %in% c("CDS", "stop_codon"), TRUE)
+    parts <- parts[wanted]
+    if (!length(parts)) next
+    contig <- vapply(parts, `[[`, "", 1L)
+    start <- as.integer(vapply(parts, `[[`, "", 4L))
+    end <- as.integer(vapply(parts, `[[`, "", 5L))
+    relevant <- interval_overlap(by_contig, contig, start, end)
+    if (!any(relevant)) next
+    attrs <- vapply(parts[relevant], `[[`, "", 9L)
+    id <- stringi::stri_match_first_regex(attrs, 'transcript_id "([^"]+)";')[, 2L]
+    ids[[length(ids) + 1L]] <- unique(id[!is.na(id)])
   }
-  sort(unique(ids), method = "radix")
+  ids <- unlist(ids, use.names = FALSE)
+  if (length(ids)) sort(unique(ids), method = "radix") else character()
 }
 
 reconstruction_models <- function(bundle, ids) {

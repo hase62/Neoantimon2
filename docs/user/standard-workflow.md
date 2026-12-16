@@ -176,7 +176,11 @@ checkpoints. Use the same checkout and R library for all stages. Bootstrap again
 after changing the checkout's Git revision or switching the selected library.
 For long stages, set `NEO_WORKFLOW_PROGRESS=1` to record private
 `project/intermediate/progress-<PID>.jsonl` stage timing, sampled resident memory
-and periodic germline record/allele counts. Those files can contain input IDs. A changed declaration needs a fresh work directory.
+and periodic VCF record and allele counts. Linux also records cumulative process
+I/O counters and the process peak resident set. `REUSED` marks verified checkpoint
+reads. `NEO_WORKFLOW_PROFILE=1` adds per-operation VCF timing. Profiled runs have
+extra timing overhead. Those files can contain input IDs. A changed declaration
+needs a fresh work directory.
 Keep interrupted runs for diagnosis. For an incomplete prediction on a
 completed biological run, retry with the same provider, executable, model,
 options and inputs. Use a fresh attempt identifier for each retry.
@@ -227,6 +231,35 @@ left a run without a matching writer receipt or a legacy metadata lock is
 present, establish the old writer's state before any manual recovery. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
 
+## Somatic FILTER and audit
+
+For WGS with assessed small variants, make literal PASS selection explicit.
+
+```yaml
+core:
+  somatic_vcf_filter:
+    mode: pass_only
+```
+
+Use `mode: all` to reproduce the legacy asserted-ALT behavior. Omission has
+the same behavior and identity as explicit `all`. When callers require other
+FILTERs, `mode: allowlist` and `allow: [PASS, q10, panel]` admit a row when
+every semicolon-delimited token is listed. Literal `.` is unevaluated under
+`pass_only` and `allowlist`. A row combining `PASS` with failure tokens
+is excluded in either restrictive mode.
+
+The policy applies to the `somatic_vcf` role. The run validates the whole
+file, including excluded rows. An excluded or unevaluated row supplies no
+seed, Origin, phase marker, sequence edit or germline search anchor.
+Declared germline and paired SV sources use their own contracts. For an
+SV-only project, omit the FILTER block.
+
+The private `somatic_vcf_import` status reports record and allele counts,
+FILTER and GT counts, selection outcomes and the location of its compressed
+source ledger. Use the ledger's physical line and ALT count to locate original
+ALT indexes in the unchanged, bound VCF. The event rows retain selected ALT
+indexes and the original fields. The run manifest binds the source and policy.
+
 ## Indexed germline and normal comparison
 
 Declare the original matched-normal VCF with its own column binding.
@@ -236,7 +269,13 @@ matching variant anchors, and records that bridge supported phase encodings.
 An adjacent TBI or CSI on a BGZF VCF enables the overlap query when
 `tabix` is on PATH. A cold audit streams the original data once to count
 records and genotypes, preserve original line numbers and find alleles that
-shift when normalized. Plain VCF and ordinary gzip use that stream without
+shift when normalized. The plan merges overlapping and adjacent intervals
+before invoking Tabix. The audit distinguishes the query result row count,
+distinct raw content, and physical source observations. Identical source
+lines remain individually traceable. Tabix checks the positional subset.
+The whole-file audit validates REF, GT and original rows, and checks
+normalized alleles that enter a search window from outside it. Plain VCF and
+ordinary gzip use that stream without
 an index. Supply one matching index per input. For BCF, supply the original
 VCF with its provenance. For multiple normal VCFs on one sample, a separate
 stream pass discovers shared markers and phase block connections. The
@@ -249,6 +288,14 @@ non-VCF normal inputs use their format-specific readers. A germline-only project
 standalone event inventory. The audit reports which mode it used.
 Use `neo_events()` for retained materialized events and the germline audit
 for the total input record and asserted allele counts.
+
+The preflight and run stages reuse verified somatic and germline input
+checkpoints and the dependency plan. After an interruption, rerun the same
+command with the same checkout, inputs, indexes and work directory. A
+completed input checkpoint has a receipt with hashes. An unfinished write
+is recomputed. A modified committed file fails the integrity check. The
+pipeline writer lock applies to recovery. The previous paragraph on shared
+storage describes when a site can release an unverified writer guard.
 
 Called ambiguous sequence (`N`), spanning deletions (`*`), symbolic alleles
 and single breakends are legal VCF observations. The importer records their
