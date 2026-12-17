@@ -151,7 +151,8 @@ input_evidence_stage_run <- function(project,events,peptide) {
   checkpoint_update(project,step,"RUNNING",fp)
   tryCatch({
     parsed <- input_source_rows(sources,events,project)
-    raw <- somatic_raw_construct(events,peptide,parsed,project$run_id)
+    raw <- somatic_raw_construct(events,peptide,parsed,project$run_id,
+      progress = function(stage, code) run_progress_stage(project, stage, code))
     # Retain bound file identities without rehashing large BAMs at the next stage.
     raw$bound_source_files <- sources
     raw$vcf_sources <- lapply(Filter(function(x)x$input_role=="somatic_vcf",project$inputs),

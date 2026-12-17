@@ -391,6 +391,15 @@ Measurements used local APFS and the shared OS file cache. The latter
 two cases ran alongside a VCF audit. The dense case spent 11.373 s
 ordering and materializing the complete result.
 
+On the same synthetic WGS inputs, both versions returned identical retained
+Origin, local WT, candidate, self and predictor-request records for a fixed
+subset of 12 translation contexts. With both Class length sets, the
+component took 609.129 s at the comparison revision and 12.429 s after
+grouping and exact-self changes. Explicit Class I took 9.380 s and produced
+575 of the 3,357 Origins from both-Class enumeration. The 1,425 Class I
+candidates and their request records were identical. The three cases ran
+in succession while other validation jobs were active.
+
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same
 26,267 event IDs and source rows. The raw and unique interval counts were

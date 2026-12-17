@@ -403,11 +403,21 @@ somatic_event_record <- function(event,sources,segments_by_sample) {
 }
 
 somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,expression,sources) {
-  origin_index <- stats::setNames(origins,vapply(origins,`[[`,"","origin_id"))
-  peptide_index <- stats::setNames(peptides,vapply(peptides,`[[`,"","peptide_id"))
-  event_index <- stats::setNames(event_evidence,vapply(event_evidence,`[[`,"","event_id"))
+  origin_index <- external_value_index(vapply(origins,`[[`,"","origin_id"), origins)
+  peptide_index <- external_value_index(vapply(peptides,`[[`,"","peptide_id"), peptides)
+  event_index <- external_value_index(vapply(event_evidence,`[[`,"","event_id"), event_evidence)
+  expression_samples <- vapply(Filter(function(x) x$kind == "expression", sources), `[[`, "", "sample_id")
+  sample_paths <- new.env(hash = TRUE, parent = emptyenv())
   lapply(candidates,function(candidate) {
+    sample <- candidate$sample_id
+    cached <- sample_paths[[sample]]
+    if (is.null(cached)) {
+      cached <- new.env(hash = TRUE, parent = emptyenv())
+      sample_paths[[sample]] <- cached
+    }
+    has_expression_source <- sample %in% expression_samples
     paths <- lapply(unlist(candidate$origin_ids),function(id) {
+      if (!is.null(cached[[id]])) return(cached[[id]])
       origin <- origin_index[[id]]
       if (is.null(origin)) stop("Candidate origin missing from frozen peptide artifact")
       peptide <- peptide_index[[id]]
@@ -415,41 +425,45 @@ somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,e
       somatic_ids <- sort(unique(as.character(unlist(origin$source_event_ids))),method="radix")
       germline_ids <- sort(unique(as.character(unlist(origin$germline_context_ids))),method="radix")
       all_ids <- sort(unique(c(somatic_ids,germline_ids)),method="radix")
-      if (any(!all_ids %in% names(event_index))) stop("Origin source event evidence missing")
-      if (any(vapply(event_index[somatic_ids],function(x)x$source_event_role!="somatic",TRUE)) ||
-          any(vapply(event_index[germline_ids],function(x)x$source_event_role!="germline",TRUE)))
+      found <- mget(all_ids, event_index, ifnotfound = list(NULL), inherits = FALSE)
+      if (any(lengths(found) == 0L)) stop("Origin source event evidence missing")
+      if (any(vapply(found[somatic_ids],function(x)x$source_event_role!="somatic",TRUE)) ||
+          any(vapply(found[germline_ids],function(x)x$source_event_role!="germline",TRUE)))
         stop("Origin source event role mismatch")
-      tx <- Filter(function(x) x$sample_id==candidate$sample_id &&
+      tx <- Filter(function(x) x$sample_id==sample &&
         !is.null(x$transcript_id) &&
         sub("\\.[0-9]+$","",x$transcript_id)==origin$transcript_id,expression)
-      has_expression_source <- any(vapply(sources,function(x)
-        x$kind=="expression" && x$sample_id==candidate$sample_id,TRUE))
-      list(origin_id=id,peptide_id=origin$sample_peptide_id,
+      path <- list(origin_id=id,peptide_id=origin$sample_peptide_id,
         phase_condition=peptide$provenance$phase_condition,
         peptide_phase=peptide$provenance$peptide_phase,
         reconstruction_ids=as.list(sort(unique(vapply(peptide$provenance_occurrences,
           `[[`,"","reconstruction_id")),method="radix")),
         translation_id=origin$sequence_context_id,
         somatic_event_ids=as.list(somatic_ids),germline_event_ids=as.list(germline_ids),
-        event_evidence_ids=as.list(vapply(event_index[all_ids],`[[`,"","evidence_id")),
+        event_evidence_ids=as.list(vapply(found,`[[`,"","evidence_id")),
         expression_evidence_ids=as.list(vapply(tx,`[[`,"","evidence_id")),
         expression_status=if (any(vapply(tx,function(x)x$status=="available",TRUE)))
           "available" else if (length(tx)) "unavailable" else
           if (has_expression_source) "not_evaluated" else "unavailable")
+      cached[[id]] <- path
+      path
     })
     list(candidate_id=candidate$candidate_id,sample_id=candidate$sample_id,
       origin_paths=paths)
   })
 }
 
-somatic_raw_construct <- function(events,peptide,sources,run_id=NULL) {
+somatic_raw_construct <- function(events,peptide,sources,run_id=NULL,
+                                  progress = function(stage, code) force(code)) {
   somatic_validate_source_targets(sources,events)
   segments <- lapply(Filter(function(x) x$kind=="facets_cn",sources),somatic_facets_segments)
   by_sample <- stats::setNames(segments,vapply(Filter(function(x) x$kind=="facets_cn",sources),
     `[[`,"","sample_id"))
   expression <- somatic_expression_records(sources,peptide$origins)
-  event_evidence <- lapply(events,somatic_event_record,sources=sources,segments_by_sample=by_sample)
-  rows <- unlist(Map(somatic_event_metric_rows,events,event_evidence),recursive=FALSE)
+  event_evidence <- progress("source_event_evidence",
+    lapply(events,somatic_event_record,sources=sources,segments_by_sample=by_sample))
+  rows <- progress("source_event_metric_rows",
+    unlist(Map(somatic_event_metric_rows,events,event_evidence),recursive=FALSE))
   for (x in expression) for (metric in c("gene_tpm","transcript_tpm")) {
     row <- list(sample_id=x$sample_id,analysis_context=NULL,
       target_type=if (is.null(x$transcript_id)) "gene" else "transcript",
@@ -470,8 +484,8 @@ somatic_raw_construct <- function(events,peptide,sources,run_id=NULL) {
   list(schema_version=somatic_evidence_version(),run_id=run_id,event_evidence=event_evidence,
     evidence_rows=rows,expression_evidence=expression,
     cn_segments=unlist(segments,recursive=FALSE),
-    candidate_links=somatic_candidate_links(peptide$candidates,peptide$origins,
-      peptide$peptides,
-      event_evidence,expression,sources),
+    candidate_links=progress("source_candidate_links",
+      somatic_candidate_links(peptide$candidates,peptide$origins,peptide$peptides,
+        event_evidence,expression,sources)),
     source_provenance=lapply(sources,somatic_source_provenance))
 }

@@ -100,9 +100,9 @@ somatic_validate_raw <- function(raw,events,peptide) {
   if (!setequal(vapply(raw$candidate_links,`[[`,"","candidate_id"),candidates))
     stop("Somatic candidate evidence identity mismatch")
   event_evidence_ids <- vapply(raw$event_evidence,`[[`,"","evidence_id")
-  for (link in raw$candidate_links) for (path in link$origin_paths)
-    if (any(!unlist(path$event_evidence_ids) %in% event_evidence_ids))
-      stop("Candidate source evidence link missing")
+  linked <- unlist(lapply(raw$candidate_links, function(link)
+    lapply(link$origin_paths, `[[`, "event_evidence_ids")), use.names = FALSE)
+  if (any(!linked %in% event_evidence_ids)) stop("Candidate source evidence link missing")
   invisible(TRUE)
 }
 

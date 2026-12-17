@@ -105,6 +105,33 @@ test_that("optional RNA support and expression retain distinct statuses", {
     "insufficient_depth")
 })
 
+test_that("shared Origins retain evidence paths and the candidate sample's expression", {
+  event <- somatic_test_event()
+  germline <- somatic_test_event("event:g")
+  germline$event_role <- "germline"
+  peptide <- somatic_test_peptide()
+  peptide$origins[[1L]]$germline_context_ids <- list("event:g")
+  candidate <- peptide$candidates[[1L]]
+  peptide$candidates[[2L]] <- candidate
+  peptide$candidates[[2L]]$candidate_id <- "candidate:shared"
+  peptide$candidates[[3L]] <- candidate
+  peptide$candidates[[3L]]$candidate_id <- "candidate:other"
+  peptide$candidates[[3L]]$sample_id <- "sample-2"
+  expression <- somatic_test_source("expression",
+    list(list(transcript_id = "TX1.2", expression_unit = "TPM", transcript_tpm = "1")))
+  raw <- Neoantimon2:::somatic_raw_construct(list(event, germline), peptide, list(expression))
+  links <- lapply(raw$candidate_links, function(x) x$origin_paths[[1L]])
+  expect_identical(links[[1L]], links[[2L]])
+  expect_identical(links[[1L]]$expression_status, "available")
+  expect_identical(links[[3L]]$expression_status, "unavailable")
+  expect_identical(links[[3L]]$event_evidence_ids, links[[1L]]$event_evidence_ids)
+  expect_identical(names(links[[1L]]$event_evidence_ids), c("event:a", "event:g"))
+  expect_silent(Neoantimon2:::somatic_validate_raw(raw, list(event, germline), peptide))
+  raw$candidate_links[[2L]]$origin_paths[[1L]]$event_evidence_ids[[1L]] <- "missing"
+  expect_error(Neoantimon2:::somatic_validate_raw(raw, list(event, germline), peptide),
+    "Candidate source evidence link missing")
+})
+
 test_that("FACETS segment mapping preserves boundaries, ambiguity, and build safety", {
   path <- testthat::test_path("..","fixtures","somatic","facets-cncf.tsv")
   source <- somatic_test_source("facets_cn",build="GRCh38")
