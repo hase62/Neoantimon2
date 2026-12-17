@@ -103,3 +103,8 @@ for stage in (["prepare"] if archives else []) + ["preflight"] + (["run", "reope
     (a.out/"timings.json").write_text(json.dumps(records,indent=2)+"\n")
     if code and not (stage == "run" and code == 4):
         break
+
+last = records[-1]
+if last["stage"] == "reopen" and last["exit"] == 0 and records[-2]["exit"] == 4:
+    raise SystemExit(4)
+raise SystemExit(last["exit"])
