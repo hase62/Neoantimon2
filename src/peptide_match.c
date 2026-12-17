@@ -1,7 +1,15 @@
+#if defined(__APPLE__) && defined(__clang__)
+/* R 4.5 headers use a diagnostic removed in newer Apple clang versions. */
+# pragma clang diagnostic push
+# pragma clang diagnostic ignored "-Wunknown-warning-option"
+#endif
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
 #include <R_ext/Visibility.h>
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic pop
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>

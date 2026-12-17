@@ -17,7 +17,7 @@ peptide_event_keys <- function(events) {
   list2env(as.list(keys), hash = TRUE, parent = emptyenv())
 }
 
-peptide_origin_context <- function(context, project, event_keys) {
+peptide_origin_context <- function(context, project, event_keys, contract = phase_window_contract()) {
   ct <- peptide_binding(project, context$sample_id)
   keys <- function(ids) {
     ids <- as.character(ids)
@@ -39,7 +39,8 @@ peptide_origin_context <- function(context, project, event_keys) {
     source_event_keys = somatic, phase_namespace = NULL, phase_set = NULL,
     haplotype_id = haplotype, source_subject_id = ct$source_subject_id,
     source_antigen_key = NULL, scenario_id = ct$scenario_id)
-  list(binding = ct, identity = identity, source = context$translation$mutant_protein,
+  list(binding = ct, identity = identity, template = peptide_blank("peptide_origins", contract),
+    source = context$translation$mutant_protein,
     source_length = nchar(context$translation$mutant_protein),
     sequence_ref = paste0("intermediate/translation_resolution.rds#", context$translation$translation_id),
     genes = if (is.null(context$gene_id)) list() else list(list(
@@ -55,7 +56,7 @@ peptide_origin_context <- function(context, project, event_keys) {
 }
 
 peptide_origin <- function(p, context, project, events, contract = phase_window_contract(),
-                           prepared = peptide_origin_context(context, project, peptide_event_keys(events))) {
+                           prepared = peptide_origin_context(context, project, peptide_event_keys(events), contract)) {
   ct <- prepared$binding
   identity <- prepared$identity
   identity$peptide_start_aa <- p$peptide_start_aa
@@ -111,11 +112,19 @@ peptide_origin <- function(p, context, project, events, contract = phase_window_
   for (role in c("source", "self", "presenter")) for (suffix in c("subject_id", "subject_role")) {
     name <- paste(role, suffix, sep = "_"); values[name] <- ct[name]
   }
-  out <- peptide_blank("peptide_origins", contract); out[names(values)] <- values
+  out <- prepared$template; out[names(values)] <- values
   out
 }
 
-peptide_candidate <- function(origins, presenter, project, self, contract = peptide_contract()) {
+peptide_candidate_group <- function(origins, self, contract) list(
+  template = peptide_blank("neoantigen_results", contract),
+  gene_symbols = as.list(sort(unique(as.character(unlist(lapply(origins, `[[`, "gene_symbol")))), method = "radix")),
+  origin_ids = as.list(sort(vapply(origins, `[[`, "", "origin_id"), method = "radix")),
+  self_protein_count = if (self$status == "EVALUATED")
+    as.integer(length(unique(vapply(self$matches, `[[`, "", "protein_id")))) else NULL)
+
+peptide_candidate <- function(origins, presenter, project, self, contract = peptide_contract(),
+                              prepared = peptide_candidate_group(origins, self, contract)) {
   first <- origins[[1L]]
   key <- biological_id("candidate_key", list(species = project$config$scientific$species,
     hla_class = presenter$hla_class, ligand_sequence = first$ligand_sequence,
@@ -127,9 +136,9 @@ peptide_candidate <- function(origins, presenter, project, self, contract = pept
     candidate_key = key, sample_peptide_id = first$sample_peptide_id,
     peptide_key = first$peptide_key, peptide_sequence = first$peptide_sequence,
     ligand_sequence = first$ligand_sequence, peptide_length = first$peptide_length,
-    gene_symbols = as.list(sort(unique(as.character(unlist(lapply(origins, `[[`, "gene_symbol")))), method = "radix")),
+    gene_symbols = prepared$gene_symbols,
     n_origins = as.integer(length(origins)),
-    origin_ids = as.list(sort(vapply(origins, `[[`, "", "origin_id"), method = "radix")),
+    origin_ids = prepared$origin_ids,
     mhc_key = presenter$mhc_key, hla_class = presenter$hla_class,
     hla_allele = presenter$hla_allele, hla_alpha = presenter$hla_alpha,
     hla_beta = presenter$hla_beta, hla_raw_input = presenter$raw_input,
@@ -139,13 +148,12 @@ peptide_candidate <- function(origins, presenter, project, self, contract = pept
     default_include = FALSE, analysis_context = first$analysis_context,
     self_status = if (self$status == "EVALUATED") "EVALUATED" else "NOT_EVALUABLE",
     self_exact_match = self$exact_match,
-    self_match_protein_count = if (self$status == "EVALUATED")
-      as.integer(length(unique(vapply(self$matches, `[[`, "", "protein_id")))) else NULL,
+    self_match_protein_count = prepared$self_protein_count,
     self_match_details_ref = paste0("intermediate/peptide_candidates.rds#", first$peptide_key))
   for (role in c("source", "self", "presenter")) for (suffix in c("subject_id", "subject_role")) {
     name <- paste(role, suffix, sep = "_"); values[name] <- first[name]
   }
-  out <- peptide_blank("neoantigen_results", contract); out[names(values)] <- values
+  out <- prepared$template; out[names(values)] <- values
   out$evidence_records_json <- list(peptide_self_evidence(out, project, self))
   out
 }
@@ -270,7 +278,7 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       phases$callability <- phases$callability + c(delta[["elapsed"]], sum(delta[1:2]))
       mark <- proc.time()
     }
-    if (length(generated$peptides)) prepared <- peptide_origin_context(context, project, event_keys)
+    if (length(generated$peptides)) prepared <- peptide_origin_context(context, project, event_keys, contract)
     for (p in generated$peptides) {
       origin <- peptide_origin(p, context, project, events, contract, prepared)
       p$peptide_id <- origin$origin_id; p$sequence_key <- origin$peptide_key
@@ -344,8 +352,10 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       peptide_class_lengths(policy, p$hla_class), resolved[[ct$presenter_subject_id]])
     if (!length(presenters)) next
     phase <- peptide_phase_candidate(group)
+    exact <- self[[group[[1L]]$ligand_sequence]]
+    prepared <- peptide_candidate_group(group, exact, contract)
     for (presenter in presenters) {
-      candidate <- peptide_candidate(group, presenter, project, self[[group[[1L]]$ligand_sequence]], contract)
+      candidate <- peptide_candidate(group, presenter, project, exact, contract, prepared)
       candidate[names(phase)] <- phase
       candidates[[length(candidates) + 1L]] <- candidate
       requests[[length(requests) + 1L]] <- list(candidate_id = candidate$candidate_id,

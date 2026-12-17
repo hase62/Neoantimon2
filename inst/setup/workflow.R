@@ -370,7 +370,8 @@ tryCatch({
     refs_check <- workflow_stage("cli_reference_validation",
       internal("setup_check_config")(config, checksum = TRUE,
         validate_reference = action %in% c("prepare", "preflight"),
-        retain_bundle = action == "preflight", progress = function(stage)
+        retain_bundle = action == "preflight", validation_cache = file.path(work, "reference-validation"),
+        progress = function(stage)
           internal("run_progress")(cli_progress, "cli_reference_validation", "UPDATE",
             validation_start, list(reference_step = stage))))
     if (!refs_check$ok) stop("Reference validation failed: ",

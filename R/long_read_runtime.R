@@ -187,7 +187,8 @@ long_read_validate <- function(x, project) {
     !all(unlist(c$origin_ids) %in% origins)) stop("Long-read candidate grade/provenance mismatch")
   invisible(TRUE)
 }
-long_read_stage_run <- function(project, prior_self = NULL) {
+long_read_stage_run <- function(project, prior_self = NULL,
+                                bundle = reference_bundle(project, retain_indexes = TRUE)) {
   if (!length(long_read_inputs(project))) return(NULL)
   fp <- long_read_fingerprints(project)
   step <- "long_read_extension"
@@ -197,7 +198,7 @@ long_read_stage_run <- function(project, prior_self = NULL) {
   if (!length(cp)) checkpoint_update(project, step, fingerprints = fp)
   checkpoint_update(project, step, "RUNNING", fp)
   tryCatch({
-    result <- long_read_extension_construct(project, prior_self = prior_self)
+    result <- long_read_extension_construct(project, bundle = bundle, prior_self = prior_self)
     long_read_validate(result, project)
     result$fingerprints <- fp
     tmp <- tempfile("long-read-", tmpdir = dirname(long_read_stage_path(project)))

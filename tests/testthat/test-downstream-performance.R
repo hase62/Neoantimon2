@@ -61,3 +61,30 @@ test_that("an explicit Class controls window enumeration before self or HLA", {
     predictors = list(list(provider = "netmhciipan", task = "mhc2_binding"))),
     "outside peptides.classes")
 })
+
+test_that("supplied peptide Origins remain visible across explicit Class scopes", {
+  path <- tempfile(fileext = ".fa")
+  writeLines(c(">nine", "ACDEFGHIK", ">fifteen", "ACDEFGHIKLMNPQR"), path)
+  run <- function(classes, hla) {
+    config <- neo_config(env = character(), paths = list(run_root = tempfile()),
+      peptides = list(classes = classes, class_i_lengths = 9L, class_ii_lengths = 15L))
+    input <- list(input_id = "provided", input_role = "peptide_fasta", sample_id = "s", path = path)
+    neo_run(neo_project(config = config, samples = data.frame(sample_id = "s", patient_id = "p"),
+      hla = hla, inputs = list(input)))
+  }
+  hla <- list(p = c("HLA-A*02:01", "HLA-DRA*01:01~HLA-DRB1*01:01"))
+  for (class in c("I", "II")) {
+    p <- run(class, hla)
+    candidates <- neo_results(p)
+    expect_identical(candidates$hla_class, class)
+    expect_equal(nrow(neo_origins(p)), 2L)
+    artifact <- readRDS(Neoantimon2:::peptide_stage_path(p))
+    expect_identical(names(artifact$self_matches), candidates$peptide_sequence)
+    expect_identical(neo_report_bundle(p)$manifest$peptide_scope$classes, list(class))
+    reopened <- neo_project(path = p$path)
+    expect_identical(neo_results(reopened), candidates)
+  }
+  without_hla <- run("I", NULL)
+  expect_equal(nrow(neo_origins(without_hla)), 2L)
+  expect_equal(nrow(neo_results(without_hla)), 0L)
+})

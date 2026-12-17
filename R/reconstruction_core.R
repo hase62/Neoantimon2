@@ -78,9 +78,8 @@ reconstruction_candidate_ids <- function(bundle, rows) {
   if (length(ids)) sort(unique(ids), method = "radix") else character()
 }
 
-reconstruction_models <- function(bundle, ids) {
+reconstruction_models <- function(bundle, ids, features = reference_transcript_features(bundle, ids)) {
   if (!length(ids)) return(list())
-  features <- reference_transcript_features(bundle, ids)
   groups <- split(features, features$transcript_id)
   lapply(groups, function(x) {
     cds <- x[x$feature == "CDS", , drop = FALSE]

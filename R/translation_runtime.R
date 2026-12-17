@@ -14,7 +14,7 @@ translation_stage_output <- function(project) list(
     value = digest::digest(file = translation_stage_path(project), algo = "sha256",
                            serialize = FALSE)))
 
-translation_stage_run <- function(project, phase_rows, contexts) {
+translation_stage_run <- function(project, phase_rows, contexts, bundle = reference_bundle(project)) {
   fp <- translation_stage_fingerprints(project)
   cp <- Filter(function(x) identical(x$step_id, "translation_resolution"),
                read_manifest(project$path)$checkpoints)
@@ -25,7 +25,7 @@ translation_stage_run <- function(project, phase_rows, contexts) {
   checkpoint_update(project, "translation_resolution", "RUNNING", fp)
   tryCatch({
     resolved <- if (!length(contexts)) list() else
-      translation_contexts(project, reference_bundle(project), phase_rows, contexts)
+      translation_contexts(project, bundle, phase_rows, contexts)
     path <- translation_stage_path(project)
     tmp <- tempfile("translation-resolution-", tmpdir = dirname(path))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)

@@ -21,6 +21,30 @@ ref_edit <- function(root, file, pattern, replacement) {
 }
 ref_load <- function(p) Neoantimon2:::reference_bundle(p, retain_indexes = TRUE)
 
+test_that("the CLI reference receipt reuses the validated bundle and detects tampering", {
+  p <- ref_project()
+  cache <- tempfile("reference-validation-")
+  observed <- vapply(p$resources, function(r) digest::digest(file = r$resolved_path,
+    algo = "sha256", serialize = FALSE), "")
+  used <- character()
+  progress <- function(stage) used <<- c(used, stage)
+  check <- Neoantimon2:::setup_reference_validation
+  first <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(first$status, "PASSED")
+  expect_false("Verified reference validation receipt" %in% used)
+  used <- character()
+  second <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(first, second)
+  expect_identical(used, "Verified reference validation receipt")
+  artifact <- list.files(cache, pattern = "[.]rds$", full.names = TRUE)
+  expect_length(artifact, 1L)
+  cat("changed", file = artifact, append = TRUE)
+  invalid <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(invalid$status, "FAILED")
+  expect_match(invalid$message, "receipt checksum or identity mismatch")
+  expect_identical(check(p$config, TRUE, progress, cache, observed, "changed-validator")$status, "PASSED")
+})
+
 test_that("GTF attribute lookup retains key boundaries and duplicate validation", {
   extract <- Neoantimon2:::reference_gtf_attributes
   raw <- c(

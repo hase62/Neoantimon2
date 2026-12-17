@@ -194,6 +194,16 @@ Exact self compares the complete peptide with all isoforms in the bound
 reference proteome and retains overlapping hits and original source headers.
 It is distinct from opt-in patient SNP self search and the normal wild-type
 peptide mapped to the same Origin.
+Small-variant, source and long-read stages can share previously evaluated
+queries in the same run when the reference hash, reference identity and
+selenocysteine encoding agree.
+
+The CLI can reuse a full reference validation receipt from the same work
+directory in `prepare` and `preflight` when the clean bootstrap revision,
+reference declarations and observed SHA-256 values agree. The receipt
+binds the cached reference-only bundle checksum. The pipeline also rechecks
+bound identities when sharing a validated bundle between stages in one
+process.
 
 A work directory belongs to one declaration. The first successful `preflight`
 creates its Core project and stores the checked somatic plan, scoped germline
@@ -341,6 +351,19 @@ public GRCh38 reference. The [preflight benchmark](../../scripts/development/ben
 records elapsed time, CPU, peak RSS and the timeout exit separately from the
 CLI stage records. Use the [audit benchmark](../../scripts/development/benchmark_wgs_audit.R)
 for a component comparison on the same VCF and query intervals.
+
+For a synthetic downstream trial, the [scope generator](../../scripts/development/scope_synthetic_wgs_fixture.py)
+can redistribute artificial PASS calls outside coding features while
+preserving the VCF row count and per-contig PASS counts. It reuses the
+original normal input and index, and records the number of coding
+transcripts and the input checksums. It reads only the checksummed fixture
+produced by the WGS generator.
+`benchmark_wgs_preflight.py --run --class-scope I` can continue from
+preflight through reporting and a separate reopen. To exercise licensed
+Class I inference, also supply a local `--netmhcpan-archive` and explicit
+`--hla` values. The [result verifier](../../scripts/development/check_wgs_prediction.R)
+checks the saved synthetic run, predictor values, SNV wild-type pairs and
+report artifacts with the same Core library.
 
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same

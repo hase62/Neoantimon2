@@ -21,9 +21,17 @@ source_stage_output <- function(project) list(path = "intermediate/source_event_
   checksum = list(algorithm = "sha256", scope = "file", value = digest::digest(
     file = source_stage_path(project), algo = "sha256", serialize = FALSE)))
 
-source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
-  ct <- peptide_binding(project, event$structure$sample_id)
+source_origin_context <- function(project, event, altered, orf) {
   contract <- peptide_contract()
+  list(binding = peptide_binding(project, event$structure$sample_id), contract = contract,
+    transcript_sha = peptide_digest(altered$sequence), protein_sha = peptide_digest(orf$protein),
+    template = peptide_blank("peptide_origins", contract), protein_length = nchar(orf$protein))
+}
+
+source_origin <- function(project, event, hypothesis, altered, orf, peptide,
+                          prepared = source_origin_context(project, event, altered, orf)) {
+  ct <- prepared$binding
+  contract <- prepared$contract
   sequence <- peptide$sequence
   key <- biological_id("peptide_key", list(ligand_sequence = sequence), contract)
   sample_key <- biological_id("sample_peptide_id", list(context_id = ct$context_id,
@@ -35,7 +43,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
       altered$source_models$right$model$transcript_id) else
     altered$source_models$reference$model$transcript_id
   identity <- list(transcript_id = tx, transcript_version = NULL,
-    reconstructed_sequence_checksum = peptide_digest(altered$sequence),
+    reconstructed_sequence_checksum = prepared$transcript_sha,
     peptide_start_aa = peptide$start_aa, peptide_end_aa = peptide$end_aa,
     source_event_keys = list(event$source_event_id), phase_namespace = NULL,
     phase_set = NULL,
@@ -50,7 +58,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
     sample_peptide_id = sample_key, peptide_key = key,
     peptide_sequence = sequence, ligand_sequence = sequence,
     origin_type = if (event$source_type == "fusion") "fusion" else "sequence",
-    sequence_id = paste0("protein-sha256:", peptide_digest(orf$protein)),
+    sequence_id = paste0("protein-sha256:", prepared$protein_sha),
     sequence_context_id = orf$orf_hypothesis_id,
     peptide_length = as.integer(nchar(sequence)),
     peptide_start_aa = peptide$start_aa, peptide_end_aa = peptide$end_aa,
@@ -65,9 +73,9 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
     normal_comparison_status = if (sequence_source) "NOT_EVALUATED" else "NO_SINGLE_COUNTERPART",
     upstream_flank = if (peptide$start_aa > 1L) substring(orf$protein,
       max(1L, peptide$start_aa - 5L), peptide$start_aa - 1L) else NULL,
-    downstream_flank = if (peptide$end_aa < nchar(orf$protein))
+    downstream_flank = if (peptide$end_aa < prepared$protein_length)
       substring(orf$protein, peptide$end_aa + 1L,
-        min(nchar(orf$protein), peptide$end_aa + 5L)) else NULL,
+        min(prepared$protein_length, peptide$end_aa + 5L)) else NULL,
     mutant_sequence_ref = ref, normal_sequence_ref = NULL,
     haplotype_id = hypothesis, phase_status = "NOT_APPLICABLE",
     sequence_certainty = if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"))
@@ -84,7 +92,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
       name <- paste(role, suffix, sep = "_")
       values[name] <- ct[name]
     }
-  out <- peptide_blank("peptide_origins", contract)
+  out <- prepared$template
   out[names(values)] <- values
   out
 }
@@ -200,8 +208,9 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       hypotheses[[length(hypotheses) + 1L]] <- record
       windows <- if (supplied) source_sequence_windows(orf, altered, policy) else
         source_peptide_windows(orf, policy)
+      if (length(windows)) prepared <- source_origin_context(project, event, altered, orf)
       for (p in windows) {
-        origin <- source_origin(project, event, hypothesis, altered, orf, p)
+        origin <- source_origin(project, event, hypothesis, altered, orf, p, prepared)
         origins[[length(origins) + 1L]] <- origin
         peptide_records[[length(peptide_records) + 1L]] <- list(
           origin_id = origin$origin_id, peptide_key = origin$peptide_key,
@@ -297,9 +306,10 @@ source_validate_extension <- function(x, project) {
   invisible(TRUE)
 }
 
-source_stage_run <- function(project, phase_rows = list(), prior_self = NULL) {
+source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
+                             bundle = reference_bundle(project, retain_indexes = TRUE)) {
   if (!length(source_inputs(project))) return(NULL)
-  bnd <- source_bnd_stage_run(project)
+  bnd <- source_bnd_stage_run(project, bundle)
   background <- length(bnd) && any(vapply(project$inputs, function(x)
     startsWith(x$input_role, "germline_") || x$input_role == "canonical_events", TRUE))
   dependencies <- list(reference = sorted_records(identity_records(project$resources)))
@@ -322,7 +332,7 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL) {
   if (!length(cp)) checkpoint_update(project, "source_event_extension", fingerprints = fp)
   checkpoint_update(project, "source_event_extension", "RUNNING", fp)
   tryCatch({
-    result <- source_extension_construct(project, bnd = bnd, germline_rows = phase_rows,
+    result <- source_extension_construct(project, bundle = bundle, bnd = bnd, germline_rows = phase_rows,
       germline_audit = if (background) germline_stage_read(project) else list(), prior_self = prior_self)
     source_validate_extension(result, project)
     tmp <- tempfile("source-extension-", tmpdir = dirname(source_stage_path(project)))

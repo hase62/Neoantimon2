@@ -27,6 +27,10 @@ __pycache__/
 .Rproj.user/
 *.tar.gz
 /..Rcheck/
+/src/*.o
+/src/*.so
+/src/*.dll
+/src/*.dylib
 
 # Local secrets/settings; authored examples remain tracked.
 .Renviron

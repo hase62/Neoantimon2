@@ -369,8 +369,8 @@ translation_context <- function(context, model, rows, bundle, proteins,
 translation_contexts <- function(project, bundle, rows, contexts) {
   if (!length(contexts)) return(list())
   ids <- sort(unique(vapply(contexts, `[[`, "", "transcript_id")), method = "radix")
-  models <- run_progress_stage(project, "translation_reference_models", reconstruction_models(bundle, ids))
   features <- run_progress_stage(project, "translation_reference_features", reference_transcript_features(bundle, ids))
+  models <- run_progress_stage(project, "translation_reference_models", reconstruction_models(bundle, ids, features))
   protein_ids <- unique(stats::na.omit(vapply(models, `[[`, "", "protein_id")))
   proteins <- reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path,
                                           protein_ids)

@@ -14,7 +14,7 @@ reconstruction_stage_output <- function(project) list(
     value = digest::digest(file = reconstruction_stage_path(project), algo = "sha256",
                            serialize = FALSE)))
 
-reconstruction_stage_run <- function(project, phase_rows) {
+reconstruction_stage_run <- function(project, phase_rows, bundle = reference_bundle(project)) {
   fp <- reconstruction_stage_fingerprints(project)
   cp <- Filter(function(x) identical(x$step_id, "sequence_reconstruction"),
                read_manifest(project$path)$checkpoints)
@@ -28,7 +28,7 @@ reconstruction_stage_run <- function(project, phase_rows) {
     small <- any(vapply(phase_rows, function(x)
       !is.null(x$contig) && x$event_type %in% c("SNV", "MNV", "INS", "DEL", "INDEL"), TRUE))
     contexts <- if (!small) list() else
-      reconstruction_contexts(project, reference_bundle(project), phase_rows)
+      reconstruction_contexts(project, bundle, phase_rows)
     path <- reconstruction_stage_path(project)
     tmp <- tempfile("sequence-reconstruction-", tmpdir = dirname(path))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)

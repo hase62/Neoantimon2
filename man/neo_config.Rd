@@ -28,6 +28,10 @@ none, metadata (default), sha256. Directory SHA256 hashing is rejected.
 A checksum declaration and an enabled verification mode are distinct.
 
 Scientific settings include species taxon, genome assembly and optional policy ID.
+Set \\code{peptides = list(classes = "I")} or \\code{classes = "II"} to restrict
+window generation and candidate production to that class. Use \\code{c("I", "II")}
+for both. Omitting \\code{classes} retains legacy two-class generation. The
+corresponding length settings are \\code{class_i_lengths} and \\code{class_ii_lengths}.
 Runtime settings include positive integral threads and verbosity quiet/info/debug.
 Environment prefix is NEOANTIMON2_ with suffix DATA_ROOT, RUN_ROOT, INPUT_ROOT,
 TOOLS_ROOT, REPOSITORY, THREADS, VERBOSITY or CHECKSUM.
