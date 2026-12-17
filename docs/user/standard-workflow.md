@@ -176,7 +176,11 @@ checkpoints. Use the same checkout and R library for all stages. Bootstrap again
 after changing the checkout's Git revision or switching the selected library.
 For long stages, set `NEO_WORKFLOW_PROGRESS=1` to record private
 `project/intermediate/progress-<PID>.jsonl` stage timing, sampled resident memory
-and periodic germline record/allele counts. Those files can contain input IDs. A changed declaration needs a fresh work directory.
+and periodic VCF record and allele counts. Linux also records cumulative process
+I/O counters and the process peak resident set. `REUSED` marks verified checkpoint
+reads. `NEO_WORKFLOW_PROFILE=1` adds per-operation VCF timing. Profiled runs have
+extra timing overhead. Those files can contain input IDs. A changed declaration
+needs a fresh work directory.
 Keep interrupted runs for diagnosis. For an incomplete prediction on a
 completed biological run, retry with the same provider, executable, model,
 options and inputs. Use a fresh attempt identifier for each retry.
@@ -227,6 +231,47 @@ left a run without a matching writer receipt or a legacy metadata lock is
 present, establish the old writer's state before any manual recovery. Keep the completed project, original inputs and references
 together so that the saved hashes can be checked on reopen.
 
+On GNU/Linux, the [staged acceptance runner](../../scripts/development/run_wgs_acceptance.sh)
+executes `prepare`, `preflight`, `run`, and `reopen` using a new log directory.
+It saves each stage's output, timing and exit code. The runner checks
+`reopen` after a `run` exit of 4 and returns 4 when the saved result can be
+read. A failed integrity check returns its own exit code.
+
+## Somatic FILTER and audit
+
+For WGS with assessed small variants, make literal PASS selection explicit.
+
+```yaml
+core:
+  somatic_vcf_filter:
+    mode: pass_only
+```
+
+Use this declaration to reproduce the legacy asserted-ALT behavior.
+
+```yaml
+core:
+  somatic_vcf_filter: {mode: all}
+```
+
+Omission has the same behavior and identity as explicit `all`. When callers
+require other FILTERs, `mode: allowlist` and `allow: [PASS, q10, panel]` admit a row when
+every semicolon-delimited token is listed. Literal `.` is unevaluated under
+`pass_only` and `allowlist`. A row combining `PASS` with failure tokens
+is excluded in either restrictive mode.
+
+The policy applies to the `somatic_vcf` role. The run validates the whole
+file, including excluded rows. An excluded or unevaluated row supplies no
+seed, Origin, phase marker, sequence edit or germline search anchor.
+Declared germline and paired SV sources use their own contracts. For an
+SV-only project, omit the FILTER block.
+
+The private `somatic_vcf_import` status reports record and allele counts,
+FILTER and GT counts, selection outcomes and the location of its compressed
+source ledger. Use the ledger's physical line and ALT count to locate original
+ALT indexes in the unchanged, bound VCF. The event rows retain selected ALT
+indexes and the original fields. The run manifest binds the source and policy.
+
 ## Indexed germline and normal comparison
 
 Declare the original matched-normal VCF with its own column binding.
@@ -236,7 +281,13 @@ matching variant anchors, and records that bridge supported phase encodings.
 An adjacent TBI or CSI on a BGZF VCF enables the overlap query when
 `tabix` is on PATH. A cold audit streams the original data once to count
 records and genotypes, preserve original line numbers and find alleles that
-shift when normalized. Plain VCF and ordinary gzip use that stream without
+shift when normalized. The plan merges overlapping and adjacent intervals
+before invoking Tabix. The audit distinguishes the query result row count,
+distinct raw content, and physical source observations. Identical source
+lines remain individually traceable. Tabix checks the positional subset.
+The whole-file audit validates REF, GT and original rows, and checks
+normalized alleles that enter a search window from outside it. Plain VCF and
+ordinary gzip use that stream without
 an index. Supply one matching index per input. For BCF, supply the original
 VCF with its provenance. For multiple normal VCFs on one sample, a separate
 stream pass discovers shared markers and phase block connections. The
@@ -249,6 +300,46 @@ non-VCF normal inputs use their format-specific readers. A germline-only project
 standalone event inventory. The audit reports which mode it used.
 Use `neo_events()` for retained materialized events and the germline audit
 for the total input record and asserted allele counts.
+
+The preflight and run stages reuse verified somatic and germline input
+checkpoints and the dependency plan. After an interruption, rerun the same
+command with the same checkout, inputs, indexes and work directory. A
+completed input checkpoint has a receipt with hashes. An unfinished write
+is recomputed. A modified committed file fails the integrity check. The
+pipeline writer lock applies to recovery. The previous paragraph on shared
+storage describes when a site can release an unverified writer guard.
+
+The [WGS fixture generator](../../scripts/development/generate_wgs_import_fixture.py)
+creates artificial inputs distributed across 24 chromosomes of a supplied
+public GRCh38 reference. The [preflight benchmark](../../scripts/development/benchmark_wgs_preflight.py)
+records elapsed time, CPU, peak RSS and the timeout exit separately from the
+CLI stage records. Use the [audit benchmark](../../scripts/development/benchmark_wgs_audit.R)
+for a component comparison on the same VCF and query intervals.
+
+In one synthetic component measurement on macOS arm64 with R 4.5.1 and
+local APFS, both versions audited 599,821 normal records and emitted the same
+26,267 event IDs and source rows. The raw and unique interval counts were
+10,628 and 10,604. The merged query used 9,579 intervals with the same
+86,920 source observations. Parser elapsed time was 798.90 s on the previous
+revision and 580.67 s after this change. CPU time was 365.34 s and 225.86 s.
+Peak process RSS was approximately 486 MiB and 463 MiB. Other validation
+jobs ran concurrently and the filesystem cache was shared.
+
+An earlier concurrent trial reached its 900 s limit during Primary GTF
+validation. In subsequent isolated sequence-only trials with the same
+synthetic inputs and public reference, PASS-only preflight reached READY in
+3,131.39 s at the comparison revision (`04e65f3`) and in 2,210.29 s after
+the GTF lookup change. Both runs audited 1,071,216 somatic rows and
+16,258,985 normal rows, accepted 88,440 PASS rows, and wrote the same
+243,440-event checkpoint with an identical SHA-256.
+
+A separate profile over all 11,254,876 Primary GTF rows timed reading,
+parsing and validation independently. Attribute lookup went from 570.58 s
+to 99.46 s, and total GTF processing went from 653.61 s to 184.50 s.
+The returned transcript metadata had an identical SHA-256. The sequential
+macOS arm64 trials used R 4.5.1, local APFS and the normal OS cache.
+End-to-end runtime with predictors at the target site remains a separate
+measurement.
 
 Called ambiguous sequence (`N`), spanning deletions (`*`), symbolic alleles
 and single breakends are legal VCF observations. The importer records their

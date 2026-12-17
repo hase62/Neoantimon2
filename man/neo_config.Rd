@@ -6,7 +6,7 @@
 \item{file}{Optional JSON/YAML configuration filename, absolute or home-relative.}
 \item{...}{Named overrides: \code{paths}, \code{scientific}, \code{runtime},
 \code{checksum}, \code{resources}, \code{peptides}, \code{predictors},
-\code{somatic_evidence}, \code{somatic_priority}, \code{hla_loh},
+\code{somatic_evidence}, \code{somatic_priority}, \code{somatic_vcf_filter}, \code{hla_loh},
 \code{vaccine_set}, \code{allo}, \code{indirect_hla}, \code{allo_native_evidence}.
 Unknown keys and invalid types are rejected.}
 \item{env}{Named character environment vector. Use \code{character()} to disable
@@ -36,6 +36,11 @@ Optional policies enable workflows only when explicitly bound. Vaccine-set polic
 needs version vaccine-set-policy-1.0.0 and explicit max_peptides; it may be a list
 or JSON/YAML filename. Allo and indirect-HLA use separate versioned manifests.
 Missing evidence is not a negative observation.
+
+\code{somatic_vcf_filter} accepts \code{list(mode = "all")},
+\code{list(mode = "pass_only")} or
+\code{list(mode = "allowlist", allow = c("PASS", "q10"))}. The legacy
+default is \code{all}. This policy applies to small-variant somatic VCF inputs.
 }
 \value{A validated \code{neo_config} S3 list. Printing omits paths and values.}
 \examples{

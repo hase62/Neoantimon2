@@ -5,14 +5,93 @@ architecture_vcf <- function(input_id, role, records) {
   list(input_id = input_id, input_role = role, path = path, sample_id = "sample-1")
 }
 
-architecture_project <- function(inputs, patient_snp_self = NULL) {
+architecture_project <- function(inputs, patient_snp_self = NULL, somatic_vcf_filter = NULL) {
   base <- reconstruction_test_project()
   cfg <- base$config
   cfg$peptides <- peptide_test_policy(3L, 5L)
   cfg$patient_snp_self <- patient_snp_self
+  cfg$somatic_vcf_filter <- somatic_vcf_filter
   neo_project(samples = base$samples, config = cfg, inputs = inputs,
     hla = list("patient-1" = "HLA-A*02:01"))
 }
+
+test_that("somatic FILTER controls seeds and phase, retaining the original record ledger", {
+  rows <- c(
+    "chr1\t4\taccept\tG\tC,T\t.\tPASS\t.\tGT:PS\t1|2:7",
+    "chr1\t5\tphase\tA\tC\t.\tLowQual\t.\tGT:PS\t1|0:7",
+    "chrF\t4\tnot-assessed\tA\tC\t.\t.\t.\tGT\t./.",
+    "chrF\t7\tcompatible\tC\tG\t.\tq1;q2\t.\tDP\t20")
+  tumor <- architecture_vcf("tumor", "somatic_vcf", rows)
+  normal <- architecture_vcf("normal", "germline_vcf", "chrF\t7\t.\tC\tT\t.\tPASS\t.\tGT\t1/1")
+  build <- function(mode = NULL, allow = NULL, t = tumor) architecture_project(list(t, normal),
+    somatic_vcf_filter = if (!is.null(mode)) list(mode = mode, allow = allow))
+  full <- Neoantimon2:::event_import_project(build(), scoped = TRUE)
+  expect_identical(full, Neoantimon2:::event_import_project(build("all"), scoped = TRUE))
+  expect_length(full, 6L)
+  filtered <- Neoantimon2:::initialize_run(build("pass_only"))
+  scoped <- Neoantimon2:::preflight_event_scope(filtered)
+  expect_length(scoped$events, 2L)
+  expect_setequal(vapply(scoped$events, `[[`, "", "alt"), c("C", "T"))
+  expect_setequal(vapply(scoped$events, function(x)
+    x$event_details_json$source_records[[1L]]$selected_alt_index, 0L), 1:2)
+  receipt <- scoped$somatic_vcf_import[[1L]]
+  expect_equal(receipt$decisions, list(ACCEPTED = 1, EXCLUDED = 2, UNEVALUATED = 1))
+  expect_equal(receipt$gt_counts$NO_CALL, 1)
+  expect_equal(receipt$gt_counts$GT_ABSENT, 1)
+  trace <- read.delim(gzfile(file.path(filtered$path, receipt$source_trace)),
+    colClasses = "character")
+  expect_identical(trace$source_line, as.character(3:6))
+  expect_identical(trace$decision, c("ACCEPTED", "EXCLUDED", "UNEVALUATED", "EXCLUDED"))
+  allow <- Neoantimon2:::event_import_project(build("allowlist", c("PASS", "q1")), scoped = TRUE)
+  expect_length(allow, 2L)
+  allow <- Neoantimon2:::event_import_project(build("allowlist", c("PASS", "q1", "q2")), scoped = TRUE)
+  expect_length(allow, 4L)
+  expect_error(build("bad-mode"), "must be all, pass_only or allowlist")
+  expect_error(architecture_project(list(normal), somatic_vcf_filter = list(mode = "pass_only")),
+    "requires a somatic_vcf")
+  expect_error(build("allowlist", "."), "literal dot")
+  original <- neo_run(filtered)
+  isolated <- neo_run(build(t = architecture_vcf("tumor", "somatic_vcf", rows[[1L]])))
+  actual <- neo_origins(original)
+  expected <- neo_origins(isolated)
+  selected <- c("origin_id", "ligand_sequence", "wt_peptide_sequence", "wt_comparison_status",
+    "peptide_phase_status", "peptide_phase_reason")
+  expect_gt(nrow(actual), 0L)
+  expect_identical(actual[selected], expected[selected])
+  expect_identical(neo_origins(neo_project(path = original$path)), actual)
+  cat("mutated", file = file.path(original$path, receipt$source_trace), append = TRUE)
+  expect_error(neo_origins(neo_project(path = original$path)), "Declared checksum mismatch")
+})
+
+test_that("corruption in excluded somatic rows still stops import", {
+  damaged <- c("chr1\t7\t.\tA\tG\t.\tLowQual\t.\tGT\t0/1",
+    "chr1\t7\t.\tC\tG\t.\tLowQual\t.\tGT\t0/2",
+    "chr1\t7\t.\tC\tC]chrF:9999]\t.\tLowQual\t.\tGT\t0/1")
+  errors <- c("REF mismatch", "GT allele index exceeds ALT count", "BND mate position outside")
+  for (i in seq_along(damaged)) {
+    input <- architecture_vcf("tumor", "somatic_vcf", damaged[[i]])
+    p <- architecture_project(list(input), somatic_vcf_filter = list(mode = "pass_only"))
+    expect_error(Neoantimon2:::event_import_project(p), paste0(errors[[i]], ".*tumor at line 3"))
+  }
+})
+
+test_that("query union preserves the inclusive overlap oracle across contigs", {
+  make <- function(contig, start, end) list(contig = contig, start = start, end = end)
+  targets <- list(make("chr1", 5L, 9L), make("chr1", 8L, 14L), make("chr1", 5L, 9L),
+    make("chr1", 15L, 15L), make("chr1", 20L, 21L), make("chr2", 7L, 8L))
+  query <- Neoantimon2:::germline_query_ranges(targets)
+  expect_equal(query$summary, list(raw_intervals = 6L, unique_intervals = 5L,
+    query_intervals = 3L, covered_bases = 15))
+  expect_equal(query$regions$start - 1, c(4, 19, 6))
+  index <- lapply(split(query$regions, query$regions$contig),
+    function(x) list(start = x$start, right = x$end))
+  starts <- rep(1:24, 3)
+  ends <- starts + rep(0:2, each = 24L)
+  contig <- rep(c("chr1", "chr2", "chr3"), each = 24L)
+  expected <- vapply(seq_along(starts), function(i) any(vapply(targets, function(x)
+    x$contig == contig[[i]] && x$start <= ends[[i]] && x$end >= starts[[i]], TRUE)), TRUE)
+  expect_identical(Neoantimon2:::interval_overlap(index, contig, starts, ends), expected)
+})
 
 test_that("legal deferred VCF alleles hold only dependent origins and retain source records", {
   tumor <- architecture_vcf("tumor", "somatic_vcf", c(
@@ -239,6 +318,26 @@ test_that("tabix scope includes REF spans and END gaps and preserves physical ro
   expect_equal(status$summary$records, 4L)
   expect_true(6L %in% sequence(status$gaps$chr1$end - status$gaps$chr1$start + 1L,
     from = status$gaps$chr1$start))
+})
+
+test_that("tabix BED keeps WGS-scale coordinates in decimal with exact boundaries", {
+  tabix <- Sys.which("tabix")
+  bgzip <- Sys.which("bgzip")
+  skip_if(!nzchar(tabix) || !nzchar(bgzip), "HTSlib fixtures require tabix and bgzip")
+  records <- c(
+    "chr1\t10000000\toutside\tA\tC\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t10000001\tinside\tA\tC\t.\tPASS\t.\tGT\t0/1",
+    "chr1\t10000002\toutside\tA\tC\t.\tPASS\t.\tGT\t0/1")
+  source <- architecture_vcf("normal", "germline_vcf", records)
+  input <- c(source, list(resolved_path = paste0(source$path, ".gz")))
+  expect_identical(system2(bgzip, c("-c", shQuote(source$path)), stdout = input$resolved_path), 0L)
+  expect_identical(system2(tabix, c("-C", "-p", "vcf", shQuote(input$resolved_path))), 0L)
+  ranges <- list(windows = list(list(contig = "chr1", start = 10000001, end = 10000001)),
+    anchors = list())
+  hit <- Neoantimon2:::germline_index_query(input, ranges)
+  expect_equal(hit$receipt$returned_rows, 1)
+  expect_true(exists(Neoantimon2:::germline_record_hash(records[[2L]]),
+    envir = hit$rows, inherits = FALSE))
 })
 
 test_that("retained fusion fragments apply homozygous SNPs on both strands", {

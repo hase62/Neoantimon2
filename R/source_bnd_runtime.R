@@ -3,7 +3,7 @@ source_bnd_inputs <- function(project)
 
 source_bnd_import_version <- function() "source-bnd-v4-allele-syntax"
 
-source_bnd_stage_run <- function(project) {
+source_bnd_stage_run <- function(project, bundle = NULL) {
   inputs <- source_bnd_inputs(project)
   if (!length(inputs)) return(list())
   step <- "source_bnd_import"
@@ -16,7 +16,8 @@ source_bnd_stage_run <- function(project) {
   if (!length(cp)) checkpoint_update(project, step, fingerprints = fp)
   checkpoint_update(project, step, "RUNNING", fp)
   tryCatch({
-    reference <- event_reference_open(reference_bundle(project))
+    if (is.null(bundle)) bundle <- reference_bundle(project)
+    reference <- event_reference_open(bundle)
     on.exit(event_reference_close(reference), add = TRUE)
     rows <- stats::setNames(lapply(inputs, function(input) {
       if (!identical(integrity_record(input$resolved_path, input$integrity$mode,

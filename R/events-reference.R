@@ -39,12 +39,12 @@ event_validate_ref <- function(reference, contig, pos, ref) {
   invisible(TRUE)
 }
 
-event_normalize <- function(reference, contig, pos, ref, alt) {
+event_normalize <- function(reference, contig, pos, ref, alt, source_checked = FALSE) {
   if (!is.character(ref) || !is.character(alt) || length(ref) != 1L || length(alt) != 1L ||
       anyNA(c(ref, alt)) || !grepl("^[ACGT]+$", ref) || !grepl("^[ACGT]+$", alt))
     stop("Malformed sequence allele; expected nonempty forward A/C/G/T REF and ALT")
   if (identical(ref, alt)) stop("No-op REF=ALT allele")
-  event_validate_ref(reference, contig, pos, ref)
+  if (!source_checked) event_validate_ref(reference, contig, pos, ref)
   original <- list(pos = pos, ref = ref, alt = alt)
   # VCF-style minimalization retains one anchor base for unequal lengths.
   trim <- function() {

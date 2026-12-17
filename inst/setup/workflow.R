@@ -357,13 +357,22 @@ prediction_summary <- function(project, results, stored = NULL) {
 
 phase <- "INPUT_INSUFFICIENT"
 germline_import <- NULL
+cli_progress <- if (internal("run_progress_enabled")())
+  file.path(work, paste0("cli-progress-", Sys.getpid(), ".jsonl"))
+workflow_stage <- function(stage, code)
+  internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
 tryCatch({
   if (!action %in% c("reopen", "retry-predictions")) {
-    refs <- reference_configuration(download)
+    refs <- workflow_stage("cli_reference_configuration", reference_configuration(download))
     providers <- provider_requests()
     config <- make_config(refs, providers)
-    refs_check <- neo_check_resources(config = config, checksum = TRUE,
-      validate_reference = action %in% c("prepare", "preflight"))
+    validation_start <- proc.time()
+    refs_check <- workflow_stage("cli_reference_validation",
+      internal("setup_check_config")(config, checksum = TRUE,
+        validate_reference = action %in% c("prepare", "preflight"),
+        retain_bundle = action == "preflight", progress = function(stage)
+          internal("run_progress")(cli_progress, "cli_reference_validation", "UPDATE",
+            validation_start, list(reference_step = stage))))
     if (!refs_check$ok) stop("Reference validation failed: ",
       paste(c(refs_check$files$message[nzchar(refs_check$files$message)],
         if (refs_check$reference_validation$status == "FAILED")
@@ -375,17 +384,24 @@ tryCatch({
         stop("Predictor declarations changed; use a new work_dir or reopen the saved run")
     }
     if (action != "prepare") {
-      project <- declare_project(config, if (existing) project_path else NULL)
+      project <- workflow_stage("cli_project_binding",
+        declare_project(config, if (existing) project_path else NULL))
       check_hla(project, providers)
     }
-    checks <- check_predictors(config, providers, smoke = action == "prepare")
+    checks <- workflow_stage("cli_predictor_checks", check_predictors(config, providers, smoke = action == "prepare"))
     if (action != "prepare" && !existing)
       project <- internal("initialize_run")(project, project_path)
     if (action == "preflight") {
-      scope <- internal("preflight_event_scope")(project)
+      bundle <- attr(refs_check$reference_validation, "bundle")
+      validation_identities <- bundle$resources
+      bound <- stats::setNames(project$resources, vapply(project$resources, `[[`, "", "logical_name"))
+      if (!all(vapply(validation_identities, function(x) identical(x, bound[[x$logical_name]]), TRUE)))
+        stop("Reference changed between preflight validation and project binding")
+      scope <- internal("preflight_event_scope")(project, bundle)
       germline_import <- scope$germline_import
       status("READY", event_count = length(scope$events),
         germline_import = germline_import,
+        somatic_vcf_import = scope$somatic_vcf_import,
         bnd_statuses = as.list(table(vapply(scope$bnd, `[[`, "", "observed_status"))),
         input_bindings = project$inputs, reference_scope = refs$scope, predictors = checks)
       quit(status = 0L)
@@ -436,6 +452,7 @@ tryCatch({
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
     retry_receipt = retry_receipt,
+    somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
     project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
   quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)

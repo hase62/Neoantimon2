@@ -131,6 +131,8 @@ assembly-compatible reference resources. With the R API, configure them with
 `neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
 Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
 for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.5/1.7.
+For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).
+The original VCF stays bound to the run and the source ledger records each decision.
 The standard prediction workflow evaluates eligible SNV mutant and wild-type
 peptides together. Multiple samples use
 separate declarations, including samples of the same patient.

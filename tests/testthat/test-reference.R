@@ -21,6 +21,24 @@ ref_edit <- function(root, file, pattern, replacement) {
 }
 ref_load <- function(p) Neoantimon2:::reference_bundle(p, retain_indexes = TRUE)
 
+test_that("GTF attribute lookup retains key boundaries and duplicate validation", {
+  extract <- Neoantimon2:::reference_gtf_attributes
+  raw <- c(
+    'gene_id "G1"; tag "a"; transcript_id "T1"; tag "b"; exon_number 2;',
+    '  gene_id "G2";transcript_id "T2"; gene_name "a;b"; gene_biotype "x";',
+    'tag "gene_id"; gene_identifier "ignored"; transcript_id "T3"; exon_number "3";'
+  )
+  actual <- extract(raw)
+  expect_identical(actual$gene_id, c("G1", "G2", NA_character_))
+  expect_identical(actual$transcript_id, c("T1", "T2", "T3"))
+  expect_identical(actual$gene_name, c(NA_character_, "a;b", NA_character_))
+  expect_identical(actual$gene_biotype, c(NA_character_, "x", NA_character_))
+  expect_identical(actual$exon_number, c("2", NA_character_, "3"))
+  expect_error(extract('gene_id "G";gene_id "G";'), "Duplicate GTF attribute: gene_id")
+  expect_error(extract('other "gene_id"; transcript_id "A"; transcript_id "B";'),
+    "Duplicate GTF attribute: transcript_id")
+})
+
 test_that("modern metadata is deterministic, complete and separate from runtime", {
   p <- ref_project(); b <- ref_load(p)
   expect_identical(b$family, "gencode")

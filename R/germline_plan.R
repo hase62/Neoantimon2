@@ -1,43 +1,89 @@
 # Keep the entire transcript span, including untranslated exons which a
 # stop-loss can expose. Keep all somatic marker loci as possible phase bridges.
-germline_plan <- function(bundle, rows, sample_id, bnd = list()) {
+germline_plan <- function(bundle, rows, sample_id, bnd = list(), project = NULL) {
   own <- Filter(function(row) identical(row$sample_id, sample_id), rows)
   somatic <- Filter(function(row) identical(row$event_role, "somatic"), own)
-  ids <- reconstruction_candidate_ids(bundle, somatic)
+  ids <- run_progress_stage(project, "somatic_coding_interval_lookup",
+    reconstruction_candidate_ids(bundle, somatic))
   junctions <- Filter(function(row) identical(row$structure$sample_id, sample_id) &&
     identical(row$observed_status, "STRUCTURAL_HYPOTHESIS"), bnd)
   if (length(junctions)) {
     ends <- unlist(lapply(junctions, function(row) row$structure[c("left", "right")]), recursive = FALSE)
-    reference_gtf(bundle$resources$annotation_gtf$resolved_path, visitor = function(x) {
-      tx <- x[x$feature == "transcript" & !is.na(x$transcript_id), , drop = FALSE]
-      for (end in ends) ids <<- union(ids, tx$transcript_id[which(tx$seqname == end$contig &
-        tx$strand == end$strand & tx$start <= end$position & tx$end >= end$position)])
+    points <- list(contig = vapply(ends, `[[`, "", "contig"),
+      strand = vapply(ends, `[[`, "", "strand"), pos = vapply(ends, `[[`, 0, "position"))
+    groups <- split(points$pos, paste(points$contig, points$strand))
+    ranges <- lapply(groups, function(x) {
+      x <- sort(unique(x), method = "radix")
+      list(start = x, right = x)
     })
+    tx <- bundle$annotation
+    keep <- tx$feature == "transcript" & !is.na(tx$transcript_id)
+    tx <- tx[keep, , drop = FALSE]
+    ids <- union(ids, tx$transcript_id[interval_overlap(ranges,
+      paste(tx$seqname, tx$strand), tx$start, tx$end)])
   }
-  models <- Filter(Negate(is.null), reconstruction_models(bundle, ids))
+  models <- run_progress_stage(project, "germline_transcript_features",
+    Filter(Negate(is.null), reconstruction_models(bundle, ids)))
   windows <- lapply(Filter(function(model) nrow(model$exons) > 0L, models),
     function(model) list(contig = model$contig,
       start = max(1, min(model$exons$start) - 2),
-      end = max(model$exons$end, model$stop_segments$end) + 2))
+      end = max(model$exons$end, model$stop_segments$end) + 2,
+      transcript_id = model$transcript_id))
   anchors <- lapply(Filter(function(row) !is.null(row$contig) && !is.null(row$pos), own),
-    function(row) list(contig = row$contig, start = row$pos, end = row$pos))
-  locations <- c(windows, anchors)
-  index <- lapply(split(locations, vapply(locations, `[[`, "", "contig")),
-    function(group) {
-      starts <- vapply(group, `[[`, 0, "start")
-      ends <- vapply(group, `[[`, 0, "end")
-      ord <- order(starts, method = "radix")
-      list(start = starts[ord], right = cummax(ends[ord]))
-    })
+    function(row) list(contig = row$contig, start = row$pos, end = row$pos,
+      event_id = row$event_id))
+  query <- germline_query_ranges(c(windows, anchors))
+  query$summary <- c(query$summary, list(transcripts = length(ids), anchors = length(anchors)))
+  index <- lapply(split(query$regions, query$regions$contig),
+    function(region) list(start = region$start, right = region$end))
   list(transcripts = as.list(ids), windows = unname(windows),
-    anchors = unname(anchors), index = index)
+    anchors = unname(anchors), index = index, query = query)
+}
+
+germline_query_ranges <- function(targets) {
+  regions <- data.frame(contig = vapply(targets, `[[`, "", "contig"),
+    start = vapply(targets, `[[`, 0, "start"), end = vapply(targets, `[[`, 0, "end"))
+  raw <- nrow(regions)
+  regions <- unique(regions)
+  distinct <- nrow(regions)
+  if (distinct) {
+    regions <- regions[order(regions$contig, regions$start, regions$end, method = "radix"), ]
+    merged <- lapply(split(regions, regions$contig), function(chunk) {
+      right <- cummax(chunk$end)
+      cut <- c(TRUE, chunk$start[-1L] > utils::head(right, -1L) + 1)
+      data.frame(contig = chunk$contig[cut], start = chunk$start[cut],
+        end = right[c(cut[-1L], TRUE)])
+    })
+    regions <- do.call(rbind, unname(merged))
+  }
+  list(regions = regions, summary = list(raw_intervals = raw, unique_intervals = distinct,
+    query_intervals = nrow(regions), covered_bases = sum(regions$end - regions$start + 1)))
+}
+
+# Check sorted endpoints once when building the index. R < 4.4 has no
+# checkSorted argument, so use its vectorized path without newer arguments.
+interval_search <- if (all(c("checkSorted", "checkNA") %in% names(formals(findInterval)))) {
+  function(x, start) findInterval(x, start, checkSorted = FALSE, checkNA = FALSE)
+} else function(x, start) findInterval(x, start)
+
+interval_overlap <- function(index, contig, start, end) {
+  result <- rep(FALSE, length(contig))
+  for (key in intersect(unique(contig), names(index))) {
+    location <- which(contig == key & is.finite(start) & is.finite(end))
+    ranges <- index[[key]]
+    i <- interval_search(end[location], ranges$start)
+    keep <- i > 0L
+    result[location[keep]] <- ranges$right[i[keep]] >= start[location[keep]]
+  }
+  result
 }
 
 germline_plan_overlaps <- function(plan, contig, start, end) {
-  if (is.null(plan)) return(TRUE)
+  if (is.null(plan)) return(rep(TRUE, length(contig)))
+  if (length(contig) != 1L) return(interval_overlap(plan$index, contig, start, end))
   ranges <- plan$index[[contig]]
   if (is.null(ranges)) return(FALSE)
-  i <- findInterval(end, ranges$start)
+  i <- interval_search(end, ranges$start)
   i > 0L && ranges$right[[i]] >= start
 }
 
