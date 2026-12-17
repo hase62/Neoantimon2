@@ -366,7 +366,9 @@ produced by the WGS generator.
 `benchmark_wgs_preflight.py --run --class-scope I` can continue from
 preflight through reporting and a separate reopen. To exercise licensed
 Class I inference, also supply a local `--netmhcpan-archive` and explicit
-`--hla` values. The [result verifier](../../scripts/development/check_wgs_prediction.R)
+`--hla` values. Set a per-command `--timeout` that covers the complete
+reporting stage. The trial below can be replayed with `--timeout 25200`
+on comparable local hardware. The [result verifier](../../scripts/development/check_wgs_prediction.R)
 checks the saved synthetic run, predictor values, SNV wild-type pairs and
 report artifacts with the same Core library. The
 [site acceptance shell](../../scripts/development/run_wgs_acceptance.sh) runs
