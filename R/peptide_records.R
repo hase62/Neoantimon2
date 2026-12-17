@@ -185,6 +185,41 @@ peptide_self_evidence <- function(candidate, project, self) {
       self_match = detail))
 }
 
+peptide_deferred_index <- function(rows) {
+  grouped <- split(rows, vapply(rows, `[[`, "", "sample_id"))
+  lapply(grouped, function(own) {
+    intervals <- lapply(seq_along(own), function(i) {
+      row <- own[[i]]
+      left <- if (!is.null(row$contig) && !is.null(row$pos) && !is.null(row$end))
+        list(list(row = i, contig = row$contig, start = row$pos, end = row$end))
+      right <- if (!is.null(row$mate_contig) && !is.null(row$mate_pos))
+        list(list(row = i, contig = row$mate_contig, start = row$mate_pos, end = row$mate_pos))
+      c(left, right)
+    })
+    intervals <- unlist(intervals, recursive = FALSE)
+    by_contig <- split(seq_along(intervals), vapply(intervals, `[[`, "", "contig"))
+    list(rows = own, contigs = lapply(by_contig, function(i) {
+      records <- intervals[i]
+      starts <- vapply(records, `[[`, 0, "start")
+      order_i <- order(starts, method = "radix")
+      list(starts = starts[order_i], right = cummax(vapply(records[order_i], `[[`, 0, "end")),
+        rows = vapply(records[order_i], `[[`, 0L, "row"))
+    }))
+  })
+}
+
+peptide_deferred_rows <- function(index, sample, contig, starts, ends) {
+  if (is.null(contig) || !length(starts)) return(list())
+  own <- index[[sample]]
+  scope <- own$contigs[[contig]]
+  if (is.null(scope)) return(list())
+  from <- findInterval(as.numeric(starts) - 1, scope$right) + 1L
+  through <- findInterval(ends, scope$starts)
+  keep <- from <= through
+  indices <- unlist(Map(seq.int, from[keep], through[keep]), use.names = FALSE)
+  own$rows[sort(unique(as.integer(scope$rows[indices])), method = "radix")]
+}
+
 peptide_construct <- function(project, contexts, events, self_path = NULL,
                               self_identity = NULL, sec_encoding = "UNDECLARED",
                               germline_audit = list()) {
@@ -205,12 +240,7 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       any(vapply(row$event_details_json$source_records, function(record)
         !is.null(record$interpretation) && !isTRUE(record$genotype_excludes_allele), TRUE)), events)
   relations <- if (length(deferred_somatic)) phase_relation_index(events)
-  deferred_somatic <- lapply(split(deferred_somatic, vapply(deferred_somatic, `[[`, "", "sample_id")),
-    function(rows) {
-      contigs <- lapply(rows, function(row) unique(c(row$contig, row$mate_contig)))
-      lookup <- split(rep(seq_along(rows), lengths(contigs)), unlist(contigs))
-      lapply(lookup, function(indices) rows[indices])
-    })
+  deferred_somatic <- peptide_deferred_index(deferred_somatic)
   origins <- list(); peptides <- list(); statuses <- list()
   if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
   for (context_no in seq_along(contexts)) {
@@ -250,7 +280,7 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
         p
       })
     }
-    unresolved_rows <- if (!is.null(context$contig)) deferred_somatic[[context$sample_id]][[context$contig]]
+    unresolved_rows <- peptide_deferred_rows(deferred_somatic, context$sample_id, context$contig, starts, ends)
     uncertain <- Filter(function(row) {
       local <- identical(row$contig, context$contig) && any(starts <= row$end & ends >= row$pos)
       remote <- identical(row$mate_contig, context$contig) &&

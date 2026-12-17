@@ -323,9 +323,11 @@ prediction_summary <- function(project, results, stored = NULL) {
     evidence <- unlist(lapply(matching, `[[`, "evidence"), recursive = FALSE)
     metrics <- split(vapply(evidence, `[[`, "", "metric"),
       vapply(evidence, `[[`, "", "candidate_id"))
+    metrics <- internal("external_value_index")(names(metrics), metrics)
     full <- ids[vapply(ids, function(id) all(expected %in% metrics[[id]]), TRUE)]
-    statuses <- Filter(function(s) is.null(s$candidate_id) || s$candidate_id %in% ids,
-      unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE))
+    statuses <- unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE)
+    status_ids <- vapply(statuses, function(s) if (is.null(s$candidate_id)) "" else s$candidate_id, "")
+    statuses <- statuses[!nzchar(status_ids) | status_ids %in% ids]
     reasons <- table(vapply(statuses, `[[`, "", "reason"))
     states <- vapply(statuses, `[[`, "", "status")
     state <- if (!length(ids)) "NO_CANDIDATES" else if (length(full) == length(ids) &&

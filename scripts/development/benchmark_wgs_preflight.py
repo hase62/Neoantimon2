@@ -2,10 +2,34 @@ import argparse
 import json
 import os
 from pathlib import Path
-import resource
 import signal
 import subprocess
 import time
+
+
+def wait_with_usage(child, timeout):
+    """Measure the individual workflow child, even after an earlier peak."""
+    deadline = time.monotonic() + timeout
+    requested_stop = False
+    while True:
+        pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+        if pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return (124 if requested_stop else child.returncode), usage
+        left = deadline - time.monotonic()
+        if left > 0:
+            time.sleep(min(left, 0.25))
+            continue
+        try:
+            os.killpg(child.pid, signal.SIGKILL if requested_stop else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        if requested_stop:
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return 124, usage
+        requested_stop = True
+        deadline = time.monotonic() + 8
 
 p = argparse.ArgumentParser()
 p.add_argument("repo", type=Path)
@@ -80,25 +104,14 @@ records = []
 for stage in (["prepare"] if archives else []) + ["preflight"] + (["run", "reopen"] if a.run else []):
     args = [str(a.repo/"scripts/neoantimon2"), stage, str(yaml)]
     started = time.time()
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     with (a.out/f"{stage}.log").open("w") as stream:
         child = subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT, env=env,
                                  start_new_session=True)
-        try:
-            code = child.wait(a.timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGTERM)
-            try:
-                child.wait(8)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait()
-            code = 124
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        code, usage = wait_with_usage(child, a.timeout)
     records.append({"stage":stage,"exit":code,"started_epoch":started,"ended_epoch":time.time(),
                     "elapsed_seconds":time.time()-started,
-                    "cpu_seconds":(after.ru_utime-before.ru_utime)+(after.ru_stime-before.ru_stime),
-                    "peak_rss_kib_child_max":round(after.ru_maxrss/(1024 if os.uname().sysname=="Darwin" else 1)),
+                    "cpu_seconds":usage.ru_utime+usage.ru_stime,
+                    "peak_rss_kib":round(usage.ru_maxrss/(1024 if os.uname().sysname=="Darwin" else 1)),
                     "policy":a.policy,"profile":a.profile})
     (a.out/"timings.json").write_text(json.dumps(records,indent=2)+"\n")
     if code and not (stage == "run" and code == 4):

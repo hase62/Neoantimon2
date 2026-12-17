@@ -88,3 +88,16 @@ test_that("supplied peptide Origins remain visible across explicit Class scopes"
   expect_equal(nrow(neo_origins(without_hla)), 2L)
   expect_equal(nrow(neo_results(without_hla)), 0L)
 })
+
+test_that("unresolved source interval lookup retains mate sides and source order", {
+  rows <- list(
+    list(id = "mate", sample_id = "one", contig = "chr2", pos = 200, end = 200,
+      mate_contig = "chr1", mate_pos = 90),
+    list(id = "local", sample_id = "one", contig = "chr1", pos = 50, end = 88),
+    list(id = "separate", sample_id = "two", contig = "chr1", pos = 90, end = 90))
+  index <- Neoantimon2:::peptide_deferred_index(rows)
+  find <- Neoantimon2:::peptide_deferred_rows
+  expect_identical(find(index, "one", "chr1", c(88, 90), c(88, 90)), rows[1:2])
+  expect_identical(find(index, "one", "chr1", 91, 92), list())
+  expect_identical(find(index, "two", "chr1", 90, 90), rows[3])
+})
