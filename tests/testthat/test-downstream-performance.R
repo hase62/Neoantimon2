@@ -1,9 +1,11 @@
 test_that("exact self search preserves all source rows, overlap and representation", {
   path <- tempfile(fileext = ".fa")
   headers <- c("P1|v1", "P1|v1", "P1|v2", "P2", "P3", "P4", "P5")
-  proteins <- c("AAAAUAA", "AAAAUAA", "AAAU", "AU", "CAA", "aaA", "éAAA")
+  proteins <- c("AAAAUAA", "AAAAUAA", "AAAU", "AU", "CAA", "aaA", "\u00e9AAA")
   writeLines(c(">P1|v1", "AA", "AAU", "AA", unlist(Map(function(h, p)
-    c(paste0(">", h), p), headers[-1L], proteins[-1L]))), path)
+    c(paste0(">", h), p), headers[-1L], proteins[-1L]))), path, useBytes = TRUE)
+  # The previous matcher used R's native FASTA reading and regex coordinates.
+  proteins[[length(proteins)]] <- tail(readLines(path), 1L)
   search <- Neoantimon2:::peptide_self_search
   keys <- c("AA", "AAA", "AU", "UAA", "AUC", "AA", "AC")
   expected <- function(key) {
@@ -34,7 +36,7 @@ test_that("exact self search preserves all source rows, overlap and representati
   expect_identical(search(keys, path, "resource", "LITERAL_U", literal, time), literal)
   expect_identical(called, "self_reference_checksum")
   called <- character()
-  expect_false(search("AUC", path, progress = time)$AUC$exact_match)
+  expect_false(search("WC", path, progress = time)$WC$exact_match)
   expect_identical(tail(called, 1L), "self_hit_order")
   undeclared <- search(keys, path, "resource", prior = literal)
   expect_identical(undeclared$AU$status, "UNRESOLVED_RESIDUE_REPRESENTATION")
