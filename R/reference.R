@@ -151,7 +151,11 @@ run_reference_bundle <- function(project) {
       reference_bundle(project, retain_indexes = TRUE))
     else run_progress_stage(project, "run_reference_reuse_integrity", reference_binding_states(full$resources))
     if (retain_indexes || full$family == "legacy") return(full)
-    if (is.null(metadata)) metadata <<- reference_bundle_metadata(full)
+    if (is.null(metadata)) {
+      selected <- reference_bundle_metadata(full)
+      selected$feature_cache <- new.env(parent = emptyenv())
+      metadata <<- selected
+    }
     metadata
   }
 }

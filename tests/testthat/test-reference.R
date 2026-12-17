@@ -404,3 +404,31 @@ test_that("default bundle is a compact descriptor with the same validated identi
     Neoantimon2:::reference_transcript_features(full, "ENST000001.2"))
   expect_error(Neoantimon2:::reference_bundle(p, retain_indexes = NA), "retain_indexes")
 })
+
+test_that("a pipeline writer reuses a content-verified superset of transcript features", {
+  stamp <- as.POSIXct("2020-01-01", tz = "UTC")
+  p <- ref_project(checksum = "metadata", mutate = function(root)
+    Sys.setFileTime(file.path(root, "annotation.gtf"), stamp))
+  read_features <- Neoantimon2:::reference_transcript_features
+  cache <- Neoantimon2:::run_reference_bundle(p)()
+  ids <- c("ENST000002.1", "ENST000001.2", "ENST000099.1")
+  expected <- read_features(ref_load(p), ids[[2L]])
+  scan <- Neoantimon2:::reference_gtf
+  scans <- 0L
+  testthat::local_mocked_bindings(reference_gtf = function(...) {
+    scans <<- scans + 1L
+    scan(...)
+  }, .package = "Neoantimon2")
+  read_features(cache, ids)
+  expect_identical(read_features(cache, ids[[2L]]), expected)
+  expect_identical(read_features(cache, ids[[3L]]), data.frame())
+  expect_identical(scans, 1L)
+  expect_identical(read_features(cache, "ENST000098.1"), data.frame())
+  expect_identical(scans, 2L)
+  r <- cache$resources$annotation_gtf
+  lines <- readLines(r$resolved_path)
+  writeLines(sub("GENCODE", "Gencode", lines, fixed = TRUE), r$resolved_path)
+  Sys.setFileTime(r$resolved_path, stamp)
+  expect_identical(Neoantimon2:::integrity_record(r$resolved_path, "metadata"), r$integrity)
+  expect_error(read_features(cache, ids[[2L]]), "Reference changed since feature selection")
+})
