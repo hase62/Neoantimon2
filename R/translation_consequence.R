@@ -372,10 +372,10 @@ translation_contexts <- function(project, bundle, rows, contexts) {
   features <- run_progress_stage(project, "translation_reference_features", reference_transcript_features(bundle, ids))
   models <- run_progress_stage(project, "translation_reference_models", reconstruction_models(bundle, ids, features))
   protein_ids <- unique(stats::na.omit(vapply(models, `[[`, "", "protein_id")))
-  proteins <- reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path,
-                                          protein_ids)
-  transcripts <- reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path,
-                                             ids)
+  proteins <- run_progress_stage(project, "translation_protein_catalog",
+    reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path, protein_ids))
+  transcripts <- run_progress_stage(project, "translation_transcript_catalog",
+    reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path, ids))
   intervals <- run_progress_stage(project, "translation_event_index", reconstruction_event_intervals(rows))
   relations <- run_progress_stage(project, "translation_phase_index", phase_relation_index(rows))
   by_transcript <- split(seq_len(nrow(features)), features$transcript_id)

@@ -1,45 +1,9 @@
-# Visit complete, original FASTA records. Keep a trailing record until its next
-# header or EOF, so a match can cross sequence lines but never record boundaries.
-peptide_reference_batches <- function(path, visit) {
-  con <- reference_connection(path)
-  on.exit(close(con))
-  header <- NULL
-  pending <- character()
-  repeat {
-    lines <- readLines(con, n = 20000L, warn = FALSE)
-    if (!length(lines)) break
-    starts <- which(startsWith(lines, ">"))
-    if (!length(starts)) {
-      if (!is.null(header)) pending <- c(pending, lines)
-      next
-    }
-    last <- length(starts)
-    headers <- substring(lines[starts[-last]], 2L)
-    proteins <- vapply(seq_len(last - 1L), function(i) {
-      first <- starts[[i]] + 1L
-      end <- starts[[i + 1L]] - 1L
-      if (first > end) "" else paste0(lines[seq.int(first, end)], collapse = "")
-    }, "")
-    if (!is.null(header)) {
-      prior <- lines[seq_len(starts[[1L]] - 1L)]
-      headers <- c(header, headers)
-      proteins <- c(paste0(c(pending, prior), collapse = ""), proteins)
-    }
-    if (length(headers)) visit(headers, proteins)
-    header <- substring(lines[starts[[last]]], 2L)
-    pending <- if (starts[[last]] < length(lines))
-      lines[seq.int(starts[[last]] + 1L, length(lines))] else character()
-  }
-  if (!is.null(header)) visit(header, paste0(pending, collapse = ""))
-  invisible(NULL)
-}
-
 peptide_exact_matches <- function(keys, path, progress) {
   index <- progress("self_index_build", .Call(neo_peptide_match_index, keys))
   on.exit(.Call(neo_peptide_match_release, index), add = TRUE)
   lengths <- nchar(keys, type = "bytes")
   batches <- list()
-  progress("self_reference_scan", peptide_reference_batches(path, function(headers, proteins) {
+  progress("self_reference_scan", reference_fasta_batches(path, function(headers, proteins) {
     ids <- vapply(strsplit(headers, "|", fixed = TRUE), `[[`, "", 1L)
     ascii <- stringi::stri_enc_isascii(proteins)
     rows <- .Call(neo_peptide_match_scan, index, proteins[ascii])

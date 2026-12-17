@@ -164,6 +164,42 @@ reference_gtf <- function(path, genome = NULL, collect = c("transcripts", "all")
     region_feature_counts = region_counts[order(names(region_counts), method = "radix")])
 }
 
+# Visit complete, original FASTA records. Keep a trailing record until its next
+# header or EOF, so a match can cross sequence lines but never record boundaries.
+reference_fasta_batches <- function(path, visit) {
+  con <- reference_connection(path)
+  on.exit(close(con))
+  header <- NULL
+  pending <- character()
+  repeat {
+    lines <- readLines(con, n = 20000L, warn = FALSE)
+    if (!length(lines)) break
+    starts <- which(startsWith(lines, ">"))
+    if (!length(starts)) {
+      if (!is.null(header)) pending <- c(pending, lines)
+      next
+    }
+    last <- length(starts)
+    headers <- substring(lines[starts[-last]], 2L)
+    proteins <- vapply(seq_len(last - 1L), function(i) {
+      first <- starts[[i]] + 1L
+      end <- starts[[i + 1L]] - 1L
+      if (first > end) "" else paste0(lines[seq.int(first, end)], collapse = "")
+    }, "")
+    if (!is.null(header)) {
+      prior <- lines[seq_len(starts[[1L]] - 1L)]
+      headers <- c(header, headers)
+      proteins <- c(paste0(c(pending, prior), collapse = ""), proteins)
+    }
+    if (length(headers)) visit(headers, proteins)
+    header <- substring(lines[starts[[last]]], 2L)
+    pending <- if (starts[[last]] < length(lines))
+      lines[seq.int(starts[[last]] + 1L, length(lines))] else character()
+  }
+  if (!is.null(header)) visit(header, paste0(pending, collapse = ""))
+  invisible(NULL)
+}
+
 # Explicit on-demand feature access preserves raw source attributes, phase,
 # exon/CDS/start/stop/Sec rows without embedding the full GTF in the project.
 reference_transcript_features <- function(bundle, transcript_ids, source = c("annotation", "mane")) {

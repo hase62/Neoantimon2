@@ -21,20 +21,13 @@ reconstruction_translate <- function(cds) {
 reconstruction_fasta_select <- function(path, ids) {
   ids <- unique(ids); out <- list()
   if (!length(ids)) return(out)
-  con <- reference_connection(path); on.exit(close(con))
-  current <- NULL; pieces <- character()
-  flush <- function() {
-    if (!is.null(current) && current %in% ids) out[[current]] <<- paste0(pieces, collapse = "")
-  }
-  repeat {
-    lines <- readLines(con, n = 20000L, warn = FALSE)
-    if (!length(lines)) break
-    for (line in lines) if (startsWith(line, ">")) {
-      flush(); current <- strsplit(substring(line, 2L), "|", fixed = TRUE)[[1L]][1L]
-      pieces <- character()
-    } else if (!is.null(current) && current %in% ids) pieces <- c(pieces, toupper(line))
-  }
-  flush(); out
+  reference_fasta_batches(path, function(headers, sequences) {
+    record_ids <- sub("\\|.*$", "", headers)
+    selected <- which(record_ids %in% ids)
+    values <- toupper(sequences[selected])
+    for (j in seq_along(selected)) out[[record_ids[[selected[[j]]]]]] <<- values[[j]]
+  })
+  out
 }
 
 reconstruction_candidate_ids <- function(bundle, rows) {
@@ -432,10 +425,12 @@ reconstruction_contexts <- function(project, bundle, rows) {
       if (!is.null(linked)) models[[i]]$protein_id <- linked
     }
   }
-  catalog <- reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path,
-    unique(stats::na.omit(vapply(models, `[[`, "", "protein_id"))))
-  transcripts <- reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path,
-    unique(vapply(models, `[[`, "", "transcript_id")))
+  catalog <- run_progress_stage(project, "reconstruction_protein_catalog",
+    reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path,
+      unique(stats::na.omit(vapply(models, `[[`, "", "protein_id")))))
+  transcripts <- run_progress_stage(project, "reconstruction_transcript_catalog",
+    reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path,
+      unique(vapply(models, `[[`, "", "transcript_id"))))
   reference <- event_reference_open(bundle); on.exit(event_reference_close(reference))
   intervals <- run_progress_stage(project, "reconstruction_event_index", reconstruction_event_intervals(rows))
   relations <- run_progress_stage(project, "reconstruction_phase_index", phase_relation_index(rows))

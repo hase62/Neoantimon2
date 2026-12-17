@@ -207,7 +207,8 @@ binds the cached reference-only bundle checksum. The pipeline also rechecks
 bound identities when sharing a validated bundle between stages in one
 process. Reconstruction and translation can share a selected transcript
 feature set when it covers the later query and the original GTF checksum
-still agrees.
+still agrees. Both stages stream the FASTA catalogs in batches and log
+protein and transcript selection separately.
 
 A work directory belongs to one declaration. The first successful `preflight`
 creates its Core project and stores the checked somatic plan, scoped germline

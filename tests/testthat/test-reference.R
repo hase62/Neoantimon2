@@ -432,3 +432,13 @@ test_that("a pipeline writer reuses a content-verified superset of transcript fe
   expect_identical(Neoantimon2:::integrity_record(r$resolved_path, "metadata"), r$integrity)
   expect_error(read_features(cache, ids[[2L]]), "Reference changed since feature selection")
 })
+
+test_that("batched catalog selection retains FASTA record boundaries and order", {
+  path <- tempfile(fileext = ".fa")
+  writeLines(c(">FIRST|old", "ac", "TG", ">ignored", rep("A", 19994L),
+    ">NEXT", "aa", "gc", ">FIRST|replacement", "tg", "ca", ">EMPTY", ">extra", "C"), path)
+  select <- Neoantimon2:::reconstruction_fasta_select
+  expect_identical(select(path, c("NEXT", "FIRST", "EMPTY", "missing")),
+    list(FIRST = "TGCA", NEXT = "AAGC", EMPTY = ""))
+  expect_identical(select(path, character()), list())
+})
