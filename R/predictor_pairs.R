@@ -12,10 +12,10 @@ predictor_comparison_query <- function(candidate, sequence, id, origins) {
 snv_pair_plan <- function(candidates, origins, events, task) {
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
   candidates <- Filter(function(c) c$hla_class == class, candidates)
-  by_origin <- stats::setNames(origins, vapply(origins, `[[`, "", "origin_id"))
+  by_origin <- external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
   somatic <- Filter(function(e) e$event_role == "somatic", events)
-  by_event <- stats::setNames(somatic, vapply(somatic, `[[`, "", "event_id"))
-  queries <- list()
+  by_event <- external_value_index(vapply(somatic, `[[`, "", "event_id"), somatic)
+  query_templates <- new.env(hash = TRUE, parent = emptyenv())
   pairs <- list()
   for (candidate in candidates) for (oid in unlist(candidate$origin_ids)) {
     origin <- by_origin[[oid]]
@@ -37,10 +37,8 @@ snv_pair_plan <- function(candidates, origins, events, task) {
     if (is.null(reason)) {
       query_id <- paste0("snv-wt:", infra_hash(list(context = candidate$analysis_context,
         sample = candidate$sample_id, sequence = wt, hla = candidate$mhc_key)))
-      query <- queries[[query_id]]
-      if (is.null(query)) query <- predictor_comparison_query(candidate, wt, query_id, character())
-      query$origin_ids <- as.list(sort(unique(c(unlist(query$origin_ids), oid)), method = "radix"))
-      queries[[query_id]] <- query
+      if (is.null(query_templates[[query_id]]))
+        query_templates[[query_id]] <- predictor_comparison_query(candidate, wt, query_id, character())
     }
     pairs[[length(pairs) + 1L]] <- list(candidate_id = candidate$candidate_id,
       origin_id = oid, sample_id = candidate$sample_id, mhc_key = candidate$mhc_key,
@@ -52,18 +50,34 @@ snv_pair_plan <- function(candidates, origins, events, task) {
       germline_context_ids = origin$germline_context_ids,
       wild_type_mapping = origin$wt_comparison_status, reason = reason)
   }
-  list(pairs = pairs, queries = unname(queries))
+  valid <- Filter(function(pair) !is.null(pair$wild_type_query_id), pairs)
+  query_ids <- vapply(valid, `[[`, "", "wild_type_query_id")
+  groups <- split(vapply(valid, `[[`, "", "origin_id"), factor(query_ids, levels = unique(query_ids)))
+  queries <- lapply(names(groups), function(id) {
+    query <- query_templates[[id]]
+    query$origin_ids <- as.list(sort(unique(groups[[id]]), method = "radix"))
+    query
+  })
+  list(pairs = pairs, queries = queries)
 }
 
 snv_pair_evidence <- function(pairs, result) {
   ids <- function(x) vapply(x, function(row) {
     if (is.null(row$candidate_id)) "" else row$candidate_id
   }, "")
-  by_query <- split(result$evidence, ids(result$evidence))
-  by_status <- split(result$statuses, ids(result$statuses))
+  index <- function(rows) {
+    keys <- ids(rows)
+    keep <- nzchar(keys)
+    groups <- split(rows[keep], keys[keep])
+    external_value_index(names(groups), groups)
+  }
+  by_query <- index(result$evidence)
+  by_status <- index(result$statuses)
+  visited <- new.env(hash = TRUE, parent = emptyenv())
   expected <- c("BA_nM", "BA_rank", if (result$provider %in% c("netmhcpan", "netmhciipan"))
     c("EL_score", "EL_rank"))
   read_side <- function(query_id) {
+    if (!is.null(visited[[query_id]])) return(visited[[query_id]])
     scores <- Filter(function(row) row$metric %in% expected, by_query[[query_id]])
     metrics <- vapply(scores, `[[`, "", "metric")
     statuses <- by_status[[query_id]]
@@ -74,7 +88,9 @@ snv_pair_evidence <- function(pairs, result) {
         "UNSUPPORTED" else "FAILED"
     if (state != "SUCCESS" && !length(reasons))
       reasons <- "REQUIRED_SCORE_MISSING"
-    list(status = state, reasons = as.list(reasons), scores = scores)
+    info <- list(status = state, reasons = as.list(reasons), scores = scores)
+    visited[[query_id]] <- info
+    info
   }
   lapply(pairs, function(pair) {
     pair$prediction_run_id <- result$run_id

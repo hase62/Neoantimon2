@@ -102,11 +102,13 @@ peptide_fasta_construct <- function(project, contract = peptide_contract()) {
     presenters <- Filter(function(p) p$status == "RESOLVED",
       peptide_presenters(project$hla[[ct$presenter_subject_id]]))
     eligible <- vapply(presenters, function(p) nchar(sequence) %in%
-      unlist(policy[[if (p$hla_class == "I") "class_i_lengths" else "class_ii_lengths"]]), TRUE)
+      peptide_class_lengths(policy, p$hla_class), TRUE)
     statuses[[length(statuses) + 1L]] <- list(origin_id = id, input_id = input$input_id,
       record_id = record$record_id, peptide_length = nchar(sequence),
       status = if (any(eligible)) "CANDIDATE_LENGTH_ELIGIBLE" else "NOT_CANDIDATIZED",
       reason = if (!length(presenters)) "NO_RESOLVED_PRESENTER" else
+        if (!is.null(policy$classes) && !any(vapply(presenters,
+          function(p) p$hla_class %in% unlist(policy$classes), TRUE))) "PRESENTER_CLASS_OUTSIDE_SCOPE" else
         if (!any(eligible)) "LENGTH_OUTSIDE_CONFIGURED_CLASS_LENGTHS" else NULL)
     }
   }

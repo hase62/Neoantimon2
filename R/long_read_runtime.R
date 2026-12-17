@@ -49,7 +49,9 @@ long_read_observations <- function(project, bundle) {
   out
 }
 
-long_read_extension_construct <- function(project, bundle = reference_bundle(project, retain_indexes = TRUE)) {
+long_read_extension_construct <- function(project, bundle = reference_bundle(project, retain_indexes = TRUE),
+                                          prior_self = NULL) {
+  policy <- peptide_policy(project$config$peptides)
   observations <- long_read_observations(project, bundle)
   parsed <- Filter(function(o) !is.null(o$model$structure), observations)
   structures <- lapply(split(parsed, vapply(parsed, `[[`, "", "isoform_structure_id")),
@@ -93,7 +95,7 @@ long_read_extension_construct <- function(project, bundle = reference_bundle(pro
       hypotheses[[length(hypotheses) + 1L]] <- list(long_read_source_event_id = o$long_read_source_event_id,
         isoform_structure_id = id, orf = orf, observation_ids = ids)
       if (o$context$observation_role != "tumor" || !isTRUE(orf$peptide_eligible)) next
-      for (p in source_peptide_windows(orf, peptide_policy(project$config$peptides))) {
+      for (p in source_peptide_windows(orf, policy)) {
         # Frozen origin identity construction is reused with an isoform and ORF
         # identity in the transcript/haplotype slots; no new peptide namespace.
         event <- list(source_type = "long_read_isoform", source_event_id = o$long_read_source_event_id,
@@ -114,15 +116,14 @@ long_read_extension_construct <- function(project, bundle = reference_bundle(pro
   self_resource <- Filter(function(x) x$logical_name == "reference.protein_fasta", project$resources)
   self <- peptide_self_search(vapply(origins, `[[`, "", "ligand_sequence"),
     if (length(self_resource)) self_resource[[1L]]$resolved_path else NULL,
-    identity_records(self_resource), sec_encoding = "LITERAL_U")
+    identity_records(self_resource), sec_encoding = "LITERAL_U", prior = prior_self,
+    progress = function(stage, code) run_progress_stage(project, paste0("long_read_", stage), code))
   candidates <- list()
   for (g in split(origins, vapply(origins, `[[`, "", "sample_peptide_id"))) {
     ct <- peptide_binding(project, g[[1L]]$sample_id)
     for (presenter in Filter(function(p) p$status == "RESOLVED",
         peptide_presenters(project$hla[[ct$presenter_subject_id]]))) {
-      lengths <- peptide_policy(project$config$peptides)[[if (presenter$hla_class == "I")
-        "class_i_lengths" else "class_ii_lengths"]]
-      if (!g[[1L]]$peptide_length %in% unlist(lengths)) next
+      if (!g[[1L]]$peptide_length %in% peptide_class_lengths(policy, presenter$hla_class)) next
       row <- peptide_candidate(g, presenter, project, self[[g[[1L]]$ligand_sequence]])
       row$not_evaluated_codes <- list("NOT_APPLICABLE")
       row$self_match_details_ref <- sub("peptide_candidates.rds", "long_read_extension.rds",
@@ -186,7 +187,7 @@ long_read_validate <- function(x, project) {
     !all(unlist(c$origin_ids) %in% origins)) stop("Long-read candidate grade/provenance mismatch")
   invisible(TRUE)
 }
-long_read_stage_run <- function(project) {
+long_read_stage_run <- function(project, prior_self = NULL) {
   if (!length(long_read_inputs(project))) return(NULL)
   fp <- long_read_fingerprints(project)
   step <- "long_read_extension"
@@ -196,7 +197,8 @@ long_read_stage_run <- function(project) {
   if (!length(cp)) checkpoint_update(project, step, fingerprints = fp)
   checkpoint_update(project, step, "RUNNING", fp)
   tryCatch({
-    result <- long_read_extension_construct(project); long_read_validate(result, project)
+    result <- long_read_extension_construct(project, prior_self = prior_self)
+    long_read_validate(result, project)
     result$fingerprints <- fp
     tmp <- tempfile("long-read-", tmpdir = dirname(long_read_stage_path(project)))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)

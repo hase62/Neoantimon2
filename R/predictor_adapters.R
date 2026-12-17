@@ -7,17 +7,22 @@ predictor_prepare <- function(candidates, provider, task, capability = predictor
   if (!task %in% peptide_prediction_tasks()) stop("Unknown biological prediction task")
   statuses <- list(); ready <- list()
   if (length(candidates)) candidates <- candidates[order(vapply(candidates, `[[`, "", "candidate_id"), method = "radix")]
-  for (candidate in candidates) {
+  pairs <- rep(NA_character_, length(candidates))
+  for (i in seq_along(candidates)) {
+    candidate <- candidates[[i]]
     peptide_sequence_validate(candidate$ligand_sequence)
     state <- predictor_candidate_status(candidate, capability, provider, task)
     if (state$status == "ready") {
-      key <- predictor_pair_key(state$external_allele, candidate$ligand_sequence)
-      ready[[key]] <- c(ready[[key]], list(candidate))
+      pairs[[i]] <- predictor_pair_key(state$external_allele, candidate$ligand_sequence)
     } else statuses[[length(statuses) + 1L]] <- c(list(candidate_id = candidate$candidate_id,
       peptide_id = candidate$sample_peptide_id, presenter = candidate$mhc_key,
       provider = provider, task = task), state)
   }
-  if (length(ready)) ready <- ready[sort(names(ready), method = "radix")]
+  eligible <- !is.na(pairs)
+  if (any(eligible)) {
+    groups <- factor(pairs[eligible], levels = sort(unique(pairs[eligible]), method = "radix"))
+    ready <- split(candidates[eligible], groups)
+  }
   # One external row per distinct allele/sequence pair. Biological duplicates
   # remain distinct and are fanned out by candidate_id after parsing.
   queries <- lapply(names(ready), function(key) {
@@ -141,16 +146,21 @@ predictor_core <- function(row, candidate, provider, predictor_version, model_ve
 
 predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model_version = NULL) {
   provider <- prepared$provider; cap <- prepared$capability
-  evidence <- list(); cores <- list(); statuses <- prepared$statuses; seen <- character()
+  evidence <- list(); cores <- list(); statuses <- prepared$statuses
+  reverse <- list2env(prepared$reverse_map, hash = TRUE, parent = emptyenv())
+  seen <- new.env(hash = TRUE, parent = emptyenv())
+  metrics_by_class <- lapply(c(I = "I", II = "II"), function(class)
+    predictor_metric_specs(provider, class))
   for (allele in names(prepared$batches)) {
     raw <- raw_by_allele[[allele]]
     if (is.null(raw)) {
-      for (q in prepared$batches[[allele]]) for (c in prepared$reverse_map[[q$pair_key]])
+      for (q in prepared$batches[[allele]]) for (c in reverse[[q$pair_key]])
         statuses[[length(statuses)+1L]] <- list(candidate_id=c$candidate_id, status="failed",
           reason="execution_failure", provider=provider, task=prepared$task)
       next
     }
     parsed <- predictor_parse_text(raw, provider)
+    batch_prefix <- predictor_pair_key(allele, "")
     if (length(parsed$problems)) for (problem in parsed$problems)
       statuses[[length(statuses)+1L]] <- list(candidate_id=NULL, status="failed",
         reason=problem, provider=provider, task=prepared$task, batch_allele=allele)
@@ -160,17 +170,17 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
         if (is.null(row$HLA)) row$MHC else row$HLA else row$MHC
       sequence <- if (provider == "mhcflurry") row$peptide else row$Peptide
       pair <- predictor_pair_key(a, sequence)
-      if (is.null(prepared$reverse_map[[pair]]) ||
-          !identical(predictor_pair_key(a,sequence),predictor_pair_key(allele,sequence)) ||
-          pair %in% seen) {
+      recorded <- isTRUE(seen[[pair]])
+      group <- reverse[[pair]]
+      if (is.null(group) || !startsWith(pair, batch_prefix) || recorded) {
         statuses[[length(statuses)+1L]] <- list(candidate_id=NULL, status="failed",
-          reason=if (pair %in% seen) "duplicate_output_row" else "unmapped_output_row",
+          reason=if (recorded) "duplicate_output_row" else "unmapped_output_row",
           provider=provider, task=prepared$task, batch_allele=allele)
         next
       }
-      seen <- c(seen,pair)
-      for (candidate in prepared$reverse_map[[pair]]) {
-        metrics <- predictor_metric_specs(provider,candidate$hla_class)
+      seen[[pair]] <- TRUE
+      for (candidate in group) {
+        metrics <- metrics_by_class[[candidate$hla_class]]
         emitted <- FALSE
         for (column in intersect(names(row),names(metrics))) {
           spec <- metrics[[column]]
@@ -217,8 +227,8 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
         }
       }
     }
-    for (q in prepared$batches[[allele]]) if (!q$pair_key %in% seen)
-      for (candidate in prepared$reverse_map[[q$pair_key]])
+    for (q in prepared$batches[[allele]]) if (!isTRUE(seen[[q$pair_key]]))
+      for (candidate in reverse[[q$pair_key]])
         statuses[[length(statuses)+1L]] <- list(candidate_id=candidate$candidate_id,
           status="failed",reason="missing_output_row",provider=provider,task=prepared$task)
   }

@@ -84,6 +84,12 @@ neo_config <- function(file = NULL, ..., env = Sys.getenv()) {
   cfg$resources <- validate_resources(cfg$resources)
   if (!is.null(cfg$peptides)) cfg$peptides <- peptide_policy(cfg$peptides)
   if (!is.null(cfg$predictors)) cfg$predictors <- predictor_policy(cfg$predictors)
+  if (!is.null(cfg$peptides$classes) && length(cfg$predictors)) {
+    requested <- vapply(cfg$predictors, function(p) if (startsWith(p$task, "mhc2_")) "II" else "I", "")
+    outside <- setdiff(requested, unlist(cfg$peptides$classes))
+    if (length(outside)) stop("Predictor task requires Class ", paste(outside, collapse = ", "),
+      " outside peptides.classes")
+  }
   if (!is.null(cfg$patient_snp_self)) setup_flag(cfg$patient_snp_self, "patient_snp_self")
   # An explicit OFF has the same run identity as the default.
   if (!isTRUE(cfg$patient_snp_self)) cfg$patient_snp_self <- NULL

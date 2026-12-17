@@ -184,16 +184,36 @@ reconstruction_protein_links <- function(path, transcript_ids) {
 }
 
 reconstruction_relevant <- function(model, rows) {
+  seg <- rbind(model$segments[, c("start", "end"), drop = FALSE], model$stop_segments)
   Filter(function(row) {
     if (!identical(row$contig, model$contig) ||
         !row$event_type %in% c("SNV", "MNV", "INS", "DEL", "INDEL")) return(FALSE)
     e <- reconstruction_edit_core(row)
     if (is.null(e)) return(FALSE)
-    seg <- rbind(model$segments[, c("start", "end"), drop = FALSE],
-                 model$stop_segments)
     any(if (e$insertion) e$start >= seg$start & e$start <= seg$end + 1L else
       e$start <= seg$end & e$end >= seg$start)
   }, rows)
+}
+
+reconstruction_event_intervals <- function(rows) {
+  edits <- lapply(rows, reconstruction_edit_core)
+  valid <- which(lengths(edits) > 0L & vapply(rows, function(row) !is.null(row$contig), TRUE))
+  by_contig <- split(valid, vapply(rows[valid], `[[`, "", "contig"))
+  lapply(by_contig, function(i) {
+    starts <- vapply(edits[i], `[[`, 0, "start")
+    ends <- vapply(edits[i], function(e) max(e$start, e$end), 0)
+    ordered <- order(starts, method = "radix")
+    list(rows = i[ordered], starts = starts[ordered], right = cummax(ends[ordered]))
+  })
+}
+
+reconstruction_rows_in_span <- function(rows, index, contig, start, end) {
+  scope <- index[[contig]]
+  if (is.null(scope)) return(list())
+  first <- findInterval(start - 1, scope$right) + 1L
+  last <- findInterval(end, scope$starts)
+  if (first > last) return(list())
+  rows[sort(scope$rows[seq.int(first, last)], method = "radix")]
 }
 
 reconstruction_homozygous <- function(row) {
@@ -220,7 +240,7 @@ reconstruction_layer <- function(model, reference, rows) {
 
 # Admit exon-projectable edits with a determined haplotype as translation
 # reaches them. A normal edit must be applied to both sequence layers.
-reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) {
+reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows, relations = rows) {
   current <- function() list(somatic = group, germline = normal_rows)
   if (!is.null(ref$reason) || model$incomplete || model$contig == "chrM" ||
       !nrow(model$stop_segments)) return(current())
@@ -229,6 +249,12 @@ reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) 
     !is.null(e) && !e$insertion && e$delta == 0L
   }
   if (!all(vapply(c(group, normal_rows), substitution, TRUE))) return(current())
+  # Length-preserving edits outside the terminal codon cannot change the
+  # normal-to-tumor stop at its annotated coordinates.
+  if (!any(vapply(group, function(row) {
+    e <- reconstruction_edit_core(row)
+    any(e$start <= model$stop_segments$end & e$end >= model$stop_segments$start)
+  }, TRUE))) return(current())
   ex <- translation_coordinates(model$exons, model$strand)
   cds <- match(translation_coordinates(model$segments, model$strand), ex)
   stop_pos <- match(translation_coordinates(model$stop_segments, model$strand), ex)
@@ -277,7 +303,7 @@ reconstruction_stoploss_peers <- function(model, ref, group, normal_rows, rows) 
     admitted <- Filter(function(x) {
       if (identical(x$event_role, "germline") && reconstruction_homozygous(x)) return(TRUE)
       all(vapply(group, function(anchor)
-        identical(phase_relative_events(rows, anchor$event_id, x$event_id)$relation,
+        identical(phase_relative_events(relations, anchor$event_id, x$event_id)$relation,
           "SAME_HAPLOTYPE"), TRUE))
     }, candidates[eligible])
     if (!length(admitted)) return(current())
@@ -412,9 +438,14 @@ reconstruction_contexts <- function(project, bundle, rows) {
   transcripts <- reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path,
     unique(vapply(models, `[[`, "", "transcript_id")))
   reference <- event_reference_open(bundle); on.exit(event_reference_close(reference))
+  intervals <- run_progress_stage(project, "reconstruction_event_index", reconstruction_event_intervals(rows))
+  relations <- run_progress_stage(project, "reconstruction_phase_index", phase_relation_index(rows))
   output <- list(); oracle <- character()
   for (model in models) {
-    relevant_all <- reconstruction_relevant(model, rows)
+    model_rows <- reconstruction_rows_in_span(rows, intervals, model$contig,
+      min(model$exons$start, model$segments$start, model$stop_segments$start) - 2,
+      max(model$exons$end, model$segments$end, model$stop_segments$end) + 2)
+    relevant_all <- reconstruction_relevant(model, model_rows)
     somatic_all <- Filter(function(x) identical(x$event_role, "somatic"), relevant_all)
     if (!length(somatic_all)) next
     ref <- reconstruction_reference(model, reference, catalog,
@@ -429,12 +460,12 @@ reconstruction_contexts <- function(project, bundle, rows) {
     groups <- list()
     for (seed in seeds) {
       peers <- Filter(function(x) identical(x$event_id, seed$event_id) ||
-        identical(phase_relative_events(rows, seed$event_id, x$event_id)$relation,
+        identical(phase_relative_events(relations, seed$event_id, x$event_id)$relation,
                   "SAME_HAPLOTYPE"), seeds)
       # A contradictory pair cannot be installed on one side.
       if (length(peers) > 1L) for (a in peers) for (b in peers)
         if (a$event_id != b$event_id &&
-            !identical(phase_relative_events(rows, a$event_id, b$event_id)$relation,
+            !identical(phase_relative_events(relations, a$event_id, b$event_id)$relation,
                        "SAME_HAPLOTYPE")) peers <- list(seed)
       peers <- c(peers, Filter(function(x) !x$event_id %in%
         vapply(peers, `[[`, "", "event_id"), homo_somatic))
@@ -448,7 +479,7 @@ reconstruction_contexts <- function(project, bundle, rows) {
         all_cis <- TRUE
         for (i in seq_len(length(seeds) - 1L))
           for (j in seq.int(i + 1L, length(seeds)))
-            if (!identical(phase_relative_events(rows, seeds[[i]]$event_id,
+            if (!identical(phase_relative_events(relations, seeds[[i]]$event_id,
               seeds[[j]]$event_id)$relation, "SAME_HAPLOTYPE")) all_cis <- FALSE
       }
       if (!length(seeds) || all_cis) {
@@ -461,11 +492,12 @@ reconstruction_contexts <- function(project, bundle, rows) {
     # Unprojected events on annotated splice boundaries must not be proved
     # harmless by CDS distance. Keep them out of the translated event set.
     boundaries <- phase_window_splice_boundaries(model$exons)
+    relevant_ids <- vapply(relevant, `[[`, "", "event_id")
     ext_splice <- if (!length(boundaries)) list() else Filter(function(e)
       identical(e$sample_id, sample_id) && identical(e$contig, model$contig) &&
-        !e$event_id %in% vapply(relevant, `[[`, "", "event_id") &&
-        phase_window_touches_splice(reconstruction_edit_core(e), boundaries), rows)
-    pair <- reconstruction_phase_pair(relevant, model, ref, rows, ext_splice)
+        !e$event_id %in% relevant_ids &&
+        phase_window_touches_splice(reconstruction_edit_core(e), boundaries), model_rows)
+    pair <- reconstruction_phase_pair(relevant, model, ref, relations, ext_splice)
     if (!is.null(pair) && is.null(pair$invariant_id)) {
       groups[[paste(pair$ids, collapse = "/")]] <- list(events = pair$events,
         anchors = list(pair$events[[1L]]), opposite = FALSE, sole_both = FALSE,
@@ -476,11 +508,11 @@ reconstruction_contexts <- function(project, bundle, rows) {
     for (spec in groups) {
       group <- spec$events
       germline <- Filter(function(x) identical(x$event_role, "germline"), relevant)
-      backgrounds <- reconstruction_normal_backgrounds(germline, spec$anchors, rows,
+      backgrounds <- reconstruction_normal_backgrounds(germline, spec$anchors, relations,
         opposite = spec$opposite, sole_both = spec$sole_both)
       for (background in backgrounds) {
       normal_rows <- background$rows
-      reachable <- reconstruction_stoploss_peers(model, ref, spec$events, normal_rows, rows)
+      reachable <- reconstruction_stoploss_peers(model, ref, spec$events, normal_rows, model_rows, relations)
       group <- reachable$somatic
       normal_rows <- reachable$germline
       phase_state <- background$phase_state
@@ -493,9 +525,9 @@ reconstruction_contexts <- function(project, bundle, rows) {
         relation = if (reconstruction_homozygous(x)) "BOTH" else
           if (x$event_id %in% som_ids && (!identical(spec$hypothesis$relation, "cis") ||
               identical(x$event_id, group[[1L]]$event_id))) "SAME_HAPLOTYPE" else
-            phase_relative_events(rows, group[[1L]]$event_id, x$event_id)$relation))
+            phase_relative_events(relations, group[[1L]]$event_id, x$event_id)$relation))
       splice_peers <- Filter(function(e) !all(vapply(group, function(a)
-        phase_relative_events(rows, a$event_id, e$event_id)$relation == "OPPOSITE_HAPLOTYPE",
+        phase_relative_events(relations, a$event_id, e$event_id)$relation == "OPPOSITE_HAPLOTYPE",
         TRUE)), ext_splice)
       result <- list(reconstruction_id = reconstruction_context_id(project$analysis_id,
         group[[1L]]$sample_id, model$transcript_id, germ_ids, som_ids, phase_state,

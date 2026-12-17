@@ -29,12 +29,14 @@ run_progress <- function(path, stage, status, started, detail = list()) {
   invisible(NULL)
 }
 
-run_progress_stage <- function(project, stage, code, path = run_progress_path(project)) {
+run_progress_stage <- function(project, stage, code, path = run_progress_path(project), detail = list()) {
   if (is.null(path)) return(force(code))
   started <- proc.time()
-  run_progress(path, stage, "STARTED", started)
+  if (!is.function(detail)) run_progress(path, stage, "STARTED", started, detail)
+  else run_progress(path, stage, "STARTED", started)
   status <- "FAILED"
-  on.exit(try(run_progress(path, stage, status, started), silent = TRUE), add = TRUE)
+  on.exit(try(run_progress(path, stage, status, started, if (!is.function(detail)) detail else
+    if (status == "COMPLETED") detail(result) else list()), silent = TRUE), add = TRUE)
   result <- force(code)
   status <- "COMPLETED"
   result

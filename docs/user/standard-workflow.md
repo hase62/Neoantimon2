@@ -169,6 +169,32 @@ calculated without scores. In predict mode each requested class must have
 resolved HLA for every patient. A Class II pair must be explicitly supplied;
 provider support for individual HLA and lengths is checked during prediction.
 
+### Choose the peptide classes
+
+For Class I WGS with Class I predictors, declare the required lengths explicitly.
+
+```yaml
+core:
+  peptides:
+    classes: [I]
+    class_i_lengths: [8, 9, 10, 11, 12]
+```
+
+Use `[II]` for Class II or `[I, II]` for both. Omitting `classes` keeps
+legacy two-class window generation, including in HLA-free sequence-only
+projects. An explicit scope applies before molecular window and Origin
+construction across variant, fusion, splicing and supplied sequence paths.
+Shared lengths are enumerated once. Direct peptide FASTA occurrences are
+retained with their provenance; an out-of-scope length produces no candidate
+or exact self query. Configure predictor tasks within the selected classes.
+The workflow status and report manifest record the effective scope and
+lengths. Use a fresh work directory when changing the declaration.
+
+Exact self compares the complete peptide with all isoforms in the bound
+reference proteome and retains overlapping hits and original source headers.
+It is distinct from opt-in patient SNP self search and the normal wild-type
+peptide mapped to the same Origin.
+
 A work directory belongs to one declaration. The first successful `preflight`
 creates its Core project and stores the checked somatic plan, scoped germline
 events and audit where applicable. `run` with identical inputs reuses these

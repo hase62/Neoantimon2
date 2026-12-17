@@ -42,9 +42,10 @@ default_runtime_adapter <- function(project) {
     peptide <- run_progress_stage(project, "peptide",
       peptide_stage_run(project, translated, snapshot$events))
     extension <- run_progress_stage(project, "source_extension",
-      source_stage_run(project, snapshot$events))
+      source_stage_run(project, snapshot$events, peptide$self_matches))
     long_read <- run_progress_stage(project, "long_read",
-      long_read_stage_run(project))
+      long_read_stage_run(project, c(extension$self_matches,
+        peptide$self_matches[setdiff(names(peptide$self_matches), names(extension$self_matches))])))
     prediction_input <- prediction_inputs(peptide, extension, long_read)
     if (isTRUE(project$config$patient_snp_self))
       run_progress_stage(project, "patient_snp_self",

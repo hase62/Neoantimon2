@@ -90,8 +90,10 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide) {
 }
 
 source_extension_construct <- function(project, bundle = reference_bundle(project,
-  retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list()) {
+  retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list(),
+  prior_self = NULL) {
   inputs <- source_inputs(project)
+  policy <- peptide_policy(project$config$peptides)
   reference <- event_reference_open(bundle)
   on.exit(event_reference_close(reference))
   events <- unlist(lapply(inputs, function(input) switch(input$input_role,
@@ -196,7 +198,6 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
             translation_policy = "fusion-splice-orf-v1")),
         orf = orf)
       hypotheses[[length(hypotheses) + 1L]] <- record
-      policy <- peptide_policy(project$config$peptides)
       windows <- if (supplied) source_sequence_windows(orf, altered, policy) else
         source_peptide_windows(orf, policy)
       for (p in windows) {
@@ -221,16 +222,15 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     project$resources)
   self_path <- if (length(self_resource)) self_resource[[1L]]$resolved_path else NULL
   self <- peptide_self_search(vapply(origins, `[[`, "", "ligand_sequence"),
-    self_path, identity_records(self_resource), sec_encoding = "LITERAL_U")
+    self_path, identity_records(self_resource), sec_encoding = "LITERAL_U", prior = prior_self,
+    progress = function(stage, code) run_progress_stage(project, paste0("source_", stage), code))
   registry <- lapply(project$hla, peptide_presenters)
   candidates <- list()
   for (group in split(origins, vapply(origins, `[[`, "", "sample_peptide_id"))) {
     ct <- peptide_binding(project, group[[1L]]$sample_id)
     presenters <- Filter(function(x) x$status == "RESOLVED", registry[[ct$presenter_subject_id]])
     for (presenter in presenters) {
-      lengths <- peptide_policy(project$config$peptides)[[
-        if (presenter$hla_class == "I") "class_i_lengths" else "class_ii_lengths"]]
-      if (!group[[1L]]$peptide_length %in% unlist(lengths)) next
+      if (!group[[1L]]$peptide_length %in% peptide_class_lengths(policy, presenter$hla_class)) next
       candidate <- peptide_candidate(group, presenter, project,
         self[[group[[1L]]$ligand_sequence]])
       candidate$not_evaluated_codes <- list("NOT_APPLICABLE")
@@ -297,7 +297,7 @@ source_validate_extension <- function(x, project) {
   invisible(TRUE)
 }
 
-source_stage_run <- function(project, phase_rows = list()) {
+source_stage_run <- function(project, phase_rows = list(), prior_self = NULL) {
   if (!length(source_inputs(project))) return(NULL)
   bnd <- source_bnd_stage_run(project)
   background <- length(bnd) && any(vapply(project$inputs, function(x)
@@ -323,7 +323,7 @@ source_stage_run <- function(project, phase_rows = list()) {
   checkpoint_update(project, "source_event_extension", "RUNNING", fp)
   tryCatch({
     result <- source_extension_construct(project, bnd = bnd, germline_rows = phase_rows,
-      germline_audit = if (background) germline_stage_read(project) else list())
+      germline_audit = if (background) germline_stage_read(project) else list(), prior_self = prior_self)
     source_validate_extension(result, project)
     tmp <- tempfile("source-extension-", tmpdir = dirname(source_stage_path(project)))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)

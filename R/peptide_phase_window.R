@@ -4,6 +4,12 @@ peptide_phase_version <- function() "peptide-window-phase-1.0.0"
 peptide_phase_ids <- function(ids)
   as.list(sort(unique(as.character(unlist(ids, use.names = FALSE))), method = "radix"))
 
+peptide_phase_event_rows <- function(events, ids) {
+  ids <- as.character(ids)
+  if (is.environment(events)) mget(ids, events, ifnotfound = list(NULL), inherits = FALSE)
+  else events[ids]
+}
+
 phase_window_heterozygous <- function(event) {
   if (is.null(event) || identical(event$phase_status, "NOT_EVALUABLE") ||
       "PHASE_UNCERTAIN" %in% unlist(event$event_warning_codes)) return(FALSE)
@@ -100,7 +106,7 @@ peptide_phase_window_context <- function(context, events) {
     window$conditions <- list(hypothesis[c("relation", "event_ids")])
     return(window)
   }
-  applied <- events[unlist(window$causal_event_ids, use.names = FALSE)]
+  applied <- peptide_phase_event_rows(events, unlist(window$causal_event_ids, use.names = FALSE))
   if (any(vapply(applied, function(e) identical(e$phase_status, "NOT_EVALUABLE"), TRUE))) {
     window$status <- "undetermined"
     window$reason <- "CONFLICTING_CAUSAL_GENOTYPE"
@@ -134,7 +140,7 @@ peptide_phase_window_context <- function(context, events) {
     window$reason <- "DOWNSTREAM_SNV_PROOF_LIMIT_EXCEEDED"
     return(window)
   }
-  rows <- events[unlist(c(window$causal_event_ids, unknown), use.names = FALSE)]
+  rows <- peptide_phase_event_rows(events, unlist(c(window$causal_event_ids, unknown), use.names = FALSE))
   if (length(window$causal_event_ids) != 1L || !length(unknown) ||
       !all(vapply(rows, function(r) !is.null(r) && r$event_role == "somatic" &&
         phase_window_heterozygous(r), TRUE))) {

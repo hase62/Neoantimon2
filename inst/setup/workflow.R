@@ -400,6 +400,7 @@ tryCatch({
       scope <- internal("preflight_event_scope")(project, bundle)
       germline_import <- scope$germline_import
       status("READY", event_count = length(scope$events),
+        peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(config$peptides)),
         germline_import = germline_import,
         somatic_vcf_import = scope$somatic_vcf_import,
         bnd_statuses = as.list(table(vapply(scope$bnd, `[[`, "", "observed_status"))),
@@ -408,6 +409,7 @@ tryCatch({
     }
     if (action == "prepare") {
       status("READY", reference_scope = refs$scope, reference = refs_check,
+        peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(config$peptides)),
         predictors = checks)
       quit(status = 0L)
     }
@@ -426,9 +428,10 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  results <- neo_results(project)
-  origins <- neo_origins(project)
-  if (action == "run" && !dir.exists(report_path)) neo_report_bundle(project, dir = report_path)
+  results <- workflow_stage("cli_candidate_results", neo_results(project))
+  origins <- workflow_stage("cli_origin_results", neo_origins(project))
+  if (action == "run" && !dir.exists(report_path))
+    workflow_stage("cli_reporting", neo_report_bundle(project, dir = report_path))
   if (dir.exists(report_path)) {
     manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
     if (!identical(manifest$project_run_id, project$run_id) ||
@@ -451,6 +454,7 @@ tryCatch({
   state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(project$config$peptides)),
     retry_receipt = retry_receipt,
     somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),

@@ -56,10 +56,13 @@ peptide_stage_run <- function(project, contexts, events) {
     target <- peptide_stage_path(project)
     tmp <- tempfile("peptide-", tmpdir = dirname(target))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
-    saveRDS(result, tmp, version = 3L)
-    if (!file.rename(tmp, target)) stop("Could not atomically store peptide output")
+    run_progress_stage(project, "peptide_serialize", {
+      saveRDS(result, tmp, version = 3L)
+      if (!file.rename(tmp, target)) stop("Could not atomically store peptide output")
+    })
+    output <- run_progress_stage(project, "peptide_output_checksum", peptide_stage_output(project))
     checkpoint_update(project, "peptide_candidates", "COMPLETED", fp,
-      output_records = list(peptide_stage_output(project)))
+      output_records = list(output))
     result
   }, error = function(e) {
     checkpoint_update(project, "peptide_candidates", "FAILED", fp,
