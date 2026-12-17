@@ -135,6 +135,9 @@ For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standar
 The original VCF stays bound to the run and the source ledger records each decision.
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)
 before WGS enumeration when the analysis only uses Class I or Class II.
+The [downstream benchmark](docs/user/standard-workflow.md#downstream-benchmark-scope)
+documents exact self measurements and links to the synthetic replay and site
+acceptance shell.
 The standard prediction workflow evaluates eligible SNV mutant and wild-type
 peptides together. Multiple samples use
 separate declarations, including samples of the same patient.

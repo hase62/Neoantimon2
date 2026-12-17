@@ -25,7 +25,9 @@ using the public GitHub instructions are separate checks.
 
 R 4.1 or later is required. Keep the R already used on your machine or HPC;
 load your site's R module if needed. `bootstrap` builds Core into
-`NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). If an import
+`NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). The exact
+self matcher is compiled with Core. A source build needs the C compiler
+reported by `R CMD config CC` and `make`. If an import
 is missing, rerun with `bootstrap --install-deps` on a node with access to the
 R repository. This installs into your user library. A compiled dependency
 may need your site's compiler and system libraries. Select a local
@@ -363,7 +365,28 @@ preflight through reporting and a separate reopen. To exercise licensed
 Class I inference, also supply a local `--netmhcpan-archive` and explicit
 `--hla` values. The [result verifier](../../scripts/development/check_wgs_prediction.R)
 checks the saved synthetic run, predictor values, SNV wild-type pairs and
-report artifacts with the same Core library.
+report artifacts with the same Core library. The
+[site acceptance shell](../../scripts/development/run_wgs_acceptance.sh) runs
+the four CLI phases with separate GNU `time` records and exit codes. When
+`run` returns partial success (4), the shell attempts `reopen` and returns
+4 after a successful reopen.
+
+#### Downstream benchmark scope
+
+A macOS arm64 component comparison of exact self used the entire public
+GENCODE v50 protein-coding translation FASTA. The comparison with
+commit `87d51bb` preserved every hit, including deterministic order, accession,
+header and position.
+
+| Query set | Unique peptides | All hits | Previous elapsed (s) | Indexed elapsed (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Synthetic windows | 362 | 424 | 35.936 | 5.192 |
+| No matches | 96 | 0 | 18.390 | 4.414 |
+| Short repetitive sequences | 4 | 176,613 | 23.716 | 15.672 |
+
+Measurements used local APFS and the shared OS file cache. The latter
+two cases ran alongside a VCF audit. The dense case spent 11.373 s
+ordering and materializing the complete result.
 
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same
