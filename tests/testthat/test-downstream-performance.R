@@ -27,11 +27,15 @@ test_that("exact self search preserves all source rows, overlap and representati
   expect_error(search("aa", path), "translated_peptide")
   called <- character()
   time <- function(stage, code) {
+    value <- force(code)
     called <<- c(called, stage)
-    force(code)
+    value
   }
   expect_identical(search(keys, path, "resource", "LITERAL_U", literal, time), literal)
   expect_identical(called, "self_reference_checksum")
+  called <- character()
+  expect_false(search("AUC", path, progress = time)$AUC$exact_match)
+  expect_identical(tail(called, 1L), "self_hit_order")
   undeclared <- search(keys, path, "resource", prior = literal)
   expect_identical(undeclared$AU$status, "UNRESOLVED_RESIDUE_REPRESENTATION")
   expect_identical(undeclared$AU$exact_match, NULL)

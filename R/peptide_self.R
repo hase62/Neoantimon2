@@ -66,12 +66,13 @@ peptide_exact_matches <- function(keys, path, progress) {
       stringsAsFactors = FALSE)
   }))
   progress("self_hit_order", {
-    if (!length(batches)) return(list())
-    hits <- do.call(rbind, batches)
-    groups <- split(seq_len(nrow(hits)), hits$key)
-    lapply(groups, function(rows) sorted_records(lapply(rows, function(i)
-      list(protein_id = hits$protein_id[[i]], header = hits$header[[i]],
-        start_aa = hits$start[[i]], end_aa = hits$end[[i]]))))
+    if (!length(batches)) list() else {
+      hits <- do.call(rbind, batches)
+      groups <- split(seq_len(nrow(hits)), hits$key)
+      lapply(groups, function(rows) sorted_records(lapply(rows, function(i)
+        list(protein_id = hits$protein_id[[i]], header = hits$header[[i]],
+          start_aa = hits$start[[i]], end_aa = hits$end[[i]]))))
+    }
   })
 }
 
