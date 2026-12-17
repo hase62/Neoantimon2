@@ -400,6 +400,24 @@ grouping and exact-self changes. Explicit Class I took 9.380 s and produced
 candidates and their request records were identical. The three cases ran
 in succession while other validation jobs were active.
 
+A full synthetic run used 1,071,216 somatic VCF rows (88,440 PASS),
+16,258,985 normal VCF rows, 127,979 Events, and a dependency scope of
+2,300 coding transcripts. It used the same public GRCh38/GENCODE v50
+reference, explicit Class I lengths 8–12, three Class I alleles, and
+licensed macOS arm64 NetMHCpan 4.2f. The four standard CLI commands each
+returned 0. Elapsed time was 6.48 h in total, including
+32.80 min in preflight, 89.261 s in peptide generation,
+295.441 s in prediction (128.847 s in DTU execution), 212.04 min
+in reporting, and 8.06 min in the separate reopen.
+The run returned 29,112 candidates and 79,164 Origins. All 145,560 Native
+values matched the raw DTU rows. It retained 237,492 same-Origin SNV
+pair records (16,530 evaluated pairs) and verified the SHA-256 of
+all 16 report tables on reopen. Peak CLI RSS was 22.04 GiB
+and the saved work directory occupied 10.77 GiB by apparent size.
+The sequential stages shared APFS and the OS cache with other tests
+during parts of the run. Site runtime and resources need separate
+measurement with the site's inputs and filesystem.
+
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same
 26,267 event IDs and source rows. The raw and unique interval counts were
