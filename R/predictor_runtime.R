@@ -72,8 +72,9 @@ predictor_output_record <- function(project, run_id) {
       file=path,algo="sha256",serialize=FALSE)))
 }
 
-predictor_fingerprints <- function(project, prepared, options) checkpoint_fingerprints(
-  inputs=c(list(peptide_artifact=peptide_stage_output(project),
+predictor_fingerprints <- function(project, prepared, options,
+                                   peptide_artifact = peptide_stage_output(project)) checkpoint_fingerprints(
+  inputs=c(list(peptide_artifact=peptide_artifact,
     candidates=lapply(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
     if (!is.null(prepared$snv_pairs)) list(snv_pairs=prepared$snv_pairs)),
   config=list(provider=prepared$provider, task=prepared$task, options=options,
@@ -109,9 +110,10 @@ predictor_read_run <- function(artifact_root, run_id) {
 }
 
 predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw = NULL,
-                          previous = NULL, evidence_root = file.path("intermediate", "prediction_runs")) {
+                          previous = NULL, evidence_root = file.path("intermediate", "prediction_runs"),
+                          run_id = predictor_run_identity(prepared, options),
+                          progress = function(stage, code, detail = list()) force(code)) {
   predictor_options_validate(prepared$provider,prepared$task,options)
-  run_id <- predictor_run_identity(prepared,options)
   if (!is.null(previous)) {
     if (!identical(previous$run_id, predictor_run_identity(prepared, previous$options)) ||
         !identical(options[names(options) != "retry_token"],
@@ -139,10 +141,13 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   }
   for (allele in names(prepared$batches)) {
     tag <- digest::digest(allele,algo="sha256",serialize=FALSE)
+    batch_detail <- list(provider = prepared$provider, task = prepared$task, batch = tag,
+      unique_queries = length(prepared$batches[[allele]]))
     input_name <- paste0("input-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     raw_name <- paste0("raw-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     input_path <- file.path(temp,input_name); output_path <- file.path(temp,raw_name)
-    writeLines(predictor_input(prepared,allele),input_path,useBytes=TRUE)
+    progress("prediction_input_write", writeLines(predictor_input(prepared,allele),
+      input_path, useBytes=TRUE), batch_detail)
     execute_input <- if (is.null(dtu_scratch)) input_path else file.path(dtu_scratch, "peptides.txt")
     command <- predictor_command(prepared,allele,execute_input,output_path)
     # Only relative artifact names and a digest are stored; temp paths are
@@ -182,13 +187,13 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
         if (!is.null(prepared$capability$model_identity))
           args <- c(args,"--models",shQuote(prepared$capability$model_identity$path))
       }
-      attempt <- tryCatch({
+      attempt <- progress("prediction_batch_execution", tryCatch({
         environment <- if (is.null(dtu_scratch)) character() else paste0("TMPDIR=", dtu_scratch)
         stdout <- suppressWarnings(system2(command$executable,args,stdout=TRUE,stderr=TRUE,
           env=environment,timeout=if (is.null(options$timeout_seconds)) 600 else options$timeout_seconds))
         list(log=paste(stdout,collapse="\n"),
           exit_status=if (is.null(attr(stdout,"status"))) 0L else as.integer(attr(stdout,"status")))
-      },error=function(e) list(log=conditionMessage(e),exit_status=1L))
+      },error=function(e) list(log=conditionMessage(e),exit_status=1L)), batch_detail)
       log_name <- paste0("execution-",tag,".txt")
       writeLines(attempt$log,file.path(temp,log_name),useBytes=TRUE)
       artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=log_name,kind="execution_log",
@@ -210,8 +215,9 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
       raw_refs[[allele]] <- file.path(evidence_root,run_id,raw_name)
     }
   }
-  normalized <- predictor_normalize(prepared,raw,run_id,raw_refs,
-    prepared$capability$model_version)
+  normalized <- progress("prediction_normalize",
+    predictor_normalize(prepared,raw,run_id,raw_refs,prepared$capability$model_version),
+    function(x) list(evidence = length(x$evidence), statuses = length(x$statuses)))
   result <- c(list(run_id=run_id, provider=prepared$provider, task=prepared$task,
     predictor_version=prepared$capability$predictor_version,
     model_version=prepared$capability$model_version,
@@ -220,26 +226,33 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     evidence_schema_version=predictor_evidence_schema_version(),
     options=options),normalized)
   if (!is.null(prepared$snv_pairs)) {
-    result$snv_pairs <- snv_pair_evidence(prepared$snv_pairs, result)
+    result$snv_pairs <- progress("prediction_pair_evidence", snv_pair_evidence(prepared$snv_pairs, result))
     native <- function(id) is.null(id) || !startsWith(id, "snv-wt:")
     result$candidate_ids <- Filter(native, result$candidate_ids)
     for (field in c("evidence", "core_evidence", "statuses"))
       result[[field]] <- Filter(function(row) native(row$candidate_id), result[[field]])
   }
-  predictor_validate_result(result)
-  saveRDS(result,file.path(temp,"result.rds"),version=3L)
-  writeLines(digest::digest(file=file.path(temp,"result.rds"),algo="sha256",
-    serialize=FALSE),file.path(temp,"result.sha256"))
-  if (!file.rename(temp,target)) stop("Could not atomically store predictor run")
+  progress("prediction_validate_result", predictor_validate_result(result))
+  progress("prediction_store_result", {
+    saveRDS(result,file.path(temp,"result.rds"),version=3L)
+    writeLines(digest::digest(file=file.path(temp,"result.rds"),algo="sha256",
+      serialize=FALSE),file.path(temp,"result.sha256"))
+    if (!file.rename(temp,target)) stop("Could not atomically store predictor run")
+  })
   result
 }
 
-predictor_prepare_request <- function(request, peptide_result, events) {
-  cap <- predictor_capability(request$provider, request$executable, request$model_path)
+predictor_prepare_request <- function(request, peptide_result, events,
+    cap = predictor_capability(request$provider, request$executable, request$model_path),
+    progress = function(stage, code, detail = list()) force(code)) {
   candidates <- peptide_result$candidates
   plan <- if (isTRUE(request$options$snv_pairs))
-    snv_pair_plan(candidates, peptide_result$origins, events, request$task)
-  prepared <- predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap)
+    progress("prediction_snv_pair_plan", snv_pair_plan(candidates, peptide_result$origins, events, request$task),
+      function(x) list(pairs = length(x$pairs), wild_type_queries = length(x$queries)))
+  prepared <- progress("prediction_prepare_queries",
+    predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap),
+    function(x) list(provider = x$provider, task = x$task, candidate_requests = length(x$candidates),
+      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses)))
   if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
   prepared
 }
@@ -247,22 +260,39 @@ predictor_prepare_request <- function(request, peptide_result, events) {
 prediction_stage_run <- function(project, peptide_result, events = list()) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
+  path <- run_progress_path(project)
+  progress <- function(stage, code, detail = list())
+    run_progress_stage(project, stage, code, path, detail)
+  capabilities <- new.env(hash = TRUE, parent = emptyenv())
+  peptide_artifact <- progress("prediction_peptide_artifact_checksum", peptide_stage_output(project))
   out <- list()
   for (request in policy) {
-    prepared <- predictor_prepare_request(request, peptide_result, events)
+    key <- infra_hash(list(provider = request$provider, executable = request$executable,
+      model_path = request$model_path))
+    cap <- capabilities[[key]]
+    if (is.null(cap)) {
+      cap <- progress("prediction_capability",
+        predictor_capability(request$provider, request$executable, request$model_path),
+        list(provider = request$provider))
+      capabilities[[key]] <- cap
+    }
+    prepared <- predictor_prepare_request(request, peptide_result, events, cap, progress)
     options <- request$options
-    run_id <- predictor_run_identity(prepared,options)
+    run_id <- progress("prediction_run_identity", predictor_run_identity(prepared,options))
     step <- paste0("prediction_",sub("^predictor-run-","",run_id))
-    fp <- predictor_fingerprints(project,prepared,options)
+    fp <- progress("prediction_fingerprints",
+      predictor_fingerprints(project,prepared,options,peptide_artifact))
     cp <- Filter(function(x) x$step_id==step,read_manifest(project$path)$checkpoints)
     if (length(cp) && cp[[1L]]$status=="COMPLETED" &&
         checkpoint_reusable(project,step,fp)) {
-      out[[run_id]] <- predictor_read_run(predictor_artifact_root(project),run_id); next
+      out[[run_id]] <- progress("prediction_reuse_verified",
+        predictor_read_run(predictor_artifact_root(project),run_id)); next
     }
     if (!length(cp)) checkpoint_update(project,step,fingerprints=fp)
     checkpoint_update(project,step,"RUNNING",fp)
     tryCatch({
-      result <- predictor_run(prepared,predictor_artifact_root(project),options)
+      result <- predictor_run(prepared,predictor_artifact_root(project),options,
+        run_id = run_id, progress = progress)
       checkpoint_update(project,step,"COMPLETED",fp,
         output_records=list(predictor_output_record(project,run_id)))
       out[[run_id]] <- result

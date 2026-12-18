@@ -1,8 +1,8 @@
 peptide_policy <- function(x = NULL) {
   defaults <- list(class_i_lengths = as.list(8:11), class_ii_lengths = as.list(13:25))
   if (!is.null(x)) {
-    strict_keys(x, names(defaults), "peptides")
-    for (name in names(x)) defaults[name] <- x[name]
+    strict_keys(x, c(names(defaults), "classes"), "peptides")
+    for (name in intersect(names(defaults), names(x))) defaults[name] <- x[name]
   }
   for (name in names(defaults)) {
     z <- unlist(defaults[[name]], use.names = FALSE)
@@ -10,8 +10,28 @@ peptide_policy <- function(x = NULL) {
         any(z < 1 | z > .Machine$integer.max | z != floor(z))) stop("Invalid peptide lengths")
     defaults[[name]] <- as.list(as.integer(sort(unique(z), method = "radix")))
   }
+  if ("classes" %in% names(x)) {
+    classes <- unlist(x$classes, use.names = FALSE)
+    if (!is.character(classes) || !length(classes) || anyNA(classes) ||
+        any(!classes %in% c("I", "II"))) stop("Invalid peptide classes; declare I, II, or both")
+    defaults$classes <- as.list(intersect(c("I", "II"), classes))
+  }
   defaults
 }
+
+peptide_class_lengths <- function(policy, class) {
+  if (!is.null(policy$classes) && !class %in% unlist(policy$classes)) return(integer())
+  unlist(policy[[if (class == "I") "class_i_lengths" else "class_ii_lengths"]])
+}
+
+peptide_active_lengths <- function(policy)
+  sort(unique(c(peptide_class_lengths(policy, "I"), peptide_class_lengths(policy, "II"))), method = "radix")
+
+peptide_scope_summary <- function(policy) list(mode = if (is.null(policy$classes))
+  "LEGACY_BOTH_CLASSES" else "EXPLICIT_CLASSES",
+  classes = if (is.null(policy$classes)) list("I", "II") else policy$classes,
+  class_i_lengths = as.list(peptide_class_lengths(policy, "I")),
+  class_ii_lengths = as.list(peptide_class_lengths(policy, "II")))
 
 peptide_digest <- function(sequence) digest::digest(charToRaw(sequence),
   algo = "sha256", serialize = FALSE)
@@ -87,8 +107,11 @@ peptide_enumerate <- function(context, policy = peptide_policy(), events = list(
   reference_map <- if (!is.null(t$reference_protein) &&
     !is.null(t$reference_tumor_difference_intervals))
     peptide_map(t$reference_protein, mutant, t$reference_tumor_difference_intervals) else NULL
-  lengths <- sort(unique(unlist(policy)), method = "radix")
+  lengths_i <- peptide_class_lengths(policy, "I")
+  lengths_ii <- peptide_class_lengths(policy, "II")
+  lengths <- sort(unique(c(lengths_i, lengths_ii)), method = "radix")
   peptides <- list(); n <- nchar(mutant)
+  protein_checksum <- peptide_digest(mutant)
   for (len in lengths) {
     if (len > n) next
     starts <- sort(unique(unlist(lapply(intervals, function(x) {
@@ -113,9 +136,8 @@ peptide_enumerate <- function(context, policy = peptide_policy(), events = list(
         intervals[hits]), `[[`, 0L, "mutant_aa_start")
       peptide <- list(peptide_sequence = sequence, peptide_start_aa = as.integer(start),
         peptide_end_aa = as.integer(end), peptide_length = as.integer(len),
-        classes = as.list(c(if (len %in% unlist(policy$class_i_lengths)) "I",
-          if (len %in% unlist(policy$class_ii_lengths)) "II")),
-        mutant_reference_status = "MUTANT", protein_checksum = peptide_digest(mutant),
+        classes = as.list(c(if (len %in% lengths_i) "I", if (len %in% lengths_ii) "II")),
+        mutant_reference_status = "MUTANT", protein_checksum = protein_checksum,
         difference_interval_indices = as.list(as.integer(hits)),
         altered_intervals = intervals[hits], altered_positions = as.list(as.integer(changed)),
         junction_positions = as.list(as.integer(junctions)),

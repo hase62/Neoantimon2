@@ -119,6 +119,11 @@ test_that("identity oracle, Unicode and canonical typing are stable", {
   expect_false(identical(canon(NULL),canon("")))
   expect_false(identical(canon(1L),canon(1)))
   expect_identical(canon(list(b=1L,a="x")),canon(list(a="x",b=1L)))
+  expect_identical(canon(structure(list(), names = character())), "O0:")
+  payload <- "S1:!N0:S1:AN0:S1:aN0:S2:\u00e9N0:"
+  expect_identical(canon(stats::setNames(rep(list(NULL), 4L), c("a", "\u00e9", "!", "A"))),
+    paste0("O", nchar(payload, type = "bytes"), ":", payload))
+  expect_error(canon(stats::setNames(list(1L, 2L), c("\u00e9", "e\u0301"))), "Invalid object keys")
   expect_error(canon(Inf),"Non-finite")
   expect_error(canon(NaN),"Non-finite")
   x <- fixture("multiple_origins")

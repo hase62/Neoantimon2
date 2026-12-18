@@ -25,7 +25,9 @@ using the public GitHub instructions are separate checks.
 
 R 4.1 or later is required. Keep the R already used on your machine or HPC;
 load your site's R module if needed. `bootstrap` builds Core into
-`NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). If an import
+`NEO_WORKFLOW_R_LIB` (defaults to `~/.local/share/Neoantimon2/R`). The exact
+self matcher is compiled with Core. A source build needs the C compiler
+reported by `R CMD config CC` and `make`. If an import
 is missing, rerun with `bootstrap --install-deps` on a node with access to the
 R repository. This installs into your user library. A compiled dependency
 may need your site's compiler and system libraries. Select a local
@@ -168,6 +170,45 @@ a patient-matched normal. With known HLA in that mode, peptide–HLA candidates 
 calculated without scores. In predict mode each requested class must have
 resolved HLA for every patient. A Class II pair must be explicitly supplied;
 provider support for individual HLA and lengths is checked during prediction.
+
+### Choose the peptide classes
+
+For Class I WGS with Class I predictors, declare the required lengths explicitly.
+
+```yaml
+core:
+  peptides:
+    classes: [I]
+    class_i_lengths: [8, 9, 10, 11, 12]
+```
+
+Use `[II]` for Class II or `[I, II]` for both. Omitting `classes` keeps
+legacy two-class window generation, including in HLA-free sequence-only
+projects. An explicit scope applies before molecular window and Origin
+construction across variant, fusion, splicing and supplied sequence paths.
+Shared lengths are enumerated once. Direct peptide FASTA occurrences are
+retained with their provenance; an out-of-scope length produces no candidate
+or exact self query. Configure predictor tasks within the selected classes.
+The workflow status and report manifest record the effective scope and
+lengths. Use a fresh work directory when changing the declaration.
+
+Exact self compares the complete peptide with all isoforms in the bound
+reference proteome and retains overlapping hits and original source headers.
+It is distinct from opt-in patient SNP self search and the normal wild-type
+peptide mapped to the same Origin.
+Small-variant, source and long-read stages can share previously evaluated
+queries in the same run when the reference hash, reference identity and
+selenocysteine encoding agree.
+
+The CLI can reuse a full reference validation receipt from the same work
+directory in `prepare` and `preflight` when the clean bootstrap revision,
+reference declarations and observed SHA-256 values agree. The receipt
+binds the cached reference-only bundle checksum. The pipeline also rechecks
+bound identities when sharing a validated bundle between stages in one
+process. Reconstruction and translation can share a selected transcript
+feature set when it covers the later query and the original GTF checksum
+still agrees. Both stages stream the FASTA catalogs in batches and log
+protein and transcript selection separately.
 
 A work directory belongs to one declaration. The first successful `preflight`
 creates its Core project and stores the checked somatic plan, scoped germline
@@ -315,6 +356,69 @@ public GRCh38 reference. The [preflight benchmark](../../scripts/development/ben
 records elapsed time, CPU, peak RSS and the timeout exit separately from the
 CLI stage records. Use the [audit benchmark](../../scripts/development/benchmark_wgs_audit.R)
 for a component comparison on the same VCF and query intervals.
+
+For a synthetic downstream trial, the [scope generator](../../scripts/development/scope_synthetic_wgs_fixture.py)
+can redistribute artificial PASS calls outside coding features while
+preserving the VCF row count and per-contig PASS counts. It reuses the
+original normal input and index, and records the number of coding
+transcripts and the input checksums. It reads only the checksummed fixture
+produced by the WGS generator.
+`benchmark_wgs_preflight.py --run --class-scope I` can continue from
+preflight through reporting and a separate reopen. To exercise licensed
+Class I inference, also supply a local `--netmhcpan-archive` and explicit
+`--hla` values. Set a per-command `--timeout` that covers the complete
+reporting stage. The trial below can be replayed with `--timeout 25200`
+on comparable local hardware. The [result verifier](../../scripts/development/check_wgs_prediction.R)
+checks the saved synthetic run, predictor values, SNV wild-type pairs and
+report artifacts with the same Core library. The
+[site acceptance shell](../../scripts/development/run_wgs_acceptance.sh) runs
+the four CLI phases with separate GNU `time` records and exit codes. When
+`run` returns partial success (4), the shell attempts `reopen` and returns
+4 after a successful reopen.
+
+#### Downstream benchmark scope
+
+A macOS arm64 component comparison of exact self used the entire public
+GENCODE v50 protein-coding translation FASTA. The comparison with
+commit `87d51bb` preserved every hit, including deterministic order, accession,
+header and position.
+
+| Query set | Unique peptides | All hits | Previous elapsed (s) | Indexed elapsed (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Synthetic windows | 362 | 424 | 35.936 | 5.192 |
+| No matches | 96 | 0 | 18.390 | 4.414 |
+| Short repetitive sequences | 4 | 176,613 | 23.716 | 15.672 |
+
+Measurements used local APFS and the shared OS file cache. The latter
+two cases ran alongside a VCF audit. The dense case spent 11.373 s
+ordering and materializing the complete result.
+
+On the same synthetic WGS inputs, both versions returned identical retained
+Origin, local WT, candidate, self and predictor-request records for a fixed
+subset of 12 translation contexts. With both Class length sets, the
+component took 609.129 s at the comparison revision and 12.429 s after
+grouping and exact-self changes. Explicit Class I took 9.380 s and produced
+575 of the 3,357 Origins from both-Class enumeration. The 1,425 Class I
+candidates and their request records were identical. The three cases ran
+in succession while other validation jobs were active.
+
+A full synthetic run used 1,071,216 somatic VCF rows (88,440 PASS),
+16,258,985 normal VCF rows, 127,979 Events, and a dependency scope of
+2,300 coding transcripts. It used the same public GRCh38/GENCODE v50
+reference, explicit Class I lengths 8–12, three Class I alleles, and
+licensed macOS arm64 NetMHCpan 4.2f. The four standard CLI commands each
+returned 0. Elapsed time was 6.48 h in total, including
+32.80 min in preflight, 89.261 s in peptide generation,
+295.441 s in prediction (128.847 s in DTU execution), 212.04 min
+in reporting, and 8.06 min in the separate reopen.
+The run returned 29,112 candidates and 79,164 Origins. All 145,560 Native
+values matched the raw DTU rows. It retained 237,492 same-Origin SNV
+pair records (16,530 evaluated pairs) and verified the SHA-256 of
+all 16 report tables on reopen. Peak CLI RSS was 22.04 GiB
+and the saved work directory occupied 10.77 GiB by apparent size.
+The sequential stages shared APFS and the OS cache with other tests
+during parts of the run. Site runtime and resources need separate
+measurement with the site's inputs and filesystem.
 
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same

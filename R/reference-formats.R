@@ -164,6 +164,42 @@ reference_gtf <- function(path, genome = NULL, collect = c("transcripts", "all")
     region_feature_counts = region_counts[order(names(region_counts), method = "radix")])
 }
 
+# Visit complete, original FASTA records. Keep a trailing record until its next
+# header or EOF, so a match can cross sequence lines but never record boundaries.
+reference_fasta_batches <- function(path, visit) {
+  con <- reference_connection(path)
+  on.exit(close(con))
+  header <- NULL
+  pending <- character()
+  repeat {
+    lines <- readLines(con, n = 20000L, warn = FALSE)
+    if (!length(lines)) break
+    starts <- which(startsWith(lines, ">"))
+    if (!length(starts)) {
+      if (!is.null(header)) pending <- c(pending, lines)
+      next
+    }
+    last <- length(starts)
+    headers <- substring(lines[starts[-last]], 2L)
+    proteins <- vapply(seq_len(last - 1L), function(i) {
+      first <- starts[[i]] + 1L
+      end <- starts[[i + 1L]] - 1L
+      if (first > end) "" else paste0(lines[seq.int(first, end)], collapse = "")
+    }, "")
+    if (!is.null(header)) {
+      prior <- lines[seq_len(starts[[1L]] - 1L)]
+      headers <- c(header, headers)
+      proteins <- c(paste0(c(pending, prior), collapse = ""), proteins)
+    }
+    if (length(headers)) visit(headers, proteins)
+    header <- substring(lines[starts[[last]]], 2L)
+    pending <- if (starts[[last]] < length(lines))
+      lines[seq.int(starts[[last]] + 1L, length(lines))] else character()
+  }
+  if (!is.null(header)) visit(header, paste0(pending, collapse = ""))
+  invisible(NULL)
+}
+
 # Explicit on-demand feature access preserves raw source attributes, phase,
 # exon/CDS/start/stop/Sec rows without embedding the full GTF in the project.
 reference_transcript_features <- function(bundle, transcript_ids, source = c("annotation", "mane")) {
@@ -172,14 +208,37 @@ reference_transcript_features <- function(bundle, transcript_ids, source = c("an
     stop("Invalid reference feature query")
   role <- if (source == "annotation") "annotation_gtf" else "mane_gtf"
   if (!role %in% names(bundle$resources)) stop("GTF source unavailable")
-  parts <- list(); k <- 0L
   r <- bundle$resources[[role]]
-  if (!identical(integrity_record(r$resolved_path, r$integrity$mode, r$integrity$declared), r$integrity))
+  current <- integrity_record(r$resolved_path, r$integrity$mode, r$integrity$declared)
+  if (!identical(current, r$integrity))
     stop("Reference changed since bundle validation")
+  cache <- bundle$feature_cache
+  checksum <- NULL
+  if (!is.null(cache)) {
+    checksum <- if (current$mode == "sha256") current$observed$value else
+      digest::digest(file = r$resolved_path, algo = "sha256", serialize = FALSE)
+    previous <- cache[[role]]
+    if (!is.null(previous)) {
+      if (!identical(previous$checksum, checksum)) stop("Reference changed since feature selection")
+      if (all(transcript_ids %in% previous$ids)) {
+        rows <- previous$features[previous$features$transcript_id %in% transcript_ids, , drop = FALSE]
+        if (!nrow(rows)) return(data.frame())
+        rownames(rows) <- NULL
+        return(rows)
+      }
+    }
+  }
+  parts <- list(); k <- 0L
   reference_gtf(r$resolved_path, visitor = function(x) {
     x <- x[!is.na(x$transcript_id) & x$transcript_id %in% transcript_ids, , drop = FALSE]
     if (nrow(x)) { k <<- k + 1L; parts[[k]] <<- x }
   })
-  if (!length(parts)) return(data.frame())
-  reference_sort(do.call(rbind, parts))
+  result <- if (length(parts)) reference_sort(do.call(rbind, parts)) else data.frame()
+  if (!is.null(cache)) {
+    # Keep only the last scoped selection in this pipeline writer.
+    if (!identical(checksum, digest::digest(file = r$resolved_path, algo = "sha256", serialize = FALSE)))
+      stop("Reference changed during feature selection")
+    cache[[role]] <- list(ids = unique(transcript_ids), checksum = checksum, features = result)
+  }
+  result
 }

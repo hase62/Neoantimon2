@@ -189,7 +189,7 @@ translation_termination_geometry <- function(spec, tumor, termination_effect) {
     intronless = intronless, nmd_prediction = NULL)
 }
 
-translation_extension_events <- function(context, rows, spec, tumor, termination_effect) {
+translation_extension_events <- function(context, rows, spec, tumor, termination_effect, relations = rows) {
   if (!termination_effect %in% c("lost_with_recovered_stop", "lost_open_end") ||
       is.null(spec$annotated_stop_tx))
     return(list(status = "NONE", event_ids = character()))
@@ -212,12 +212,12 @@ translation_extension_events <- function(context, rows, spec, tumor, termination
         any(if (core$insertion) touched %in% c(core$start - 1L, core$start) else
           touched >= core$start & touched <= core$end)
     if (!affects) next
-    relations <- vapply(context$somatic_event_ids, function(id)
-      phase_relative_events(rows, id, row$event_id)$relation, "")
-    if (length(relations) && all(relations == "OPPOSITE_HAPLOTYPE")) next
+    relative <- vapply(context$somatic_event_ids, function(id)
+      phase_relative_events(relations, id, row$event_id)$relation, "")
+    if (length(relative) && all(relative == "OPPOSITE_HAPLOTYPE")) next
     found[[row$event_id]] <- if (is.null(e)) "PROJECTION_UNRESOLVED" else
       if (reconstruction_homozygous(row) ||
-          (length(relations) && all(relations == "SAME_HAPLOTYPE")))
+          (length(relative) && all(relative == "SAME_HAPLOTYPE")))
         "KNOWN_SAME_HAPLOTYPE" else "PHASE_UNRESOLVED"
   }
   if (!length(found)) return(list(status = "NONE", event_ids = character()))
@@ -230,7 +230,7 @@ translation_extension_events <- function(context, rows, spec, tumor, termination
 }
 
 translation_context <- function(context, model, rows, bundle, proteins,
-                                transcripts, features) {
+                                transcripts, features, relations = phase_relation_index(rows)) {
   result <- context
   fallback <- list(status = "UNRESOLVED", reason = context$reason,
     reconstruction_id = context$reconstruction_id, translation_policy = translation_policy(),
@@ -254,13 +254,13 @@ translation_context <- function(context, model, rows, bundle, proteins,
   spec <- oracle$spec
   result$translation$spec <- spec
   ids <- unique(c(context$germline_event_ids, context$somatic_event_ids))
-  by_id <- stats::setNames(rows, vapply(rows, `[[`, "", "event_id"))
-  if (any(!ids %in% names(by_id))) {
+  by_id <- relations$events
+  if (any(!vapply(ids, exists, TRUE, envir = by_id, inherits = FALSE))) {
     result$translation$reason <- "CONTRIBUTING_EVENT_MISSING"
     return(result)
   }
-  normal_rows <- unname(by_id[context$germline_event_ids])
-  somatic_rows <- unname(by_id[context$somatic_event_ids])
+  normal_rows <- unname(mget(as.character(context$germline_event_ids), by_id, inherits = FALSE))
+  somatic_rows <- unname(mget(as.character(context$somatic_event_ids), by_id, inherits = FALSE))
   combined <- reconstruction_tumor_rows(normal_rows, somatic_rows)
   if (combined$status != "COMPLETE") {
     result$translation$reason <- combined$status
@@ -283,7 +283,7 @@ translation_context <- function(context, model, rows, bundle, proteins,
   }
   frame_effect <- translation_frame_effect(tumor$frames)
   termination_effect <- translation_termination_effect(normal, tumor)
-  outside <- translation_extension_events(context, rows, spec, tumor, termination_effect)
+  outside <- translation_extension_events(context, rows, spec, tumor, termination_effect, relations)
   if (outside$status != "NONE") {
     result$translation$status <- "UNRESOLVED"
     result$translation$reason <- outside$status
@@ -369,14 +369,26 @@ translation_context <- function(context, model, rows, bundle, proteins,
 translation_contexts <- function(project, bundle, rows, contexts) {
   if (!length(contexts)) return(list())
   ids <- sort(unique(vapply(contexts, `[[`, "", "transcript_id")), method = "radix")
-  models <- reconstruction_models(bundle, ids)
-  features <- reference_transcript_features(bundle, ids)
+  features <- run_progress_stage(project, "translation_reference_features", reference_transcript_features(bundle, ids))
+  models <- run_progress_stage(project, "translation_reference_models", reconstruction_models(bundle, ids, features))
   protein_ids <- unique(stats::na.omit(vapply(models, `[[`, "", "protein_id")))
-  proteins <- reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path,
-                                          protein_ids)
-  transcripts <- reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path,
-                                             ids)
-  lapply(contexts, function(x) translation_context(x, models[[x$transcript_id]], rows,
-    bundle, proteins, transcripts,
-    features[features$transcript_id == x$transcript_id, , drop = FALSE]))
+  proteins <- run_progress_stage(project, "translation_protein_catalog",
+    reconstruction_fasta_select(bundle$resources$protein_fasta$resolved_path, protein_ids))
+  transcripts <- run_progress_stage(project, "translation_transcript_catalog",
+    reconstruction_fasta_select(bundle$resources$transcript_fasta$resolved_path, ids))
+  intervals <- run_progress_stage(project, "translation_event_index", reconstruction_event_intervals(rows))
+  relations <- run_progress_stage(project, "translation_phase_index", phase_relation_index(rows))
+  by_transcript <- split(seq_len(nrow(features)), features$transcript_id)
+  feature_index <- external_value_index(names(by_transcript), by_transcript)
+  models_by_id <- external_value_index(names(models), models)
+  by_model_events <- external_value_index(names(models), lapply(models, function(model) {
+    if (is.null(model) || !nrow(model$exons)) return(list())
+    reconstruction_rows_in_span(rows, intervals, model$contig,
+      min(model$exons$start) - 1, max(model$exons$end) + 1)
+  }))
+  lapply(contexts, function(x) {
+    id <- x$transcript_id
+    translation_context(x, models_by_id[[id]], by_model_events[[id]], bundle, proteins, transcripts,
+      features[feature_index[[id]], , drop = FALSE], relations)
+  })
 }

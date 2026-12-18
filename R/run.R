@@ -31,20 +31,23 @@ default_runtime_adapter <- function(project) {
   snapshot <- empty_runtime_snapshot(project)
   if (longitudinal_aggregate(project)) return(snapshot)
   if (project$fixture_kind == "real") {
+    reference <- run_reference_bundle(project)
     imported <- run_progress_stage(project, "event_import",
-      event_stage_run(project))
+      event_stage_run(project, reference(TRUE)))
     snapshot$events <- run_progress_stage(project, "phase",
       phase_stage_run(project, imported))
     contexts <- run_progress_stage(project, "reconstruction",
-      reconstruction_stage_run(project, snapshot$events))
+      reconstruction_stage_run(project, snapshot$events, reference()))
     translated <- run_progress_stage(project, "translation",
-      translation_stage_run(project, snapshot$events, contexts))
+      translation_stage_run(project, snapshot$events, contexts, reference()))
     peptide <- run_progress_stage(project, "peptide",
       peptide_stage_run(project, translated, snapshot$events))
     extension <- run_progress_stage(project, "source_extension",
-      source_stage_run(project, snapshot$events))
+      source_stage_run(project, snapshot$events, peptide$self_matches, reference(TRUE)))
     long_read <- run_progress_stage(project, "long_read",
-      long_read_stage_run(project))
+      long_read_stage_run(project, c(extension$self_matches,
+        peptide$self_matches[setdiff(names(peptide$self_matches), names(extension$self_matches))]),
+        reference(TRUE)))
     prediction_input <- prediction_inputs(peptide, extension, long_read)
     if (isTRUE(project$config$patient_snp_self))
       run_progress_stage(project, "patient_snp_self",

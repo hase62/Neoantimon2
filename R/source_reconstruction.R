@@ -419,7 +419,7 @@ source_peptide_windows <- function(orf, policy) {
   cuts <- unlist(orf$junction_aa)
   n <- nchar(orf$protein)
   out <- list()
-  for (length in sort(unique(unlist(policy)), method = "radix")) {
+  for (length in peptide_active_lengths(policy)) {
     if (length > n) next
     for (start in seq_len(n - length + 1L)) {
       end <- start + length - 1L

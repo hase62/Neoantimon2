@@ -251,9 +251,19 @@ phase_resolve_events <- function(rows) {
 }
 
 # Internal T008 handoff: derive a relation without materializing all pairs.
+phase_relation_index <- function(rows) {
+  edges <- Filter(function(e) identical(e$kind, "block_orientation") && e$orientation != "CONFLICT",
+    unlist(lapply(rows, `[[`, "phase_links_json"), recursive = FALSE))
+  nodes <- lapply(edges, function(e) unique(c(e$source_block, e$target_block)))
+  by_node <- split(rep(seq_along(edges), lengths(nodes)), unlist(nodes))
+  structure(list(events = external_value_index(vapply(rows, `[[`, "", "event_id"), rows),
+    edges = external_value_index(names(by_node), lapply(by_node, function(i) edges[i]))),
+    class = "neo_phase_relation_index")
+}
+
 phase_relative_events <- function(rows, first_id, second_id) {
-  by_id <- stats::setNames(rows, vapply(rows, `[[`, "", "event_id"))
-  a <- by_id[[first_id]]; b <- by_id[[second_id]]
+  index <- if (inherits(rows, "neo_phase_relation_index")) rows else phase_relation_index(rows)
+  a <- index$events[[first_id]]; b <- index$events[[second_id]]
   if (is.null(a) || is.null(b) || a$patient_id != b$patient_id ||
       a$sample_id != b$sample_id || is.null(a$contig) ||
       !identical(a$contig, b$contig) ||
@@ -261,9 +271,6 @@ phase_relative_events <- function(rows, first_id, second_id) {
       identical(b$phase_status, "NOT_EVALUABLE"))
     return(list(relation = "UNKNOWN", evidence = "NONE"))
   candidates <- list()
-  links <- unlist(lapply(rows, `[[`, "phase_links_json"), recursive = FALSE)
-  graph <- Filter(function(e) identical(e$kind, "block_orientation") &&
-    e$orientation != "CONFLICT", links)
   walk <- function(from, to) {
     if (from == to) return(list(side = 0L, evidence = "SOURCE_ASSERTION"))
     queue <- list(list(node = from, side = 0L, depth = 0L, evidence = "SOURCE_ASSERTION")); seen <- character()
@@ -273,7 +280,7 @@ phase_relative_events <- function(rows, first_id, second_id) {
       seen <- c(seen, item$node)
       if (item$node == to) return(list(side = item$side,
         evidence = if (item$depth > 1L) "TRANSITIVE" else item$evidence))
-      for (e in graph) if (item$node %in% c(e$source_block, e$target_block))
+      for (e in index$edges[[item$node]])
         queue[[length(queue) + 1L]] <- list(node = if (item$node == e$source_block)
           e$target_block else e$source_block,
           side = bitwXor(item$side, as.integer(e$orientation == "FLIPPED")),

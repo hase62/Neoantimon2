@@ -288,18 +288,57 @@ neo_check_resources <- function(profile=NULL,resources=NULL,dest=NULL,config=NUL
     catalog_sha256=attr(catalog,'sha256'))
 }
 
-setup_reference_validation <- function(config, retain_bundle = FALSE, progress = function(stage) NULL) {
+setup_reference_validator_id <- function() {
+  marker <- system.file("setup", "workflow-source.txt", package = "Neoantimon2")
+  if (!nzchar(marker)) return(NULL)
+  source <- readLines(marker, warn = FALSE)
+  if (length(source) != 1L || !grepl("^[0-9a-f]{40}$", source)) return(NULL)
+  source
+}
+
+setup_reference_validation <- function(config, retain_bundle = FALSE, progress = function(stage) NULL,
+                                       cache = NULL, observed = NULL,
+                                       validator = setup_reference_validator_id()) {
   tryCatch({
     project <- structure(list(resources=resolve_resources(config),config=config,
       analysis_id='setup-reference-validation'),class=c('neo_project','list'))
-    bundle <- reference_bundle(project, progress = progress, retain_indexes = retain_bundle)
+    cacheable <- !is.null(cache) && !is.null(validator) && !is.null(observed) &&
+      length(observed) > 0L && all(grepl("^[0-9a-f]{64}$", observed, perl = TRUE))
+    if (!cacheable) bundle <- reference_bundle(project, progress = progress, retain_indexes = retain_bundle)
+    else {
+      key <- infra_hash(list(implementation = "setup-reference-validation-v1", validator = validator,
+        scientific = config$scientific, resources = project$resources, observed_sha256 = as.list(observed)))
+      dir.create(cache, mode = "0700", recursive = TRUE, showWarnings = FALSE)
+      payload <- file.path(cache, paste0(key, ".rds"))
+      receipt <- file.path(cache, paste0(key, ".json"))
+      bundle <- with_advisory_run_lock(cache, paste0(key, ".lock"), function() {
+        if (file.exists(receipt)) {
+          record <- jsonlite::read_json(receipt)
+          if (!identical(record$key, key) || !file.exists(payload) ||
+              !identical(record$sha256, setup_sha(payload)))
+            stop("Reference validation receipt checksum or identity mismatch")
+          existing <- readRDS(payload)
+          if (!inherits(existing, "neo_reference_bundle") || !isTRUE(existing$indexes_materialized) ||
+              !identical(unname(existing$resources), unname(project$resources[match(
+                vapply(existing$resources, `[[`, "", "logical_name"),
+                vapply(project$resources, `[[`, "", "logical_name"))])))
+            stop("Reference validation bundle bindings changed")
+          progress("Verified reference validation receipt")
+          return(existing)
+        }
+        validated <- reference_bundle(project, progress = progress, retain_indexes = TRUE)
+        event_atomic_rds(validated, payload)
+        atomic_json(list(key = key, sha256 = setup_sha(payload)), receipt)
+        validated
+      })
+    }
     report <- list(status='PASSED',message='Existing full reference validator passed',profile=bundle$profile)
     if (retain_bundle) attr(report, "bundle") <- bundle
     report
   },error=function(e)list(status='FAILED',message=conditionMessage(e)))
 }
 setup_check_config <- function(config,checksum,validate_reference,retain_bundle=FALSE,
-                               progress = function(stage) NULL) {
+                               progress = function(stage) NULL, validation_cache = NULL) {
   if(!inherits(config,'neo_config')) stop('config must be a neo_config object')
   names_all <- names(config$resources)
   legacy <- any(paste0('reference.',reference_roles('legacy')) %in% names_all)
@@ -350,7 +389,9 @@ setup_check_config <- function(config,checksum,validate_reference,retain_bundle=
       at <- files$role=='genome_fai';files$status[at]<-'INVALID';files$message[at]<-message
     }
   }
-  reference <- if(validate_reference) setup_reference_validation(config, retain_bundle, progress) else
+  reference <- if(validate_reference) setup_reference_validation(config, retain_bundle, progress,
+    cache = if (all(files$status == "OK")) validation_cache else NULL,
+    observed = stats::setNames(files$sha256, files$role)) else
     list(status='NOT_RUN',message='Full cross-resource reference validation not requested')
   list(ok=all(files$status=='OK') && reference$status!='FAILED',selected_resources='configured',
     destination=config$paths$data_root,files=files,resources=config$resources,

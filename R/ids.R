@@ -8,11 +8,13 @@ canonical_bytes <- function(x) {
     if (is.null(names(x))) return(net("A", paste0(vapply(x, canonical_bytes, ""), collapse = "")))
     nm <- stringi::stri_trans_nfc(enc2utf8(names(x)))
     if (anyNA(nm) || anyDuplicated(nm) || any(!nzchar(nm))) stop("Invalid object keys")
-    # Hex encodes UTF-8 bytes so radix sorting never depends on locale.
-    hex <- vapply(nm, function(s) paste0(sprintf("%02x", as.integer(charToRaw(s))), collapse = ""), "")
-    i <- order(hex, method = "radix")
-    return(net("O", paste0(vapply(i, function(j)
-      paste0(canonical_bytes(nm[j]), canonical_bytes(x[[j]])), ""), collapse = "")))
+    if (!length(nm)) return("O0:")
+    # ASCII radix order is byte order. For other keys, retain the original
+    # hex representation of the normalized UTF-8 bytes for sorting.
+    sort_keys <- if (all(stringi::stri_enc_isascii(nm))) nm else vapply(nm, function(s)
+      paste0(sprintf("%02x", as.integer(charToRaw(s))), collapse = ""), "")
+    i <- order(sort_keys, method = "radix")
+    return(net("O", paste0(net("S", nm[i]), vapply(x[i], canonical_bytes, ""), collapse = "")))
   }
   if (length(x) != 1L) stop("Canonical scalars require length one; arrays require lists")
   if (is.character(x)) {

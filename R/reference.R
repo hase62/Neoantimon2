@@ -92,19 +92,8 @@ reference_compare_dictionary <- function(supplied, genome) {
        missing_contigs = missing, missing_from_supplied = missing_from_supplied,
        length_mismatches = lengths, alias_candidates = aliases)
 }
-reference_bundle <- function(project, progress = function(stage) invisible(NULL), retain_indexes = FALSE) {
-  if (!is.logical(retain_indexes) || length(retain_indexes) != 1L || is.na(retain_indexes))
-    stop("Invalid retain_indexes")
-  if (!inherits(project, "neo_project")) stop("Expected neo_project")
-  records <- project$resources
-  logical <- vapply(records, `[[`, "", "logical_name")
-  modern <- paste0("reference.", reference_roles("gencode"))
-  legacy <- paste0("reference.", reference_roles("legacy"))
-  if (any(logical %in% modern) && any(logical %in% legacy)) stop("Mixed modern/legacy reference is forbidden")
-  family <- if (any(logical %in% legacy)) "legacy" else "gencode"
-  roles <- reference_roles(family); wanted <- paste0("reference.", roles)
-  if (anyDuplicated(logical) || any(!wanted %in% logical)) stop("Missing/duplicate reference role")
-  records <- records[match(wanted, logical)]; names(records) <- roles
+reference_binding_states <- function(records) {
+  roles <- names(records)
   states <- character(length(roles)); names(states) <- roles
   for (role in roles) {
     r <- records[[role]]; p <- r$resolved_path
@@ -121,6 +110,23 @@ reference_bundle <- function(project, progress = function(stage) invisible(NULL)
     } else states[[role]] <- if (r$integrity$mode == "sha256") "observed_sha256" else
       if (r$integrity$mode == "metadata") "metadata_only_not_content_verified" else "unverified"
   }
+  states
+}
+
+reference_bundle <- function(project, progress = function(stage) invisible(NULL), retain_indexes = FALSE) {
+  if (!is.logical(retain_indexes) || length(retain_indexes) != 1L || is.na(retain_indexes))
+    stop("Invalid retain_indexes")
+  if (!inherits(project, "neo_project")) stop("Expected neo_project")
+  records <- project$resources
+  logical <- vapply(records, `[[`, "", "logical_name")
+  modern <- paste0("reference.", reference_roles("gencode"))
+  legacy <- paste0("reference.", reference_roles("legacy"))
+  if (any(logical %in% modern) && any(logical %in% legacy)) stop("Mixed modern/legacy reference is forbidden")
+  family <- if (any(logical %in% legacy)) "legacy" else "gencode"
+  roles <- reference_roles(family); wanted <- paste0("reference.", roles)
+  if (anyDuplicated(logical) || any(!wanted %in% logical)) stop("Missing/duplicate reference role")
+  records <- records[match(wanted, logical)]; names(records) <- roles
+  states <- reference_binding_states(records)
   if (family == "gencode" && !identical(records$annotation_gtf$resource_id, reference_scope_policy()))
     stop("Missing/unsupported reference scope policy in annotation resource_id")
   paths <- vapply(records, `[[`, "", "resolved_path")
@@ -134,4 +140,22 @@ reference_bundle <- function(project, progress = function(stage) invisible(NULL)
   b$indexes_materialized <- TRUE
   if (family == "gencode" && !retain_indexes) b <- reference_bundle_metadata(b)
   b
+}
+
+# Only one pipeline writer holds this reference bundle. Recheck bound file
+# identities when lending it to a later stage, including declared SHA-256s.
+run_reference_bundle <- function(project) {
+  full <- metadata <- NULL
+  function(retain_indexes = FALSE) {
+    if (is.null(full)) full <<- run_progress_stage(project, "run_reference_bundle",
+      reference_bundle(project, retain_indexes = TRUE))
+    else run_progress_stage(project, "run_reference_reuse_integrity", reference_binding_states(full$resources))
+    if (retain_indexes || full$family == "legacy") return(full)
+    if (is.null(metadata)) {
+      selected <- reference_bundle_metadata(full)
+      selected$feature_cache <- new.env(parent = emptyenv())
+      metadata <<- selected
+    }
+    metadata
+  }
 }

@@ -323,9 +323,11 @@ prediction_summary <- function(project, results, stored = NULL) {
     evidence <- unlist(lapply(matching, `[[`, "evidence"), recursive = FALSE)
     metrics <- split(vapply(evidence, `[[`, "", "metric"),
       vapply(evidence, `[[`, "", "candidate_id"))
+    metrics <- internal("external_value_index")(names(metrics), metrics)
     full <- ids[vapply(ids, function(id) all(expected %in% metrics[[id]]), TRUE)]
-    statuses <- Filter(function(s) is.null(s$candidate_id) || s$candidate_id %in% ids,
-      unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE))
+    statuses <- unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE)
+    status_ids <- vapply(statuses, function(s) if (is.null(s$candidate_id)) "" else s$candidate_id, "")
+    statuses <- statuses[!nzchar(status_ids) | status_ids %in% ids]
     reasons <- table(vapply(statuses, `[[`, "", "reason"))
     states <- vapply(statuses, `[[`, "", "status")
     state <- if (!length(ids)) "NO_CANDIDATES" else if (length(full) == length(ids) &&
@@ -370,7 +372,8 @@ tryCatch({
     refs_check <- workflow_stage("cli_reference_validation",
       internal("setup_check_config")(config, checksum = TRUE,
         validate_reference = action %in% c("prepare", "preflight"),
-        retain_bundle = action == "preflight", progress = function(stage)
+        retain_bundle = action == "preflight", validation_cache = file.path(work, "reference-validation"),
+        progress = function(stage)
           internal("run_progress")(cli_progress, "cli_reference_validation", "UPDATE",
             validation_start, list(reference_step = stage))))
     if (!refs_check$ok) stop("Reference validation failed: ",
@@ -400,6 +403,7 @@ tryCatch({
       scope <- internal("preflight_event_scope")(project, bundle)
       germline_import <- scope$germline_import
       status("READY", event_count = length(scope$events),
+        peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(config$peptides)),
         germline_import = germline_import,
         somatic_vcf_import = scope$somatic_vcf_import,
         bnd_statuses = as.list(table(vapply(scope$bnd, `[[`, "", "observed_status"))),
@@ -408,6 +412,7 @@ tryCatch({
     }
     if (action == "prepare") {
       status("READY", reference_scope = refs$scope, reference = refs_check,
+        peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(config$peptides)),
         predictors = checks)
       quit(status = 0L)
     }
@@ -426,9 +431,10 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  results <- neo_results(project)
-  origins <- neo_origins(project)
-  if (action == "run" && !dir.exists(report_path)) neo_report_bundle(project, dir = report_path)
+  results <- workflow_stage("cli_candidate_results", neo_results(project))
+  origins <- workflow_stage("cli_origin_results", neo_origins(project))
+  if (action == "run" && !dir.exists(report_path))
+    workflow_stage("cli_reporting", neo_report_bundle(project, dir = report_path))
   if (dir.exists(report_path)) {
     manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
     if (!identical(manifest$project_run_id, project$run_id) ||
@@ -451,6 +457,7 @@ tryCatch({
   state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
     "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
   status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
+    peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(project$config$peptides)),
     retry_receipt = retry_receipt,
     somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),

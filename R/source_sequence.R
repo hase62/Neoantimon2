@@ -104,7 +104,7 @@ source_sequence_resolver <- function(events, bundle) {
 source_sequence_windows <- function(orf, sequence, policy) {
   n <- nchar(orf$protein)
   if (!length(n) || !n || identical(sequence$comparison, "REFERENCE_MATCH")) return(list())
-  by_length <- lapply(sort(unique(unlist(policy))), function(length) {
+  by_length <- lapply(peptide_active_lengths(policy), function(length) {
     if (length > n) return(list())
     starts <- seq_len(n - length + 1L)
     ends <- starts + length - 1L

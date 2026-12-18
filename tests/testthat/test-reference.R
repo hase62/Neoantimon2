@@ -21,6 +21,30 @@ ref_edit <- function(root, file, pattern, replacement) {
 }
 ref_load <- function(p) Neoantimon2:::reference_bundle(p, retain_indexes = TRUE)
 
+test_that("the CLI reference receipt reuses the validated bundle and detects tampering", {
+  p <- ref_project()
+  cache <- tempfile("reference-validation-")
+  observed <- vapply(p$resources, function(r) digest::digest(file = r$resolved_path,
+    algo = "sha256", serialize = FALSE), "")
+  used <- character()
+  progress <- function(stage) used <<- c(used, stage)
+  check <- Neoantimon2:::setup_reference_validation
+  first <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(first$status, "PASSED")
+  expect_false("Verified reference validation receipt" %in% used)
+  used <- character()
+  second <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(first, second)
+  expect_identical(used, "Verified reference validation receipt")
+  artifact <- list.files(cache, pattern = "[.]rds$", full.names = TRUE)
+  expect_length(artifact, 1L)
+  cat("changed", file = artifact, append = TRUE)
+  invalid <- check(p$config, TRUE, progress, cache, observed, "test-validator")
+  expect_identical(invalid$status, "FAILED")
+  expect_match(invalid$message, "receipt checksum or identity mismatch")
+  expect_identical(check(p$config, TRUE, progress, cache, observed, "changed-validator")$status, "PASSED")
+})
+
 test_that("GTF attribute lookup retains key boundaries and duplicate validation", {
   extract <- Neoantimon2:::reference_gtf_attributes
   raw <- c(
@@ -379,4 +403,42 @@ test_that("default bundle is a compact descriptor with the same validated identi
   expect_identical(Neoantimon2:::reference_transcript_features(compact, "ENST000001.2"),
     Neoantimon2:::reference_transcript_features(full, "ENST000001.2"))
   expect_error(Neoantimon2:::reference_bundle(p, retain_indexes = NA), "retain_indexes")
+})
+
+test_that("a pipeline writer reuses a content-verified superset of transcript features", {
+  stamp <- as.POSIXct("2020-01-01", tz = "UTC")
+  p <- ref_project(checksum = "metadata", mutate = function(root)
+    Sys.setFileTime(file.path(root, "annotation.gtf"), stamp))
+  read_features <- Neoantimon2:::reference_transcript_features
+  cache <- Neoantimon2:::run_reference_bundle(p)()
+  ids <- c("ENST000002.1", "ENST000001.2", "ENST000099.1")
+  expected <- read_features(ref_load(p), ids[[2L]])
+  scan <- Neoantimon2:::reference_gtf
+  scans <- 0L
+  testthat::local_mocked_bindings(reference_gtf = function(...) {
+    scans <<- scans + 1L
+    scan(...)
+  }, .package = "Neoantimon2")
+  read_features(cache, ids)
+  expect_identical(read_features(cache, ids[[2L]]), expected)
+  expect_identical(read_features(cache, ids[[3L]]), data.frame())
+  expect_identical(scans, 1L)
+  expect_identical(read_features(cache, "ENST000098.1"), data.frame())
+  expect_identical(scans, 2L)
+  r <- cache$resources$annotation_gtf
+  lines <- readLines(r$resolved_path)
+  writeLines(sub("GENCODE", "Gencode", lines, fixed = TRUE), r$resolved_path)
+  Sys.setFileTime(r$resolved_path, stamp)
+  expect_identical(Neoantimon2:::integrity_record(r$resolved_path, "metadata"), r$integrity)
+  expect_error(read_features(cache, ids[[2L]]), "Reference changed since feature selection")
+})
+
+test_that("batched catalog selection retains FASTA record boundaries and order", {
+  path <- tempfile(fileext = ".fa")
+  writeLines(c(">FIRST|old", "ac", "TG", ">ignored", rep("A", 19994L),
+    ">NEXT", "aa", "gc", ">FIRST|replacement", "tg", "ca", ">EMPTY", ">extra", "C"), path)
+  select <- Neoantimon2:::reconstruction_fasta_select
+  expect_identical(select(path, c("NEXT", "FIRST", "EMPTY", "missing")),
+    list(FIRST = "TGCA", NEXT = "AAGC", EMPTY = ""))
+  expect_identical(select(path, character()), list())
 })
