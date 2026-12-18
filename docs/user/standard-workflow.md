@@ -420,6 +420,33 @@ The sequential stages shared APFS and the OS cache with other tests
 during parts of the run. Site runtime and resources need separate
 measurement with the site's inputs and filesystem.
 
+#### Replay the saved synthetic report
+
+The [saved-report benchmark](../../scripts/development/benchmark_saved_report.R)
+opens the previous successful synthetic CLI work directory and writes another
+standard report outside it. Use the library installed by bootstrap. The
+benchmark logs data loading, table construction, sorting, TSV encoding and
+writing, and SHA-256 validation. A separate process checks the regenerated
+report and reads the saved candidates and Origins again. Keep the original
+report as the comparison manifest and allow enough space for the new tables.
+
+```sh
+export R_LIBS="$NEO_WORKFLOW_R_LIB"
+Rscript --vanilla scripts/development/benchmark_saved_report.R \
+  generate "$synthetic_work" "$replay_dir/report" "$replay_dir/generate.jsonl"
+Rscript --vanilla scripts/development/benchmark_saved_report.R \
+  reopen "$synthetic_work" "$replay_dir/report" "$replay_dir/reopen.jsonl"
+```
+
+On the same saved full-scale synthetic project, report generation took
+1899.68 s after the serialization change, compared with 12,722.668 s
+in the earlier CLI run on the same Mac. Peak RSS for the separate report
+process was 14.11 GiB. All 16 TSVs and the report manifest were
+byte-identical. A separate reopen retained all 29,112 candidates and
+79,164 Origins and verified every regenerated table hash. The earlier
+timing came from the full CLI workflow. The replay measured the reporting
+function in a new process and reused saved predictions.
+
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same
 26,267 event IDs and source rows. The raw and unique interval counts were
