@@ -438,6 +438,15 @@ Rscript --vanilla scripts/development/benchmark_saved_report.R \
   reopen "$synthetic_work" "$replay_dir/report" "$replay_dir/reopen.jsonl"
 ```
 
+On the same saved full-scale synthetic project, report generation took
+1899.68 s after the serialization change, compared with 12,722.668 s
+in the earlier CLI run on the same Mac. Peak RSS for the separate report
+process was 14.11 GiB. All 16 TSVs and the report manifest were
+byte-identical. A separate reopen retained all 29,112 candidates and
+79,164 Origins and verified every regenerated table hash. The earlier
+timing came from the full CLI workflow. The replay measured the reporting
+function in a new process and reused saved predictions.
+
 In one synthetic component measurement on macOS arm64 with R 4.5.1 and
 local APFS, both versions audited 599,821 normal records and emitted the same
 26,267 event IDs and source rows. The raw and unique interval counts were
