@@ -100,7 +100,8 @@ validate_runtime_manifest <- function(snapshot, project, manifest = read_manifes
   invisible(TRUE)
 }
 
-read_runtime_snapshot <- function(project, manifest = read_manifest(project$path)) {
+read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
+                                  progress_path = NULL) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -112,16 +113,15 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       !identical(lapply(cp[[1L]]$output_records, `[[`, "path"),
         list("intermediate/t004_runtime_snapshot.json")))
     stop("Runtime snapshot checkpoint integrity failure", call. = FALSE)
-  progress_path <- run_progress_path(project)
   started <- proc.time()
   snapshot <- run_progress_stage(project, "result_materialization",
     json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),
       function(table, rows) run_progress(progress_path, "result_materialization", "UPDATE",
         started, list(table = table, rows = rows)),
       function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest)),
-    detail = list(bytes = unname(file.info(path)$size)))
+    path = progress_path, detail = list(bytes = unname(file.info(path)$size)))
   run_progress_stage(project, "result_checkpoint_validation",
-    verify_checkpoint_outputs(cp[[1L]], project$path))
+    verify_checkpoint_outputs(cp[[1L]], project$path), path = progress_path)
   started <- proc.time()
   run_progress_stage(project, "result_validation", {
     validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
@@ -190,7 +190,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       somatic_read_sidecar(project,snapshot)
     if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
       somatic_priority_read(project,snapshot,allow_original=TRUE)
-  })
+  }, path = progress_path)
   snapshot
 }
 
@@ -228,7 +228,7 @@ runtime_postrun <- function(project, snapshot, check_priority) {
 run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
   manifest <- read_manifest(project$path)
   completed <- manifest$status == "COMPLETED"
-  if (completed) snapshot <- read_runtime_snapshot(project, manifest)
+  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project))
   else {
     update_run_status(project, "RUNNING")
     snapshot <- tryCatch({
@@ -255,7 +255,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
       }
-      value <- read_runtime_snapshot(project)
+      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project))
       update_run_status(project, "COMPLETED")
       value
     }, error = function(e) {

@@ -534,7 +534,8 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project))
+  snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
+    progress_path = internal("run_progress_path")(project)))
   quit(status = finish_workflow(project, snapshot))
 }, error = function(e) {
   status(phase, error = conditionMessage(e), germline_import = germline_import)

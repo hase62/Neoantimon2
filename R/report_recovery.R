@@ -33,7 +33,7 @@ verify_report_recovery <- function(project, expected_versions) {
   if (length(pred) != length(requests)) stop("Incomplete or ambiguous prediction checkpoints")
   ids <- sub("^prediction_", "predictor-run-", names(pred))
   runs <- lapply(ids, function(id) predictor_read_run(predictor_artifact_root(project), id))
-  names(runs) <- ids
+  if (length(runs)) names(runs) <- ids
   for (i in seq_along(requests)) {
     request <- requests[[i]]
     matched <- which(vapply(runs, function(run) identical(run$provider, request$provider) &&
@@ -61,7 +61,7 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
       stop("Completed run has no committed runtime snapshot")
     completed <- manifest$status == "COMPLETED"
-    if (completed) snapshot <- read_runtime_snapshot(project, manifest)
+    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project))
     else {
       adapter <- function(project) {
         if (cp$status == "COMPLETED") stop("Report recovery must reuse the committed snapshot")
