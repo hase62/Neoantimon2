@@ -179,3 +179,27 @@ test_that("named empty objects and every list cell are valid strict JSON", {
   for(table in t)for(col in table)if(is.list(col))expect_true(all(vapply(col,function(v)jsonlite::validate(Neoantimon2:::report_json(v)),TRUE)))
   for(raw in t$origins$source_record_json)expect_true(jsonlite::validate(raw))
 })
+
+test_that("fast report JSON preserves legacy bytes and uncommon types", {
+  fast <- Neoantimon2:::report_json
+  legacy <- Neoantimon2:::report_json_fallback
+  environment(legacy) <- new.env(parent = environment(legacy))
+  environment(legacy)$report_json <- legacy
+  values <- list(
+    letters = c(NA_character_, "", "ASCII", "quoted \"", "backslash \\",
+      intToUtf8(1:31, multiple = TRUE), "転写"),
+    numbers = c(-0, 0, pi, 1e100, 1e-308, -Inf, NaN, NA_real_),
+    integers = c(NA_integer_, -.Machine$integer.max, 0L, .Machine$integer.max),
+    flags = c(TRUE, FALSE, NA),
+    nested = list("", list(a = 1L), list(), stats::setNames(list(), character())),
+    objects = list(Sys.Date(), factor("a"), I(c("x", "y")), raw(2), data.frame(x = 1:2)),
+    oversized = strrep("a", 4 * 1024^2)
+  )
+  expect_identical(lapply(values, fast), lapply(values, legacy))
+  expect_identical(fast(values), legacy(values))
+  expect_identical(.Call(Neoantimon2:::neo_report_json, values$numbers), legacy(values$numbers))
+  asc <- values$letters[-length(values$letters)]
+  expect_identical(.Call(Neoantimon2:::neo_report_json, asc), legacy(asc))
+  expect_error(fast(stats::setNames(list(1, 2), c("x", "x"))), "unique")
+  expect_error(fast(stats::setNames(list(1), "")), "nonempty")
+})

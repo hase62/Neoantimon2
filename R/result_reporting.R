@@ -4,6 +4,12 @@ report_chars <- function(x) unique(as.character(unlist(x, use.names = FALSE)))
 # Explicit 17-digit finite-double encoding supports round-trip TSV/list JSON.
 # The original upstream decimal score string is retained separately, unchanged.
 report_json <- function(x) {
+  encoded <- .Call(neo_report_json, x)
+  if (!is.null(encoded)) return(encoded)
+  report_json_fallback(x)
+}
+
+report_json_fallback <- function(x) {
   if(is.null(x))return("null")
   if(is.data.frame(x))return(paste0("[",paste(vapply(report_rows(x),report_json,""),collapse=","),"]"))
   if(is.list(x)) {
@@ -579,17 +585,29 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       compound="joint declared generation source sets; never claim independent per-Event causation",list_cells="JSON with null/empty arrays preserved; source_record_json is authoritative original record")))
 }
 
+report_measure <- function(stage, code, detail = list()) {
+  run_progress_stage(NULL, stage, code,
+    path = getOption("Neoantimon2.report_progress"), detail = detail)
+}
+
 report_write_table <- function(x, path) {
-  enc <- lapply(x,function(col) {
+  detail <- list(table = basename(path), rows = nrow(x))
+  enc <- report_measure("report_tsv_encode", lapply(x,function(col) {
     if(is.list(col))return(vapply(col,report_json,""))
-    if(is.numeric(col))return(vapply(col,function(v)if(is.na(v))NA_character_ else
-      sprintf("%.17g",v),""))
+    if(is.numeric(col)) {
+      values <- sprintf("%.17g", col)
+      values[is.na(col)] <- NA_character_
+      return(values)
+    }
     if(is.logical(col))return(ifelse(is.na(col),NA_character_,ifelse(col,"true","false")))
     as.character(col)
-  })
-  flat<-as.data.frame(enc,check.names=FALSE,stringsAsFactors=FALSE)
-  utils::write.table(flat,path,sep="\t",quote=TRUE,qmethod="double",row.names=FALSE,na="")
-  list(file=basename(path),rows=nrow(x),sha256=external_sha(path),bytes=unname(file.info(path)$size),
+  }), detail)
+  report_measure("report_tsv_write", {
+    flat <- as.data.frame(enc,check.names=FALSE,stringsAsFactors=FALSE)
+    utils::write.table(flat,path,sep="\t",quote=TRUE,qmethod="double",row.names=FALSE,na="")
+  }, detail)
+  sha <- report_measure("report_table_hash", external_sha(path), detail)
+  list(file=basename(path),rows=nrow(x),sha256=sha,bytes=unname(file.info(path)$size),
     columns=lapply(names(x),function(f)list(name=f,encoding=if(is.list(x[[f]]))"JSON" else
       if(is.numeric(x[[f]]))"JSON_number" else if(is.logical(x[[f]]))"boolean" else "string")))
 }
@@ -616,58 +634,65 @@ report_write_table <- function(x, path) {
 neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id = NULL,
     yield_plan = NULL, external_channels = NULL, reference = NULL, endpoint = NULL, assay = NULL) {
   if(longitudinal_aggregate(project))stop("Report underlying longitudinal sample projects individually; aggregate export is not supported in result-report-0.1.0")
-  graph<-external_graph(project)
+  graph<-report_measure("report_read_graph", external_graph(project))
   if(!is.list(analyses))stop("analyses must be an explicit list of existing analysis handles or IDs")
   external<-lapply(analyses,function(a)external_analysis_read(a,project))
   ids<-vapply(external,function(a)a$manifest$analysis_id,"")
   if(anyDuplicated(ids))stop("Select each external analysis once")
   if(length(ids))external<-external[order(ids,method="radix")]
-  native<-neo_results(project)
-  runs<-somatic_prediction_runs(project)
-  raw<-input_evidence_read(project)
-  if(is.null(raw))raw<-somatic_read_sidecar(project)$raw
-  out<-report_construct(graph,native,runs,external,raw,yield_plan,candidate_id,
-    external_channels,reference,endpoint,assay)
-  if (any(vapply(runs, function(run) !is.null(run$snv_pairs), TRUE))) {
-    pairs <- unlist(lapply(runs, `[[`, "snv_pairs"), recursive = FALSE)
-    pairs <- pairs[vapply(pairs, `[[`, "", "candidate_id") %in% out$tables$pmhc_candidates$candidate_id]
-    out$tables$snv_prediction_pairs <- report_frame(pairs,
-      c("candidate_id", "origin_id", "status", "reason", "mutant_sequence",
-        "wild_type_sequence", "mhc_key", "prediction_run_id"))
-  }
-  declared_source <- Filter(function(i) i$input_role %in%
-    c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
-  if (length(declared_source)) {
-    hypotheses <- external_annotation_records(graph, "source", "hypotheses")
-    if (!is.null(candidate_id)) {
-      visible <- report_chars(out$tables$origins$report_source_event_refs)
-      hypotheses <- Filter(function(h) report_event_ref("source", h$source_event_id) %in%
-        visible, hypotheses)
+  native<-report_measure("report_read_native", neo_results(project))
+  runs<-report_measure("report_read_predictions", somatic_prediction_runs(project))
+  raw<-report_measure("report_read_evidence", {
+    evidence <- input_evidence_read(project)
+    if (is.null(evidence)) evidence <- somatic_read_sidecar(project)$raw
+    evidence
+  })
+  out<-report_measure("report_construct", report_construct(graph,native,runs,external,raw,
+    yield_plan,candidate_id,external_channels,reference,endpoint,assay))
+  out$tables <- report_measure("report_construct_additional_tables", {
+    tables <- out$tables
+    if (any(vapply(runs, function(run) !is.null(run$snv_pairs), TRUE))) {
+      pairs <- unlist(lapply(runs, `[[`, "snv_pairs"), recursive = FALSE)
+      pairs <- pairs[vapply(pairs, `[[`, "", "candidate_id") %in% tables$pmhc_candidates$candidate_id]
+      tables$snv_prediction_pairs <- report_frame(pairs,
+        c("candidate_id", "origin_id", "status", "reason", "mutant_sequence",
+          "wild_type_sequence", "mhc_key", "prediction_run_id"))
     }
-    out$tables$source_hypotheses <- report_frame(hypotheses,
-      c("source_event_id", "transcript_structure_id", "status"))
-  }
-  if (length(peptide_fasta_inputs(project))) {
-    supplied <- readRDS(peptide_stage_path(project))
-    status <- Filter(function(s) !is.null(s$input_id) &&
-      (is.null(candidate_id) || s$origin_id %in% out$tables$origins$origin_id), supplied$statuses)
-    origin_index <- external_value_index(vapply(supplied$origins, `[[`, "", "origin_id"), supplied$origins)
-    status <- lapply(status, function(s) {
-      s$peptide_sequence <- origin_index[[s$origin_id]]$peptide_sequence
-      s
-    })
-    out$tables$supplied_peptide_status <- report_frame(status,
-      c("origin_id", "input_id", "record_id", "peptide_sequence", "peptide_length", "status", "reason"))
-  }
-  if (any(vapply(external, function(a) !is.null(a$payload$reference_percentiles), TRUE))) {
-    # One derived row per measurement; candidate IDs retain fan-out associations.
-    selected_ids <- out$tables$pmhc_candidates$candidate_id
-    calibration <- unlist(lapply(external, function(a) lapply(Filter(function(r)
-      any(unlist(r$candidate_ids) %in% selected_ids), a$payload$reference_percentiles),
-      function(r) c(list(analysis_id = a$manifest$analysis_id), r))), recursive = FALSE)
-    out$tables$external_reference_percentiles <- report_frame(calibration,
-      c("analysis_id", "evidence_id", "candidate_ids", "reference_percentile", "status", "reason"))
-  }
+    declared_source <- Filter(function(i) i$input_role %in%
+      c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
+    if (length(declared_source)) {
+      hypotheses <- external_annotation_records(graph, "source", "hypotheses")
+      if (!is.null(candidate_id)) {
+        visible <- report_chars(tables$origins$report_source_event_refs)
+        hypotheses <- Filter(function(h) report_event_ref("source", h$source_event_id) %in%
+          visible, hypotheses)
+      }
+      tables$source_hypotheses <- report_frame(hypotheses,
+        c("source_event_id", "transcript_structure_id", "status"))
+    }
+    if (length(peptide_fasta_inputs(project))) {
+      supplied <- readRDS(peptide_stage_path(project))
+      status <- Filter(function(s) !is.null(s$input_id) &&
+        (is.null(candidate_id) || s$origin_id %in% tables$origins$origin_id), supplied$statuses)
+      origin_index <- external_value_index(vapply(supplied$origins, `[[`, "", "origin_id"), supplied$origins)
+      status <- lapply(status, function(s) {
+        s$peptide_sequence <- origin_index[[s$origin_id]]$peptide_sequence
+        s
+      })
+      tables$supplied_peptide_status <- report_frame(status,
+        c("origin_id", "input_id", "record_id", "peptide_sequence", "peptide_length", "status", "reason"))
+    }
+    if (any(vapply(external, function(a) !is.null(a$payload$reference_percentiles), TRUE))) {
+      # One derived row per measurement; candidate IDs retain fan-out associations.
+      selected_ids <- tables$pmhc_candidates$candidate_id
+      calibration <- unlist(lapply(external, function(a) lapply(Filter(function(r)
+        any(unlist(r$candidate_ids) %in% selected_ids), a$payload$reference_percentiles),
+        function(r) c(list(analysis_id = a$manifest$analysis_id), r))), recursive = FALSE)
+      tables$external_reference_percentiles <- report_frame(calibration,
+        c("analysis_id", "evidence_id", "candidate_ids", "reference_percentile", "status", "reason"))
+    }
+    tables
+  })
   manifest<-c(list(contract=report_version(),schema_version="0.1.0",
     package_version=as.character(utils::packageVersion("Neoantimon2")),
     peptide_scope=peptide_scope_summary(peptide_policy(project$config$peptides)),
@@ -677,17 +702,21 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
       manifest=a$manifest,path=a$path,policy=a$payload$policy)),
     native_run_metadata=lapply(runs,function(r)r[intersect(c("run_id","provider","task","predictor_version","model_version","model_identity","capability"),names(r))]),
     explicit_external_selectors=external_channels),out$metadata)
-  for(n in names(out$tables)) {
-    d<-out$tables[[n]]
-    if(nrow(d)&&ncol(d)) {
-      fields<-intersect(c("sample_id","event_domain","event_id","scope_id","peptide_sequence","candidate_id","origin_id","analysis_id","prediction_record_id"),names(d))
-      if(length(fields)&&all(!vapply(d[fields],is.list,TRUE))) {
-        ord<-do.call(order,c(lapply(d[fields],as.character),list(method="radix",na.last=TRUE)))
-        # Yield curve/target/unit order is part of the plan and never sorted away.
-        if(!startsWith(n,"experimental_yield_"))out$tables[[n]]<-d[ord,,drop=FALSE]
+  out$tables <- report_measure("report_sort", {
+    tables <- out$tables
+    for(n in names(tables)) {
+      d<-tables[[n]]
+      if(nrow(d)&&ncol(d)) {
+        fields<-intersect(c("sample_id","event_domain","event_id","scope_id","peptide_sequence","candidate_id","origin_id","analysis_id","prediction_record_id"),names(d))
+        if(length(fields)&&all(!vapply(d[fields],is.list,TRUE))) {
+          ord<-do.call(order,c(lapply(d[fields],as.character),list(method="radix",na.last=TRUE)))
+          # Yield curve/target/unit order is part of the plan and never sorted away.
+          if(!startsWith(n,"experimental_yield_"))tables[[n]]<-d[ord,,drop=FALSE]
+        }
       }
     }
-  }
+    tables
+  })
   if(is.null(dir))return(structure(list(tables=out$tables,manifest=manifest,path=NULL),class="neo_report_bundle"))
   yield_text(dir,"Reporting target directory")
   target<-resolve_path(dir)
@@ -705,7 +734,9 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
   manifest$report_id<-paste0("report-bundle:",report_hash(manifest))
   writeLines(report_json(manifest),file.path(tmp,"manifest.json"),useBytes=TRUE)
   jsonlite::read_json(file.path(tmp,"manifest.json"))
-  for(t in manifest$tables)if(!identical(external_sha(file.path(tmp,t$file)),t$sha256))stop("Reporting integrity failure")
+  report_measure("report_verify_hashes", {
+    for(t in manifest$tables)if(!identical(external_sha(file.path(tmp,t$file)),t$sha256))stop("Reporting integrity failure")
+  })
   if(!file.rename(tmp,target))stop("Cannot store report atomically")
   structure(list(path=target,tables=out$tables,manifest=manifest),class="neo_report_bundle")
 }

@@ -210,7 +210,10 @@ static SEXP peptide_match_release(SEXP pointer)
     return R_NilValue;
 }
 
+extern SEXP neo_report_json(SEXP x);
+
 static const R_CallMethodDef methods[] = {
+    {"neo_report_json", (DL_FUNC) &neo_report_json, 1},
     {"neo_peptide_match_index", (DL_FUNC) &peptide_match_index, 1},
     {"neo_peptide_match_scan", (DL_FUNC) &peptide_match_scan, 2},
     {"neo_peptide_match_release", (DL_FUNC) &peptide_match_release, 1},
