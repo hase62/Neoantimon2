@@ -1,7 +1,9 @@
 # Cross-record constraints supplement (never duplicate) field definitions.
 validate_snapshot <- function(x, contract = schema_contract()) {
   fail <- function(msg) stop(msg, call. = FALSE)
-  eq <- function(a, b, msg) if (!identical(canonical_bytes(a), canonical_bytes(b))) fail(msg)
+  eq <- function(a, b, msg) {
+    if (!identical(a, b) && !identical(canonical_bytes(a), canonical_bytes(b))) fail(msg)
+  }
   present <- function(v) !is_missing(v)
   lookup <- function(rows, key, value) {
     hits <- Filter(function(r) identical(r[[key]], value), rows)

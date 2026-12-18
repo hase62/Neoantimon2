@@ -1,7 +1,15 @@
 /* Frame trusted-size JSON slices without giving YAJL the complete file. R
  * validates the grammar of each framed value and of the outer envelope. */
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic push
+# pragma clang diagnostic ignored "-Wunknown-warning-option"
+#endif
 #include <R.h>
 #include <Rinternals.h>
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic pop
+#endif
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 

@@ -17,9 +17,19 @@ external_sort <- function(rows, field) {
 }
 external_fields <- function(rows, required) sort(unique(c(required,
   unlist(lapply(rows, names), use.names = FALSE))), method = "radix")
-external_write_tsv <- function(rows, fields, path) utils::write.table(
-  somatic_flat(rows, fields), path, sep = "\t", row.names = FALSE,
-  col.names = TRUE, quote = TRUE, qmethod = "double", na = "")
+external_write_tsv <- function(rows, fields, path) {
+  size <- 4096L
+  for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
+    end <- min(length(rows), start + size - 1L)
+    batch <- if (start > end) list() else rows[seq.int(start, end)]
+    utils::write.table(somatic_flat(batch, fields), path, sep = "\t", row.names = FALSE,
+      col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = "")
+  }
+}
+
+external_export_files <- function() c("peptides.tsv", "pmhc_queries.tsv", "candidates.tsv",
+  "origins.tsv", "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv",
+  "candidate_origin_links.tsv", "annotations.json")
 
 external_completed <- function(project, snapshot = read_runtime_snapshot(project)) {
   if (!inherits(project, "neo_project") || is.null(project$path))
@@ -131,6 +141,8 @@ external_bundle_metadata <- function(project, root) {
   identity <- meta; identity$bundle_id <- NULL
   if (!identical(meta$bundle_id, infra_hash(identity)))
     external_error("INTEGRITY_FAILURE", "Bundle envelope mismatch")
+  if (!identical(vapply(meta$files, `[[`, "", "file"), external_export_files()))
+    external_error("INTEGRITY_FAILURE", "Incomplete export file inventory")
   external_verify_files(root, meta$files)
   meta
 }
@@ -207,8 +219,6 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   external_write_tsv(long_read_events,
     external_fields(long_read_events, "long_read_source_event_id"), file.path(tmp, "long_read_events.tsv"))
   atomic_json(graph, file.path(tmp, "annotations.json"))
-  files <- c("peptides.tsv", "pmhc_queries.tsv", "candidates.tsv", "origins.tsv",
-    "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv", "candidate_origin_links.tsv", "annotations.json")
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",
     package_version = as.character(utils::packageVersion("Neoantimon2")),
     run_id = project$run_id, analysis_id = project$analysis_id,
@@ -216,11 +226,13 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     query_semantics = "literal-AA20+U; exact canonical mhc_key; no normalization",
     coverage = "core/source/long-read; extension events and provenance in annotations.json",
     unsupported_presenter_queries = length(query_status) - sum(eligible),
-    files = external_records(tmp, files))
+    files = external_records(tmp, external_export_files()))
   meta$bundle_id <- infra_hash(meta)
   atomic_json(meta, file.path(tmp, "manifest.json"))
   external_bundle_metadata(project, tmp)
   if (!file.rename(tmp, dir)) stop("Could not atomically store export")
   if (!return_graph) return(invisible(meta))
-  structure(list(path = dir, manifest = meta, graph = graph), class = "neo_export_bundle")
+  rm(graph)
+  structure(list(path = dir, manifest = meta,
+    graph = jsonlite::read_json(file.path(dir, "annotations.json"))), class = "neo_export_bundle")
 }

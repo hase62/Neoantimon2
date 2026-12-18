@@ -63,9 +63,8 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
     completed <- manifest$status == "COMPLETED"
     if (completed) snapshot <- read_runtime_snapshot(project, manifest)
     else {
-      if (cp$status == "COMPLETED") adapter <- function(...)
-        stop("Report recovery must reuse the committed snapshot")
-      else adapter <- function(project) {
+      adapter <- function(project) {
+        if (cp$status == "COMPLETED") stop("Report recovery must reuse the committed snapshot")
         snapshot <- empty_runtime_snapshot(project)
         snapshot$events <- run_progress_stage(project, "report_recovery_phase_load",
           json_read_records(phase_stage_path(project)))

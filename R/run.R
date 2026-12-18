@@ -123,70 +123,70 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   run_progress_stage(project, "result_checkpoint_validation",
     verify_checkpoint_outputs(cp[[1L]], project$path))
   run_progress_stage(project, "result_validation", {
-  validate_snapshot(snapshot, runtime_contract(snapshot))
-  validate_runtime_manifest(snapshot, project, manifest)
-  event_cp <- Filter(function(x) identical(x$step_id, "event_import"),
-    manifest$checkpoints)
-  if (length(event_cp)) {
-    if (length(event_cp) != 1L || event_cp[[1L]]$status != "COMPLETED")
-      stop("Event import checkpoint integrity failure", call. = FALSE)
-    verify_checkpoint_outputs(event_cp[[1L]], project$path)
-  }
-  phase_cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),
-    manifest$checkpoints)
-  if (length(phase_cp)) {
-    if (length(phase_cp) != 1L || phase_cp[[1L]]$status != "COMPLETED")
-      stop("Phase resolution checkpoint integrity failure", call. = FALSE)
-    verify_checkpoint_outputs(phase_cp[[1L]], project$path)
-  }
-  reconstruction_cp <- Filter(function(x) identical(x$step_id, "sequence_reconstruction"),
-    manifest$checkpoints)
-  if (project$fixture_kind == "real" && length(event_cp) && !length(reconstruction_cp))
-    stop("Sequence reconstruction checkpoint missing from completed real run", call. = FALSE)
-  if (length(reconstruction_cp)) {
-    if (length(reconstruction_cp) != 1L || reconstruction_cp[[1L]]$status != "COMPLETED")
-      stop("Sequence reconstruction checkpoint integrity failure", call. = FALSE)
-    verify_checkpoint_outputs(reconstruction_cp[[1L]], project$path)
-  }
-  translation_cp <- Filter(function(x) identical(x$step_id, "translation_resolution"),
-    manifest$checkpoints)
-  if (project$fixture_kind == "real" && length(event_cp) && !length(translation_cp))
-    stop("Translation resolution checkpoint missing from completed real run", call. = FALSE)
-  if (length(translation_cp)) {
-    if (length(translation_cp) != 1L || translation_cp[[1L]]$status != "COMPLETED")
-      stop("Translation resolution checkpoint integrity failure", call. = FALSE)
-    verify_checkpoint_outputs(translation_cp[[1L]], project$path)
-  }
-  peptide_cp <- Filter(function(x) x$step_id == "peptide_candidates",
-    manifest$checkpoints)
-  if (project$fixture_kind == "real" && !is.null(runtime_contract(snapshot)$peptide_version) &&
-      (!length(peptide_cp) || peptide_cp[[1L]]$status != "COMPLETED"))
-    stop("Peptide candidate checkpoint integrity failure", call. = FALSE)
-  if (length(peptide_cp)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
-  bnd_cp <- Filter(function(x) x$step_id == "source_bnd_import",
-    manifest$checkpoints)
-  if (length(bnd_cp)) {
-    if (bnd_cp[[1L]]$status != "COMPLETED") stop("BND import checkpoint is incomplete")
-    verify_checkpoint_outputs(bnd_cp[[1L]], project$path)
-  }
-  if (isTRUE(project$config$patient_snp_self)) {
-    cp <- patient_snp_self_checkpoint(project)
-    if (is.null(cp) || cp$status != "COMPLETED") stop("Patient SNP self comparison is incomplete")
-    verify_checkpoint_outputs(cp, project$path)
-  }
-  if (length(source_inputs(project))) source_read(project)
-  if (length(long_read_inputs(project))) long_read_read(project)
-  prediction_cps <- Filter(function(x) startsWith(x$step_id, "prediction_"),
-    manifest$checkpoints)
-  for (prediction_cp in prediction_cps) {
-    if (prediction_cp$status != "COMPLETED")
-      stop("Prediction checkpoint integrity failure", call. = FALSE)
-    verify_checkpoint_outputs(prediction_cp, project$path)
-  }
-  if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
-    somatic_read_sidecar(project,snapshot)
-  if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
-    somatic_priority_read(project,snapshot,allow_original=TRUE)
+    validate_snapshot(snapshot, runtime_contract(snapshot))
+    validate_runtime_manifest(snapshot, project, manifest)
+    event_cp <- Filter(function(x) identical(x$step_id, "event_import"),
+      manifest$checkpoints)
+    if (length(event_cp)) {
+      if (length(event_cp) != 1L || event_cp[[1L]]$status != "COMPLETED")
+        stop("Event import checkpoint integrity failure", call. = FALSE)
+      verify_checkpoint_outputs(event_cp[[1L]], project$path)
+    }
+    phase_cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),
+      manifest$checkpoints)
+    if (length(phase_cp)) {
+      if (length(phase_cp) != 1L || phase_cp[[1L]]$status != "COMPLETED")
+        stop("Phase resolution checkpoint integrity failure", call. = FALSE)
+      verify_checkpoint_outputs(phase_cp[[1L]], project$path)
+    }
+    reconstruction_cp <- Filter(function(x) identical(x$step_id, "sequence_reconstruction"),
+      manifest$checkpoints)
+    if (project$fixture_kind == "real" && length(event_cp) && !length(reconstruction_cp))
+      stop("Sequence reconstruction checkpoint missing from completed real run", call. = FALSE)
+    if (length(reconstruction_cp)) {
+      if (length(reconstruction_cp) != 1L || reconstruction_cp[[1L]]$status != "COMPLETED")
+        stop("Sequence reconstruction checkpoint integrity failure", call. = FALSE)
+      verify_checkpoint_outputs(reconstruction_cp[[1L]], project$path)
+    }
+    translation_cp <- Filter(function(x) identical(x$step_id, "translation_resolution"),
+      manifest$checkpoints)
+    if (project$fixture_kind == "real" && length(event_cp) && !length(translation_cp))
+      stop("Translation resolution checkpoint missing from completed real run", call. = FALSE)
+    if (length(translation_cp)) {
+      if (length(translation_cp) != 1L || translation_cp[[1L]]$status != "COMPLETED")
+        stop("Translation resolution checkpoint integrity failure", call. = FALSE)
+      verify_checkpoint_outputs(translation_cp[[1L]], project$path)
+    }
+    peptide_cp <- Filter(function(x) x$step_id == "peptide_candidates",
+      manifest$checkpoints)
+    if (project$fixture_kind == "real" && !is.null(runtime_contract(snapshot)$peptide_version) &&
+        (!length(peptide_cp) || peptide_cp[[1L]]$status != "COMPLETED"))
+      stop("Peptide candidate checkpoint integrity failure", call. = FALSE)
+    if (length(peptide_cp)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
+    bnd_cp <- Filter(function(x) x$step_id == "source_bnd_import",
+      manifest$checkpoints)
+    if (length(bnd_cp)) {
+      if (bnd_cp[[1L]]$status != "COMPLETED") stop("BND import checkpoint is incomplete")
+      verify_checkpoint_outputs(bnd_cp[[1L]], project$path)
+    }
+    if (isTRUE(project$config$patient_snp_self)) {
+      cp <- patient_snp_self_checkpoint(project)
+      if (is.null(cp) || cp$status != "COMPLETED") stop("Patient SNP self comparison is incomplete")
+      verify_checkpoint_outputs(cp, project$path)
+    }
+    if (length(source_inputs(project))) source_read(project)
+    if (length(long_read_inputs(project))) long_read_read(project)
+    prediction_cps <- Filter(function(x) startsWith(x$step_id, "prediction_"),
+      manifest$checkpoints)
+    for (prediction_cp in prediction_cps) {
+      if (prediction_cp$status != "COMPLETED")
+        stop("Prediction checkpoint integrity failure", call. = FALSE)
+      verify_checkpoint_outputs(prediction_cp, project$path)
+    }
+    if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
+      somatic_read_sidecar(project,snapshot)
+    if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
+      somatic_priority_read(project,snapshot,allow_original=TRUE)
   })
   snapshot
 }
@@ -227,45 +227,45 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
   completed <- manifest$status == "COMPLETED"
   if (completed) snapshot <- read_runtime_snapshot(project, manifest)
   else {
-  update_run_status(project, "RUNNING")
-  snapshot <- tryCatch({
-    fp <- runtime_fingerprints(project)
-    cp <- Filter(function(x) identical(x$step_id, "pipeline"),
-      read_manifest(project$path)$checkpoints)
-    reusable <- length(cp) && cp[[1L]]$status == "COMPLETED" &&
-      checkpoint_reusable(project, "pipeline", fp)
-    if (!reusable) {
-      if (!length(cp)) checkpoint_update(project, "pipeline", fingerprints = fp)
-      checkpoint_update(project, "pipeline", "RUNNING", fp)
-      snapshot <- adapter(project)
-      if (!is.list(snapshot) || !identical(sort(names(snapshot)),
-        sort(c("run_manifest", "events", "peptide_origins", "neoantigen_results",
-               "multisample_summary"))))
-        stop("Adapter must return one complete runtime snapshot")
-      run_progress_stage(project, "result_validate_before_store", {
-        validate_snapshot(snapshot, runtime_contract(snapshot))
-        validate_runtime_manifest(snapshot, project)
-      })
-      run_progress_stage(project, "result_serialization",
-        atomic_json(snapshot, runtime_snapshot_path(project)))
-      rm(snapshot)
-      checkpoint_update(project, "pipeline", "COMPLETED", fp,
-        output_records = list(runtime_output_record(project)))
-    }
-    value <- read_runtime_snapshot(project)
-    update_run_status(project, "COMPLETED")
-    value
-  }, error = function(e) {
-    # Mark execution failed first, even if checkpoint cleanup itself fails.
-    update_run_status(project, "FAILED")
-    cp <- Filter(function(x) identical(x$step_id, "pipeline"),
-      read_manifest(project$path)$checkpoints)
-    if (length(cp) && cp[[1L]]$status == "RUNNING")
-      checkpoint_update(project, "pipeline", "FAILED",
-        cp[[1L]][c("input_fingerprint", "config_fingerprint", "dependency_fingerprint")],
-        error = list(code = runtime_error_code(e)))
-    stop(conditionMessage(e), call. = FALSE)
-  })
+    update_run_status(project, "RUNNING")
+    snapshot <- tryCatch({
+      fp <- runtime_fingerprints(project)
+      cp <- Filter(function(x) identical(x$step_id, "pipeline"),
+        read_manifest(project$path)$checkpoints)
+      reusable <- length(cp) && cp[[1L]]$status == "COMPLETED" &&
+        checkpoint_reusable(project, "pipeline", fp)
+      if (!reusable) {
+        if (!length(cp)) checkpoint_update(project, "pipeline", fingerprints = fp)
+        checkpoint_update(project, "pipeline", "RUNNING", fp)
+        snapshot <- adapter(project)
+        if (!is.list(snapshot) || !identical(sort(names(snapshot)),
+          sort(c("run_manifest", "events", "peptide_origins", "neoantigen_results",
+                 "multisample_summary"))))
+          stop("Adapter must return one complete runtime snapshot")
+        run_progress_stage(project, "result_validate_before_store", {
+          validate_snapshot(snapshot, runtime_contract(snapshot))
+          validate_runtime_manifest(snapshot, project)
+        })
+        run_progress_stage(project, "result_serialization",
+          atomic_json(snapshot, runtime_snapshot_path(project)))
+        rm(snapshot)
+        checkpoint_update(project, "pipeline", "COMPLETED", fp,
+          output_records = list(runtime_output_record(project)))
+      }
+      value <- read_runtime_snapshot(project)
+      update_run_status(project, "COMPLETED")
+      value
+    }, error = function(e) {
+      # Mark execution failed first, even if checkpoint cleanup itself fails.
+      update_run_status(project, "FAILED")
+      cp <- Filter(function(x) identical(x$step_id, "pipeline"),
+        read_manifest(project$path)$checkpoints)
+      if (length(cp) && cp[[1L]]$status == "RUNNING")
+        checkpoint_update(project, "pipeline", "FAILED",
+          cp[[1L]][c("input_fingerprint", "config_fingerprint", "dependency_fingerprint")],
+          error = list(code = runtime_error_code(e)))
+      stop(conditionMessage(e), call. = FALSE)
+    })
   }
   run_progress_stage(project, "result_optional_postrun", runtime_postrun(project, snapshot, completed))
   if (export) run_progress_stage(project, "result_interoperability_export",

@@ -128,9 +128,10 @@ json_plain_chunks <- function(value, leaf_bytes = 8 * 1024^2) {
       null = "null", digits = NA), simplifyVector = FALSE))
   labels <- names(value)
   if (is.null(labels) && length(value) > 16L) {
-    slices <- seq.int(1L, length(value), by = 512L)
+    size <- min(512L, ceiling(length(value) / 2))
+    slices <- seq.int(1L, length(value), by = size)
     return(unlist(lapply(slices, function(start)
-      json_plain_chunks(value[seq.int(start, min(start + 511L, length(value)))], leaf_bytes)),
+      json_plain_chunks(value[seq.int(start, min(start + size - 1L, length(value)))], leaf_bytes)),
       recursive = FALSE, use.names = FALSE))
   }
   out <- lapply(value, json_plain_chunks, leaf_bytes = leaf_bytes)
