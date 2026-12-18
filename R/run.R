@@ -54,7 +54,9 @@ default_runtime_adapter <- function(project) {
         patient_snp_self_run(project, prediction_input$candidates))
     run_progress_stage(project, "prediction",
       prediction_stage_run(project, prediction_input, snapshot$events))
-    somatic <- somatic_stage_run(project, snapshot$events, peptide)
+    rm(imported, contexts, translated, extension, long_read, prediction_input, reference)
+    somatic <- run_progress_stage(project, "postprediction_source_evidence",
+      somatic_stage_run(project, snapshot$events, peptide))
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
     mutate_manifest(project, function(m) {
       m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
@@ -89,8 +91,7 @@ runtime_output_record <- function(project) {
                        value = digest::digest(file = path, algo = "sha256", serialize = FALSE)))
 }
 
-validate_runtime_manifest <- function(snapshot, project) {
-  manifest <- read_manifest(project$path)
+validate_runtime_manifest <- function(snapshot, project, manifest = read_manifest(project$path)) {
   if (!identical(manifest$run_id, project$run_id) ||
       !identical(manifest$run_manifest$analysis_id, project$analysis_id))
     stop("Run output analysis identity mismatch", call. = FALSE)
@@ -99,37 +100,47 @@ validate_runtime_manifest <- function(snapshot, project) {
   invisible(TRUE)
 }
 
-read_runtime_snapshot <- function(project) {
+read_runtime_snapshot <- function(project, manifest = read_manifest(project$path)) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
   if (!within_path(resolve_path(path), file.path(project$path, "intermediate")))
     stop("Unsafe run output path", call. = FALSE)
-  snapshot <- jsonlite::read_json(path, simplifyVector = FALSE)
-  validate_snapshot(snapshot, runtime_contract(snapshot))
-  validate_runtime_manifest(snapshot, project)
   cp <- Filter(function(x) identical(x$step_id, "pipeline"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (!length(cp) || cp[[1L]]$status != "COMPLETED" ||
-      !identical(cp[[1L]]$output_records, list(runtime_output_record(project))))
+      !identical(lapply(cp[[1L]]$output_records, `[[`, "path"),
+        list("intermediate/t004_runtime_snapshot.json")))
     stop("Runtime snapshot checkpoint integrity failure", call. = FALSE)
-  verify_checkpoint_outputs(cp[[1L]], project$path)
+  progress_path <- run_progress_path(project)
+  started <- proc.time()
+  snapshot <- run_progress_stage(project, "result_materialization",
+    json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),
+      function(table, rows) run_progress(progress_path, "result_materialization", "UPDATE",
+        started, list(table = table, rows = rows)),
+      function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest)),
+    detail = list(bytes = unname(file.info(path)$size)))
+  run_progress_stage(project, "result_checkpoint_validation",
+    verify_checkpoint_outputs(cp[[1L]], project$path))
+  run_progress_stage(project, "result_validation", {
+  validate_snapshot(snapshot, runtime_contract(snapshot))
+  validate_runtime_manifest(snapshot, project, manifest)
   event_cp <- Filter(function(x) identical(x$step_id, "event_import"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (length(event_cp)) {
     if (length(event_cp) != 1L || event_cp[[1L]]$status != "COMPLETED")
       stop("Event import checkpoint integrity failure", call. = FALSE)
     verify_checkpoint_outputs(event_cp[[1L]], project$path)
   }
   phase_cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (length(phase_cp)) {
     if (length(phase_cp) != 1L || phase_cp[[1L]]$status != "COMPLETED")
       stop("Phase resolution checkpoint integrity failure", call. = FALSE)
     verify_checkpoint_outputs(phase_cp[[1L]], project$path)
   }
   reconstruction_cp <- Filter(function(x) identical(x$step_id, "sequence_reconstruction"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (project$fixture_kind == "real" && length(event_cp) && !length(reconstruction_cp))
     stop("Sequence reconstruction checkpoint missing from completed real run", call. = FALSE)
   if (length(reconstruction_cp)) {
@@ -138,7 +149,7 @@ read_runtime_snapshot <- function(project) {
     verify_checkpoint_outputs(reconstruction_cp[[1L]], project$path)
   }
   translation_cp <- Filter(function(x) identical(x$step_id, "translation_resolution"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (project$fixture_kind == "real" && length(event_cp) && !length(translation_cp))
     stop("Translation resolution checkpoint missing from completed real run", call. = FALSE)
   if (length(translation_cp)) {
@@ -147,13 +158,13 @@ read_runtime_snapshot <- function(project) {
     verify_checkpoint_outputs(translation_cp[[1L]], project$path)
   }
   peptide_cp <- Filter(function(x) x$step_id == "peptide_candidates",
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (project$fixture_kind == "real" && !is.null(runtime_contract(snapshot)$peptide_version) &&
       (!length(peptide_cp) || peptide_cp[[1L]]$status != "COMPLETED"))
     stop("Peptide candidate checkpoint integrity failure", call. = FALSE)
   if (length(peptide_cp)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
   bnd_cp <- Filter(function(x) x$step_id == "source_bnd_import",
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   if (length(bnd_cp)) {
     if (bnd_cp[[1L]]$status != "COMPLETED") stop("BND import checkpoint is incomplete")
     verify_checkpoint_outputs(bnd_cp[[1L]], project$path)
@@ -166,7 +177,7 @@ read_runtime_snapshot <- function(project) {
   if (length(source_inputs(project))) source_read(project)
   if (length(long_read_inputs(project))) long_read_read(project)
   prediction_cps <- Filter(function(x) startsWith(x$step_id, "prediction_"),
-    read_manifest(project$path)$checkpoints)
+    manifest$checkpoints)
   for (prediction_cp in prediction_cps) {
     if (prediction_cp$status != "COMPLETED")
       stop("Prediction checkpoint integrity failure", call. = FALSE)
@@ -176,6 +187,7 @@ read_runtime_snapshot <- function(project) {
     somatic_read_sidecar(project,snapshot)
   if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
     somatic_priority_read(project,snapshot,allow_original=TRUE)
+  })
   snapshot
 }
 
@@ -188,7 +200,7 @@ runtime_error_code <- function(condition) {
 neo_run <- function(project) run_runtime(project)
 
 # Adapter injection is internal and restricted to synthetic/mock fixtures.
-run_runtime <- function(project, adapter = NULL) {
+run_runtime <- function(project, adapter = NULL, finish = function(project, snapshot) project) {
   if (!inherits(project, "neo_project")) stop("project must be a neo_project", call. = FALSE)
   peptide_fasta_verify(project)
   if (!is.null(adapter)) {
@@ -197,24 +209,26 @@ run_runtime <- function(project, adapter = NULL) {
       stop("Injected adapters are restricted to synthetic/mock projects", call. = FALSE)
   } else adapter <- default_runtime_adapter
   if (is.null(project$path)) project <- initialize_run(project)
-  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter))
+  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish))
 }
 
-run_locked_pipeline <- function(project, adapter) {
+runtime_postrun <- function(project, snapshot, check_priority) {
+  if (check_priority) somatic_priority_postrun(project, snapshot)
+  hla_loh_postrun(project, snapshot)
+  recognition_postrun(project, snapshot)
+  presentation_postrun(project, snapshot)
+  longitudinal_postrun(project, snapshot)
+  vaccine_postrun(project)
+  invisible(NULL)
+}
+
+run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
   manifest <- read_manifest(project$path)
-  if (manifest$status == "COMPLETED") {
-    snapshot <- read_runtime_snapshot(project)
-    somatic_priority_postrun(project,snapshot)
-    hla_loh_postrun(project,snapshot)
-    recognition_postrun(project,snapshot)
-    presentation_postrun(project,snapshot)
-    longitudinal_postrun(project,snapshot)
-    vaccine_postrun(project)
-    neo_export_bundle(project)
-    return(project)
-  }
+  completed <- manifest$status == "COMPLETED"
+  if (completed) snapshot <- read_runtime_snapshot(project, manifest)
+  else {
   update_run_status(project, "RUNNING")
-  result <- tryCatch({
+  snapshot <- tryCatch({
     fp <- runtime_fingerprints(project)
     cp <- Filter(function(x) identical(x$step_id, "pipeline"),
       read_manifest(project$path)$checkpoints)
@@ -228,15 +242,19 @@ run_locked_pipeline <- function(project, adapter) {
         sort(c("run_manifest", "events", "peptide_origins", "neoantigen_results",
                "multisample_summary"))))
         stop("Adapter must return one complete runtime snapshot")
-      validate_snapshot(snapshot, runtime_contract(snapshot))
-      validate_runtime_manifest(snapshot, project)
-      atomic_json(snapshot, runtime_snapshot_path(project))
+      run_progress_stage(project, "result_validate_before_store", {
+        validate_snapshot(snapshot, runtime_contract(snapshot))
+        validate_runtime_manifest(snapshot, project)
+      })
+      run_progress_stage(project, "result_serialization",
+        atomic_json(snapshot, runtime_snapshot_path(project)))
+      rm(snapshot)
       checkpoint_update(project, "pipeline", "COMPLETED", fp,
         output_records = list(runtime_output_record(project)))
     }
-    read_runtime_snapshot(project)
+    value <- read_runtime_snapshot(project)
     update_run_status(project, "COMPLETED")
-    project
+    value
   }, error = function(e) {
     # Mark execution failed first, even if checkpoint cleanup itself fails.
     update_run_status(project, "FAILED")
@@ -248,11 +266,9 @@ run_locked_pipeline <- function(project, adapter) {
         error = list(code = runtime_error_code(e)))
     stop(conditionMessage(e), call. = FALSE)
   })
-  hla_loh_postrun(result,read_runtime_snapshot(result))
-  recognition_postrun(result,read_runtime_snapshot(result))
-  presentation_postrun(result,read_runtime_snapshot(result))
-  longitudinal_postrun(result,read_runtime_snapshot(result))
-  vaccine_postrun(result)
-  neo_export_bundle(result)
-  result
+  }
+  run_progress_stage(project, "result_optional_postrun", runtime_postrun(project, snapshot, completed))
+  if (export) run_progress_stage(project, "result_interoperability_export",
+    export_bundle(project, snapshot = snapshot, return_graph = FALSE))
+  finish(project, snapshot)
 }

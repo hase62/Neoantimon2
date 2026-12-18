@@ -1,0 +1,38 @@
+test_that("streamed JSON preserves legacy envelopes across batch boundaries", {
+  path <- tempfile()
+  rows <- rep(list(list(id = "é{[\\\"", value = list(NULL, list(), 1.25),
+    nested = list(x = list(y = TRUE)))), 1030)
+  x <- list(run_manifest = list(version = "1"), events = rows, peptide_origins = list(),
+    neoantigen_results = list(), multisample_summary = list())
+  Neoantimon2:::atomic_json(x, path)
+  tables <- setdiff(names(x), "run_manifest")
+  expect_identical(Neoantimon2:::json_read_records(path, tables), jsonlite::read_json(path))
+  con <- file(path, "wb")
+  Neoantimon2:::json_write_chunks(x, con, leaf_bytes = 14400, verify = TRUE)
+  close(con)
+  expect_identical(Neoantimon2:::json_read_records(path, tables), x)
+  expect_identical(Neoantimon2:::json_plain_chunks(x, leaf_bytes = 14400), x)
+  for (bad in c('[{"id":"a"},]', '[{"id":]}]', '[{"id":"truncated', '[{}] []', '[{} {}]')) {
+    writeLines(bad, path)
+    expect_error(Neoantimon2:::json_read_records(path))
+  }
+  writeLines('{"run_manifest":{},"events":[],"events":[]}', path)
+  expect_error(Neoantimon2:::json_read_records(path, tables), "Duplicate")
+})
+
+test_that("CLI report serialization retains the public table bytes and columns", {
+  eager <- report_test_build()$tables
+  deferred <- report_test_build(defer_raw = TRUE)$tables
+  for (name in names(eager)) {
+    paths <- vapply(seq_len(2), function(i) tempfile(fileext = ".tsv"), "")
+    saved <- lapply(list(eager[[name]], deferred[[name]]), function(x) {
+      at <- if (nrow(x)) rep(rev(seq_len(nrow(x))), length.out = 4100L) else integer()
+      x[at, , drop = FALSE]
+    })
+    if (inherits(deferred[[name]]$source_record_json, "neo_report_raw_column"))
+      class(saved[[2]]$source_record_json) <- c("AsIs", "neo_report_raw_column")
+    left <- Neoantimon2:::report_write_table(saved[[1]], paths[[1]])
+    right <- Neoantimon2:::report_write_table(saved[[2]], paths[[2]])
+    expect_identical(left[names(left) != "file"], right[names(right) != "file"])
+  }
+})

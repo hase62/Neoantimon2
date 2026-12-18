@@ -48,13 +48,19 @@ filter_records <- function(rows, filters = list(), reason = NULL) {
 neo_results <- function(project, grade = NULL, prediction_status = NULL,
                         grading_status = NULL, reason = NULL, sample_id = NULL,
                         candidate_id = NULL) {
-  snapshot <- read_runtime_snapshot(project)
+  results_from_snapshot(project, read_runtime_snapshot(project), grade, prediction_status,
+    grading_status, reason, sample_id, candidate_id)
+}
+
+results_from_snapshot <- function(project, snapshot, grade = NULL, prediction_status = NULL,
+                                  grading_status = NULL, reason = NULL, sample_id = NULL,
+                                  candidate_id = NULL, raw = input_evidence_read(project)) {
   priority <- somatic_priority_read(project,snapshot)
   rows <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   rows <- filter_records(rows, list(final_grade = grade,
     prediction_status = prediction_status, grading_status = grading_status,
     sample_id = sample_id, candidate_id = candidate_id), reason)
-  rows <- input_display_rows(project,rows,snapshot$peptide_origins)
+  rows <- input_display_rows(project,rows,snapshot$peptide_origins,raw)
   out <- schema_table_frame(rows, "neoantigen_results", runtime_contract(snapshot))
   if (any(vapply(rows,function(r)!is.null(r$dna_vaf_display),TRUE)))
     out$dna_vaf_provenance <- I(lapply(rows, `[[`, "dna_vaf_display"))

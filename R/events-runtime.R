@@ -97,12 +97,11 @@ somatic_vcf_stage_read <- function(project) {
   readRDS(file.path(project$path, path))
 }
 
-event_stage_fingerprints <- function(project) {
+event_stage_fingerprints <- function(project, checkout = Sys.getenv("NEO_WORKFLOW_CHECKOUT")) {
   config <- list(config_fingerprint = project$config_fingerprint,
     assembly = project$config$scientific$genome_assembly,
     normalization = "t006-primary-small-variant-v1", event_cache = "wgs-event-sources-v1",
     package = as.character(utils::packageVersion("Neoantimon2")))
-  checkout <- Sys.getenv("NEO_WORKFLOW_CHECKOUT")
   if (nzchar(checkout)) config$checkout <- checkout
   if (germline_stage_enabled(project)) config$germline_vcf <- germline_vcf_import_version()
   if (any(vapply(project$inputs, function(x) identical(x$input_role, "somatic_vcf"), TRUE)))

@@ -1,15 +1,17 @@
 neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
                         peptide = NULL, sample_id = NULL,
-                        format = c("structured", "text")) {
-  snapshot <- read_runtime_snapshot(project)
+                        format = c("structured", "text"),
+                        snapshot = read_runtime_snapshot(project),
+                        inputs = input_evidence_read(project),
+                        runs = somatic_prediction_runs(project)) {
+  force(snapshot)
   if (!isTRUE(project$longitudinal_accessor_guard) && longitudinal_aggregate(project))
     return(longitudinal_aggregate_explain(project, candidate_id, reason, peptide, sample_id, match.arg(format)))
-  inputs <- input_evidence_read(project)
   somatic <- somatic_read_sidecar(project)
   priority <- somatic_priority_read(project,snapshot)
   hla <- hla_loh_read(project)
   core_evidence <- if (is.null(priority)) list() else
-    unlist(lapply(somatic_prediction_runs(project),`[[`,"core_evidence"),recursive=FALSE)
+    unlist(lapply(runs,`[[`,"core_evidence"),recursive=FALSE)
   format <- match.arg(format)
   for (x in c("candidate_id", "reason", "peptide", "sample_id"))
     validate_filter(get(x), x)

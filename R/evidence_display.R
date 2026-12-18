@@ -34,8 +34,7 @@ input_display_candidates <- function(rows, origins, event_evidence) {
   })
 }
 
-input_display_rows <- function(project, rows, origins) {
-  raw <- input_evidence_read(project)
+input_display_rows <- function(project, rows, origins, raw = input_evidence_read(project)) {
   if(is.null(raw)) return(rows) # Preserve compatible older persisted projects.
   input_display_candidates(rows,origins,raw$event_evidence)
 }

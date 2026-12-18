@@ -1,0 +1,90 @@
+# Report recovery binds to the saved project and validates the original model
+# and executable bytes. It never invokes the executable, even for a version probe.
+verify_report_recovery <- function(project, expected_versions) {
+  manifest <- read_manifest(project$path)
+  if (!identical(project$config$checksum, "sha256"))
+    stop("Report recovery requires the original SHA-256 input/reference policy")
+  cps <- manifest$checkpoints
+  names(cps) <- vapply(cps, `[[`, "", "step_id")
+  required <- c("event_import", "phase_resolution", "sequence_reconstruction",
+    "translation_resolution", "peptide_candidates", "source_input_evidence",
+    if (length(source_inputs(project))) "source_event_extension",
+    if (length(long_read_inputs(project))) "long_read_extension",
+    if (isTRUE(project$config$patient_snp_self)) "patient_snp_self",
+    if (!is.null(project$config$somatic_evidence))
+      c("somatic_evidence_raw", "somatic_eligibility", "somatic_priority"))
+  if (is.null(cps$pipeline) || !all(required %in% names(cps)) ||
+      any(vapply(cps[setdiff(names(cps), "pipeline")], function(cp) cp$status != "COMPLETED", TRUE)))
+    stop("Missing or incomplete scientific checkpoints; report recovery cannot rerun them")
+  fields <- names(runtime_fingerprints(project))
+  if (!identical(cps$pipeline[fields], runtime_fingerprints(project)))
+    stop("Report recovery pipeline fingerprint mismatch")
+  # Source implementation may be from an earlier checkout. Input/index and
+  # reference dependency fingerprints must still match exactly.
+  binding <- c("input_fingerprint", "dependency_fingerprint")
+  if (!identical(cps$event_import[binding], event_stage_fingerprints(project)[binding]))
+    stop("Report recovery input, index or reference fingerprint mismatch")
+  if (!identical(cps$source_input_evidence[fields],
+      input_evidence_fingerprints(project, somatic_source_files(project))))
+    stop("Report recovery source evidence fingerprint mismatch")
+  for (cp in cps[setdiff(names(cps), "pipeline")]) verify_checkpoint_outputs(cp, project$path)
+  requests <- project$config$predictors
+  pred <- cps[startsWith(names(cps), "prediction_")]
+  if (length(pred) != length(requests)) stop("Incomplete or ambiguous prediction checkpoints")
+  ids <- sub("^prediction_", "predictor-run-", names(pred))
+  runs <- lapply(ids, function(id) predictor_read_run(predictor_artifact_root(project), id))
+  names(runs) <- ids
+  for (i in seq_along(requests)) {
+    request <- requests[[i]]
+    matched <- which(vapply(runs, function(run) identical(run$provider, request$provider) &&
+      identical(run$task, request$task) && identical(infra_hash(run$options), infra_hash(request$options)), TRUE))
+    if (length(matched) != 1L) stop("Saved prediction request mismatch")
+    run <- runs[[matched]]
+    cap <- run$capability
+    executable <- request$executable
+    if (!identical(run$predictor_version, expected_versions[[i]]) ||
+        is.null(executable) || !file.exists(executable) ||
+        !identical(resolve_path(executable), cap$executable_path) ||
+        !identical(external_sha(executable), cap$executable_checksum) ||
+        !identical(predictor_model_identity(request$model_path), cap$model_identity))
+      stop("Saved prediction executable, version or model mismatch")
+  }
+  list(manifest = manifest, runs = runs)
+}
+
+resume_report_pipeline <- function(project, expected_versions, finish) {
+  with_pipeline_writer(project, function() {
+    verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
+      verify_report_recovery(project, expected_versions))
+    manifest <- verified$manifest
+    cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]
+    if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
+      stop("Completed run has no committed runtime snapshot")
+    completed <- manifest$status == "COMPLETED"
+    if (completed) snapshot <- read_runtime_snapshot(project, manifest)
+    else {
+      if (cp$status == "COMPLETED") adapter <- function(...)
+        stop("Report recovery must reuse the committed snapshot")
+      else adapter <- function(project) {
+        snapshot <- empty_runtime_snapshot(project)
+        snapshot$events <- run_progress_stage(project, "report_recovery_phase_load",
+          json_read_records(phase_stage_path(project)))
+        peptide <- run_progress_stage(project, "report_recovery_peptide_load",
+          readRDS(peptide_stage_path(project)))
+        snapshot$peptide_origins <- peptide$origins
+        snapshot$neoantigen_results <- peptide$candidates
+        mutate_manifest(project, function(m) {
+          m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
+          m
+        })
+        snapshot$run_manifest <- read_manifest(project$path)$run_manifest
+        snapshot
+      }
+      return(run_locked_pipeline(project, adapter,
+        function(project, snapshot) finish(project, snapshot, verified$runs),
+        export = FALSE))
+    }
+    runtime_postrun(project, snapshot, check_priority = TRUE)
+    finish(project, snapshot, verified$runs)
+  })
+}

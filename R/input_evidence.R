@@ -138,16 +138,20 @@ input_assay <- function(event,row,assay,source) {
 }
 
 input_evidence_path <- function(project) file.path(project$path,"intermediate","input_evidence.rds")
-input_evidence_stage_run <- function(project,events,peptide) {
-  sources <- somatic_source_files(project)
-  fp <- checkpoint_fingerprints(inputs=list(events=phase_stage_output(project),
+input_evidence_fingerprints <- function(project, sources) {
+  checkpoint_fingerprints(inputs=list(events=phase_stage_output(project),
     peptides=peptide_stage_output(project),sources=lapply(sources,function(s)
       s[intersect(names(s),c("kind","sample_id","source_id","sha256","format","options","index_sha256"))])),
     config=list(version=input_evidence_version()),dependencies=list())
+}
+input_evidence_stage_run <- function(project,events,peptide) {
+  sources <- somatic_source_files(project)
+  fp <- input_evidence_fingerprints(project, sources)
   step <- "source_input_evidence"
-  if (checkpoint_reusable(project,step,fp) && file.exists(input_evidence_path(project)))
-    return(readRDS(input_evidence_path(project)))
-  checkpoint_update(project,step,fingerprints=fp)
+  cp <- Filter(function(x) x$step_id == step, read_manifest(project$path)$checkpoints)
+  if (length(cp) && checkpoint_reusable(project,step,fp))
+    return(if (!is.null(project$config$somatic_evidence)) readRDS(input_evidence_path(project)))
+  if (!length(cp)) checkpoint_update(project,step,fingerprints=fp)
   checkpoint_update(project,step,"RUNNING",fp)
   tryCatch({
     parsed <- input_source_rows(sources,events,project)
@@ -165,7 +169,7 @@ input_evidence_stage_run <- function(project,events,peptide) {
     if (!file.rename(temp,input_evidence_path(project))) stop("Could not store input evidence")
     checkpoint_update(project,step,"COMPLETED",fp,output_records=list(
       somatic_stage_output(input_evidence_path(project),"intermediate/input_evidence.rds")))
-    raw
+    if (!is.null(project$config$somatic_evidence)) raw
   },error=function(e) {
     checkpoint_update(project,step,"FAILED",fp,error=list(code="INPUT_EVIDENCE_FAILED"));stop(e)
   })
