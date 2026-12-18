@@ -551,11 +551,12 @@ A storage or integrity failure exits 3. Saved partial prediction still exits
 coverage and verification states.
 
 Progress logs distinguish prediction checkpointing, stored-result decoding and
-validation, report assembly, TSV serialization, checksums, manifest and CLI
+validation, report assembly, single-table TSV serialization, checksums, manifest and CLI
 completion. On Linux the process peak RSS in the progress log is cumulative
 for R; use GNU `time -v` around each CLI process and scheduler accounting for
 job-level resource measurements. The snapshot decoder and TSV encoder batch
-the serialized work. Complete reporting and explicit R table requests still
+the serialized work. The CLI releases each table after writing it to the private
+staging directory. Complete reporting and explicit R table requests still
 hold decoded records and indexes in memory, so the required memory scales
 with the data and annotation scope.
 

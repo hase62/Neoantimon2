@@ -174,12 +174,12 @@ input_evidence_stage_run <- function(project,events,peptide) {
     checkpoint_update(project,step,"FAILED",fp,error=list(code="INPUT_EVIDENCE_FAILED"));stop(e)
   })
 }
-input_evidence_read <- function(project) {
+input_evidence_read <- function(project, fields = NULL) {
   cp <- Filter(function(x) x$step_id=="source_input_evidence",read_manifest(project$path)$checkpoints)
   if (!length(cp)) return(NULL) # Old completed runs remain readable unchanged.
   if (length(cp)!=1L || cp[[1L]]$status!="COMPLETED") stop("Input evidence incomplete")
   verify_checkpoint_outputs(cp[[1L]],project$path)
   raw <- readRDS(input_evidence_path(project))
   if (!identical(raw$run_id,project$run_id)) stop("Input evidence run identity mismatch")
-  raw
+  if (is.null(fields)) raw else raw[intersect(fields, names(raw))]
 }

@@ -66,3 +66,34 @@ test_that("report recovery finalizes a failed snapshot from verified scientific 
   cat("damaged", file = target, append = TRUE)
   expect_error(Neoantimon2:::resume_report_pipeline(p, list(), finish), "checksum")
 })
+
+test_that("an interrupted table or manifest write leaves the report unpublished", {
+  e <- new.env()
+  sys.source(system.file("examples", "first-real-run.R", package = "Neoantimon2"), envir = e)
+  root <- tempfile("unpublished-report-")
+  p <- neo_run(do.call(neo_project, e$first_real_run_example(file.path(root, "run"))))
+  target <- file.path(root, "report")
+  injected <- "report_tsv_write"
+  writes <- 0L
+  testthat::local_mocked_bindings(report_measure = function(stage, code, detail = list()) {
+    if (stage == "report_tsv_write") writes <<- writes + 1L
+    if (stage == injected && (stage != "report_tsv_write" || writes == 3L))
+      stop("Injected report write failure")
+    force(code)
+  }, .package = "Neoantimon2")
+  original <- Neoantimon2:::read_manifest(p$path)
+  for (injected in c("report_tsv_write", "report_manifest")) {
+    expect_error(Neoantimon2:::report_bundle(p, target, return_tables = FALSE), "Injected")
+    expect_false(file.exists(target))
+    expect_length(list.files(root, pattern = "^\\.report-", all.files = TRUE), 0L)
+    expect_identical(Neoantimon2:::read_manifest(p$path), original)
+  }
+  injected <- ""
+  recovered <- Neoantimon2:::resume_report_pipeline(p, list(), function(project, snapshot, runs)
+    Neoantimon2:::report_bundle(project, target, snapshot = snapshot, runs = runs, return_tables = FALSE))
+  expect_true(file.exists(file.path(target, "manifest.json")))
+  expect_identical(recovered$manifest$project_run_id, p$run_id)
+  eager <- neo_report_bundle(p, file.path(root, "eager"))
+  expect_identical(recovered$manifest, eager$manifest)
+  expect_null(recovered$tables)
+})

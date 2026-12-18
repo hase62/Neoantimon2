@@ -1,5 +1,5 @@
 # Cross-record constraints supplement (never duplicate) field definitions.
-validate_snapshot <- function(x, contract = schema_contract()) {
+validate_snapshot <- function(x, contract = schema_contract(), progress = NULL) {
   fail <- function(msg) stop(msg, call. = FALSE)
   eq <- function(a, b, msg) {
     if (!identical(a, b) && !identical(canonical_bytes(a), canonical_bytes(b))) fail(msg)
@@ -16,7 +16,7 @@ validate_snapshot <- function(x, contract = schema_contract()) {
   m <- x$run_manifest
   validate_record(m, contract$tables$run_manifest, contract, "run_manifest")
   for (t in setdiff(names(contract$tables), "run_manifest")) {
-    if (t %in% names(x)) validate_table(x[[t]], t, contract)
+    if (t %in% names(x)) validate_table(x[[t]], t, contract, progress)
     expected_version <- if (is.null(contract$output_schema_versions))
       contract$schema_version else contract$output_schema_versions[[t]]
     if (!identical(m$output_schema_versions[[t]], expected_version)) fail("Output schema version mismatch")
@@ -66,7 +66,9 @@ validate_snapshot <- function(x, contract = schema_contract()) {
       if (ct$self_subject_role == "recipient") ct$self_subject_id else ct$source_subject_id, "Patient compatibility field mismatch")
     for (n in grep("_subject_(id|role)$", names(r), value = TRUE)) if (present(r[[n]])) eq(r[[n]], ct[[n]], "Role projection mismatch")
   }
-  for (e in x$events) {
+  for (i in seq_along(x$events)) {
+    e <- x$events[[i]]
+    if (!is.null(progress) && i %% 16384L == 0L) progress("event_relations", i)
     expect_id(e$event_key, "event_key", e[c("genome_assembly", "canonical_event")])
     expect_id(e$event_id, "event_id", list(context_id=e$analysis_context, patient_id=e$patient_id, sample_id=e$sample_id, event_key=e$event_key))
     for (assay in c("tumor", "normal", "rna")) {
@@ -79,7 +81,9 @@ validate_snapshot <- function(x, contract = schema_contract()) {
     for (n in c("dna_split", "dna_spanning", "rna_junction", "rna_spanning"))
       if (present(e[[paste0(n,"_support")]]) && is_missing(e[[paste0(n,"_count_unit")]])) fail("Support count unit missing")
   }
-  for (o in x$peptide_origins) {
+  for (i in seq_along(x$peptide_origins)) {
+    o <- x$peptide_origins[[i]]
+    if (!is.null(progress) && i %% 16384L == 0L) progress("origin_relations", i)
     eq(o$ligand_sequence, o$peptide_sequence, "Ligand alias mismatch")
     if (o$peptide_length != nchar(o$ligand_sequence) || o$peptide_end_aa-o$peptide_start_aa+1 != o$peptide_length) fail("Peptide coordinates/length mismatch")
     expect_id(o$peptide_key, "peptide_key", o["ligand_sequence"])
@@ -108,7 +112,9 @@ validate_snapshot <- function(x, contract = schema_contract()) {
       if (any(vapply(o[c("source_protein_id","source_allele","source_locus")],is_missing,TRUE)) && !length(o$source_metadata_json$uncertainty)) fail("Unresolved allo source needs uncertainty")
     }
   }
-  for (r in x$neoantigen_results) {
+  for (i in seq_along(x$neoantigen_results)) {
+    r <- x$neoantigen_results[[i]]
+    if (!is.null(progress) && i %% 16384L == 0L) progress("candidate_relations", i)
     ct <- lookup(contexts,"context_id",r$analysis_context)
     eq(r$ligand_sequence,r$peptide_sequence,"Ligand alias mismatch")
     if (r$peptide_length != nchar(r$ligand_sequence)) fail("Ligand length mismatch")

@@ -122,8 +122,11 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
     detail = list(bytes = unname(file.info(path)$size)))
   run_progress_stage(project, "result_checkpoint_validation",
     verify_checkpoint_outputs(cp[[1L]], project$path))
+  started <- proc.time()
   run_progress_stage(project, "result_validation", {
-    validate_snapshot(snapshot, runtime_contract(snapshot))
+    validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
+      function(table, rows) run_progress(progress_path, "result_validation", "UPDATE",
+        started, list(table = table, rows = rows)))
     validate_runtime_manifest(snapshot, project, manifest)
     event_cp <- Filter(function(x) identical(x$step_id, "event_import"),
       manifest$checkpoints)

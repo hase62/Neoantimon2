@@ -365,14 +365,20 @@ cli_progress <- if (internal("run_progress_enabled")())
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
 options(Neoantimon2.report_progress = cli_progress)
-finish_workflow <- function(project, snapshot, stored = internal("somatic_prediction_runs")(project)) {
+finish_workflow <- function(project, snapshot,
+                            stored = workflow_stage("cli_saved_predictions",
+                              internal("somatic_prediction_runs")(project))) {
   generate <- action %in% c("run", "resume-report")
+  large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
-    workflow_stage("cli_report_input_evidence", internal("input_evidence_read")(project))
+    workflow_stage("cli_report_input_evidence", internal("input_evidence_read")(project,
+      c("event_evidence", "expression_evidence", "vcf_sources")))
   native <- NULL
   if (generate && !dir.exists(report_path)) {
+    if (large) gc()
     native <- workflow_stage("cli_report_native_projection",
       internal("results_from_snapshot")(project, snapshot, raw = raw))
+    if (large) gc()
     workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
       snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE))
   }
