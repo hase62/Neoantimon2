@@ -118,7 +118,7 @@ static int encode(json_buffer *b, SEXP x, int depth)
 {
     if (x == R_NilValue)
         return APPEND(b, "null");
-    if (depth >= MAX_DEPTH || OBJECT(x))
+    if (depth >= MAX_DEPTH || Rf_isObject(x))
         return 0;
 
     switch (TYPEOF(x)) {
