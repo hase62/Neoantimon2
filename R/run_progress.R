@@ -8,23 +8,24 @@ run_progress_path <- function(project) {
 run_progress <- function(path, stage, status, started, detail = list()) {
   if (is.null(path)) return(invisible(NULL))
   elapsed <- proc.time() - started
-  ps <- unname(Sys.which("ps"))
-  rss <- if (nzchar(ps)) tryCatch(
-    suppressWarnings(as.numeric(trimws(system2(ps, c("-o", "rss=", "-p", Sys.getpid()),
-      stdout = TRUE, stderr = FALSE)))), error = function(e) numeric()) else numeric()
+  memory <- .Call(neo_process_memory)
   linux_fields <- function(path, keys) {
     lines <- tryCatch(readLines(path, warn = FALSE), error = function(e) character())
     selected <- grep(paste0("^(", paste(keys, collapse = "|"), "):"), lines, value = TRUE)
     values <- suppressWarnings(as.numeric(sub("^.*?:[[:space:]]*([0-9]+).*", "\\1", selected)))
     stats::setNames(as.list(values), sub(":.*", "", selected))
   }
-  process <- if (identical(Sys.info()[["sysname"]], "Linux")) list(
-    process_peak_rss_kib = linux_fields("/proc/self/status", "VmHWM")$VmHWM,
-    process_io = linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "syscr", "syscw")))
+  process <- list(process_peak_rss_kib = if (is.finite(memory[[2L]])) memory[[2L]])
+  if (identical(Sys.info()[["sysname"]], "Linux")) {
+    linux_memory <- linux_fields("/proc/self/status", c("VmRSS", "VmHWM"))
+    if (!is.null(linux_memory$VmRSS)) memory[[1L]] <- linux_memory$VmRSS
+    if (!is.null(linux_memory$VmHWM)) process$process_peak_rss_kib <- linux_memory$VmHWM
+    process$process_io <- linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "syscr", "syscw"))
+  }
   row <- c(list(schema_version = 2L, timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     stage = stage, status = status, elapsed_sec = unname(elapsed[["elapsed"]]),
     cpu_sec = unname(sum(elapsed[c("user.self", "sys.self")])),
-    rss_kib = if (length(rss) == 1L && is.finite(rss)) rss else NULL), process, detail)
+    rss_kib = if (is.finite(memory[[1L]])) memory[[1L]] else NULL), process, detail)
   cat(jsonlite::toJSON(row, auto_unbox = TRUE, null = "null"), "\n", sep = "", file = path, append = TRUE)
   invisible(NULL)
 }

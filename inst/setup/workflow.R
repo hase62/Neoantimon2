@@ -5,6 +5,7 @@ usage <- paste(
   "scripts/neoantimon2 demo-config CONFIG.yaml",
   "scripts/neoantimon2 prepare CONFIG.yaml [--download]",
   "scripts/neoantimon2 preflight|run|reopen CONFIG.yaml",
+  "scripts/neoantimon2 resume-report CONFIG.yaml",
   "scripts/neoantimon2 retry-predictions CONFIG.yaml ATTEMPT [FROM_ATTEMPT]",
   "somatic_sv_vcf: SAVANA or Severus 1.5/1.7 paired BND; bind the tumor column.",
   "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
@@ -17,7 +18,7 @@ action <- args[[1L]]
 download <- length(args) == 3L && action == "prepare" && args[[3L]] == "--download"
 retry <- action == "retry-predictions" && length(args) %in% c(3L, 4L)
 if ((!download && !retry && length(args) != 2L) ||
-    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen", "retry-predictions") ||
+    !action %in% c("demo-config", "prepare", "preflight", "run", "reopen", "resume-report", "retry-predictions") ||
     (action == "retry-predictions" && !retry)) stop(usage)
 lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
 if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
@@ -66,7 +67,7 @@ internal("scalar_text")(declaration$work_dir, "work_dir")
 work <- path_at(declaration$work_dir, dirname(config_path))
 if (internal("inside_git_worktree")(work))
   stop("work_dir resolves inside a Git worktree: ", work, call. = FALSE)
-if (action %in% c("reopen", "retry-predictions") && !dir.exists(file.path(work, "project"))) {
+if (action %in% c("reopen", "resume-report", "retry-predictions") && !dir.exists(file.path(work, "project"))) {
   message("An existing project is required for ", action, ": ", work)
   quit(status = 3L)
 }
@@ -363,8 +364,86 @@ cli_progress <- if (internal("run_progress_enabled")())
   file.path(work, paste0("cli-progress-", Sys.getpid(), ".jsonl"))
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
+options(Neoantimon2.report_progress = cli_progress)
+finish_workflow <- function(project, snapshot,
+                            stored = workflow_stage("cli_saved_predictions",
+                              internal("somatic_prediction_runs")(project))) {
+  generate <- action %in% c("run", "resume-report")
+  large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
+  raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
+    workflow_stage("cli_report_input_evidence", internal("input_evidence_read")(project,
+      c("event_evidence", "expression_evidence", "vcf_sources")))
+  native <- NULL
+  if (generate && !dir.exists(report_path)) {
+    if (large) gc()
+    native <- workflow_stage("cli_report_native_projection",
+      internal("results_from_snapshot")(project, snapshot, raw = raw))
+    if (large) gc()
+    workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
+      snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE))
+  }
+  report <- if (dir.exists(report_path)) workflow_stage("cli_report_validation", {
+    manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
+    identity <- manifest
+    identity$report_id <- NULL
+    if (!identical(manifest$contract, internal("report_version")()) ||
+        !identical(manifest$project_run_id, project$run_id) ||
+        !identical(manifest$project_analysis_id, project$analysis_id) ||
+        !identical(manifest$source_manifest$sha256, sha(internal("manifest_file")(project$path))) ||
+        !identical(manifest$report_id, paste0("report-bundle:", internal("report_hash")(identity))))
+      stop("Report provenance or identity mismatch")
+    internal("external_verify_files")(report_path, manifest$tables)
+    manifest
+  }) else if (action == "reopen") {
+    stop("Published report is missing; use resume-report after checking the checkpoints")
+  }
+  counts <- workflow_stage("cli_result_summary", {
+    extensions <- length(internal("source_inputs")(project)) ||
+      length(internal("long_read_inputs")(project)) ||
+      !is.null(internal("longitudinal_settings")(project))
+    if (is.null(native) && extensions) native <- internal("results_from_snapshot")(project, snapshot)
+    candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
+      data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
+        hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
+    origins <- length(snapshot$peptide_origins)
+    if (extensions) origins <- origins + length(internal("source_read")(project)$origins) +
+      length(internal("long_read_read")(project)$origins)
+    list(candidates = candidates, origins = origins)
+  })
+  count <- nrow(counts$candidates)
+  if (generate && count) {
+    explanation_path <- file.path(work, "example-explanation.json")
+    if (!file.exists(explanation_path)) workflow_stage("cli_example_explanation", {
+      id <- counts$candidates$candidate_id[[1L]]
+      explanation <- if (internal("allo_enabled")(project))
+        neo_explain(project, candidate_id = id) else
+        internal("neo_explain_core")(project, candidate_id = id,
+          snapshot = snapshot, inputs = raw, runs = stored)
+      write_json(unclass(explanation), explanation_path)
+    })
+  }
+  retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
+    if (length(args) == 4L) args[[4L]]) else NULL
+  prediction <- workflow_stage("cli_prediction_coverage",
+    prediction_summary(project, counts$candidates, if (retry) retried else stored))
+  retry_receipt <- if (retry) list(attempt = args[[3L]],
+    path = file.path(project_path, "intermediate", "prediction-retries", args[[3L]]),
+    batches_reused = sum(vapply(retried, function(r) sum(vapply(r$commands,
+      function(x) !is.null(x$reused_from_run_id), TRUE)), 0L))) else NULL
+  state <- if (!count && counts$origins && !length(project$hla))
+    "SEQUENCE_ONLY" else if (!count) "NO_CANDIDATES" else prediction$status
+  workflow_stage("cli_finalization", status(state, candidates = count, origins = counts$origins,
+    prediction = prediction, result_validation = "VERIFIED",
+    report_id = report$report_id, report_validation = if (!is.null(report)) "VERIFIED" else "MISSING",
+    peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(project$config$peptides)),
+    retry_receipt = retry_receipt,
+    somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
+    germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
+    project = project$path, report = if (!is.null(report)) report_path else NULL))
+  if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L
+}
 tryCatch({
-  if (!action %in% c("reopen", "retry-predictions")) {
+  if (!action %in% c("reopen", "resume-report", "retry-predictions")) {
     refs <- workflow_stage("cli_reference_configuration", reference_configuration(download))
     providers <- provider_requests()
     config <- make_config(refs, providers)
@@ -417,10 +496,34 @@ tryCatch({
       quit(status = 0L)
     }
     phase <- "EXECUTION_FAILED"
-    project <- neo_run(project)
+    exit_code <- NULL
+    internal("run_runtime")(project, finish = function(project, snapshot) {
+      exit_code <<- finish_workflow(project, snapshot)
+      invisible(project)
+    })
+    quit(status = exit_code)
+  } else if (action == "resume-report") {
+    phase <- "EXECUTION_FAILED"
+    refs <- workflow_stage("cli_recovery_reference_configuration", reference_configuration())
+    providers <- provider_requests()
+    config <- make_config(refs, providers)
+    saved <- internal("read_manifest")(project_path)$config$predictors
+    if (!identical(internal("infra_hash")(saved), internal("infra_hash")(config$predictors)))
+      stop("Predictor declarations changed; report recovery requires the original configuration")
+    project <- workflow_stage("cli_recovery_project_binding", declare_project(config, project_path))
+    check_hla(project, providers)
+    exit_code <- internal("resume_report_pipeline")(project,
+      lapply(providers, `[[`, "version"), finish_workflow)
+    quit(status = exit_code)
   } else {
     phase <- "EXECUTION_FAILED"
-    project <- neo_project(path = project_path)
+    # Bind the copy's run root without changing the saved scientific or
+    # resource declarations. Their original identities still have to verify.
+    saved <- internal("read_manifest")(project_path)$config
+    saved$paths$run_root <- work
+    config <- do.call(neo_config, c(internal("native_allo_restore_pinned_config")(saved),
+      list(env = character())))
+    project <- neo_project(path = project_path, config = config)
     if (retry) {
       providers <- provider_requests()
       requested <- internal("predictor_policy")(lapply(providers, `[[`, "request"))
@@ -431,38 +534,9 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  results <- workflow_stage("cli_candidate_results", neo_results(project))
-  origins <- workflow_stage("cli_origin_results", neo_origins(project))
-  if (action == "run" && !dir.exists(report_path))
-    workflow_stage("cli_reporting", neo_report_bundle(project, dir = report_path))
-  if (dir.exists(report_path)) {
-    manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
-    if (!identical(manifest$project_run_id, project$run_id) ||
-        any(!vapply(manifest$tables, function(t) identical(sha(file.path(report_path, t$file)), t$sha256), TRUE)))
-      stop("Report provenance or hash mismatch")
-  }
-  if (nrow(results)) {
-    explanation_path <- file.path(work, "example-explanation.json")
-    if (action == "run" && !file.exists(explanation_path))
-      write_json(unclass(neo_explain(project, candidate_id = results$candidate_id[[1L]])),
-        explanation_path)
-  }
-  retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
-    if (length(args) == 4L) args[[4L]]) else NULL
-  prediction <- prediction_summary(project, results, retried)
-  retry_receipt <- if (retry) list(attempt = args[[3L]],
-    path = file.path(project_path, "intermediate", "prediction-retries", args[[3L]]),
-    batches_reused = sum(vapply(retried, function(r) sum(vapply(r$commands,
-      function(x) !is.null(x$reused_from_run_id), TRUE)), 0L))) else NULL
-  state <- if (!nrow(results) && nrow(origins) && !length(project$hla))
-    "SEQUENCE_ONLY" else if (!nrow(results)) "NO_CANDIDATES" else prediction$status
-  status(state, candidates = nrow(results), origins = nrow(origins), prediction = prediction,
-    peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(project$config$peptides)),
-    retry_receipt = retry_receipt,
-    somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
-    germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
-    project = project$path, report = if (dir.exists(report_path)) report_path else NULL)
-  quit(status = if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L)
+  snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
+    progress_path = internal("run_progress_path")(project)))
+  quit(status = finish_workflow(project, snapshot))
 }, error = function(e) {
   status(phase, error = conditionMessage(e), germline_import = germline_import)
   quit(status = if (phase == "INPUT_INSUFFICIENT") 2L else 3L)

@@ -11,9 +11,12 @@ config=$1
 logs=$2
 umask 077
 mkdir "$logs"
+NEO_WORKFLOW_PROGRESS=1
+export NEO_WORKFLOW_PROGRESS
 
 run_stage() {
     stage=$1
+    date -u '+%Y-%m-%dT%H:%M:%SZ' >"$logs/$stage.started"
     if /usr/bin/time -v -o "$logs/$stage.time" \
         "$root/scripts/neoantimon2" "$stage" "$config" >"$logs/$stage.log" 2>&1; then
         stage_status=0
@@ -21,6 +24,7 @@ run_stage() {
         stage_status=$?
     fi
     printf '%s\n' "$stage_status" >"$logs/$stage.exit"
+    date -u '+%Y-%m-%dT%H:%M:%SZ' >"$logs/$stage.finished"
 }
 
 finish() {

@@ -17,24 +17,35 @@ external_sort <- function(rows, field) {
 }
 external_fields <- function(rows, required) sort(unique(c(required,
   unlist(lapply(rows, names), use.names = FALSE))), method = "radix")
-external_write_tsv <- function(rows, fields, path) utils::write.table(
-  somatic_flat(rows, fields), path, sep = "\t", row.names = FALSE,
-  col.names = TRUE, quote = TRUE, qmethod = "double", na = "")
+external_write_tsv <- function(rows, fields, path) {
+  size <- 4096L
+  for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
+    end <- min(length(rows), start + size - 1L)
+    batch <- if (start > end) list() else rows[seq.int(start, end)]
+    utils::write.table(somatic_flat(batch, fields), path, sep = "\t", row.names = FALSE,
+      col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = "")
+  }
+}
 
-external_completed <- function(project) {
+external_export_files <- function() c("peptides.tsv", "pmhc_queries.tsv", "candidates.tsv",
+  "origins.tsv", "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv",
+  "candidate_origin_links.tsv", "annotations.json")
+
+external_completed <- function(project, snapshot = read_runtime_snapshot(project)) {
   if (!inherits(project, "neo_project") || is.null(project$path))
     external_error("INCOMPLETE_RUN", "Require an initialized neo_project")
   check_run_location(project$path, project$config)
   for (name in c("results", "cache")) if (!within_path(resolve_path(file.path(project$path, name)),
       resolve_path(project$path))) external_error("UNSAFE_PATH", "Derived artifact namespace escapes run")
-  snapshot <- read_runtime_snapshot(project)
   if (read_manifest(project$path)$status != "COMPLETED")
     external_error("INCOMPLETE_RUN", "External operations require a completed run")
   snapshot
 }
 
-external_graph <- function(project) {
-  snapshot <- external_completed(project)
+external_graph <- function(project, snapshot = read_runtime_snapshot(project),
+                           raw = input_evidence_read(project), include_core_peptides = TRUE) {
+  snapshot <- external_completed(project, snapshot)
+  parsed_core <- FALSE
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
     parts <- lapply(graphs, function(g) {
@@ -55,15 +66,21 @@ external_graph <- function(project) {
       source$candidates, lr$candidates)
     origins <- c(snapshot$peptide_origins, source$origins, lr$origins)
     events <- snapshot$events
-    peptide <- if (file.exists(peptide_stage_path(project))) readRDS(peptide_stage_path(project)) else NULL
-    annotations <- list(core_peptides = peptide$peptides, source = source, long_read = lr)
+    peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
+      readRDS(peptide_stage_path(project))$peptides else NULL
+    annotations <- list(core_peptides = peptide, source = source, long_read = lr)
+    # The report can share validated JSON records with the runtime snapshot.
+    # RDS sidecars still require the interoperability normalization.
+    parsed_core <- !include_core_peptides && is.null(source) && is.null(lr)
+    if (parsed_core && !is.null(priority)) candidates <- external_plain(candidates)
   }
-  graph <- external_merge_graph(candidates, origins, events, annotations)
-  graph$candidates <- input_display_rows(project,graph$candidates,graph$origins)
+  graph <- external_merge_graph(candidates, origins, events, annotations, normalize = !parsed_core)
+  graph$candidates <- input_display_rows(project,graph$candidates,graph$origins,raw)
   graph
 }
 
-external_merge_graph <- function(candidates, origins, events = list(), annotations = list()) {
+external_merge_graph <- function(candidates, origins, events = list(), annotations = list(),
+                                 normalize = TRUE) {
   # An ID shared by extensions denotes the same candidate with more origins.
   ids <- vapply(candidates, `[[`, "", "candidate_id")
   candidate_index <- external_group_index(ids)
@@ -90,8 +107,9 @@ external_merge_graph <- function(candidates, origins, events = list(), annotatio
       external_error("MISSING_ORIGIN", paste(c$candidate_id, id))
     list(candidate_id = c$candidate_id, origin_id = id, sample_id = c$sample_id)
   })), recursive = FALSE)
-  external_plain(list(candidates = merged, origins = origins, links = links,
-    events = external_sort(events, "event_id"), annotations = annotations))
+  graph <- list(candidates = merged, origins = origins, links = links,
+    events = external_sort(events, "event_id"), annotations = annotations)
+  if (normalize) external_plain(graph) else graph
 }
 
 external_records <- function(root, files) lapply(files, function(f)
@@ -120,8 +138,7 @@ external_verify_files <- function(root, records) {
   invisible(TRUE)
 }
 
-external_bundle_read <- function(project, root) {
-  external_completed(project)
+external_bundle_metadata <- function(project, root) {
   meta <- jsonlite::read_json(file.path(root, "manifest.json"))
   if (!identical(meta$schema_version, external_version()) ||
       !identical(meta$run_id, project$run_id) ||
@@ -131,13 +148,25 @@ external_bundle_read <- function(project, root) {
   identity <- meta; identity$bundle_id <- NULL
   if (!identical(meta$bundle_id, infra_hash(identity)))
     external_error("INTEGRITY_FAILURE", "Bundle envelope mismatch")
+  if (!identical(vapply(meta$files, `[[`, "", "file"), external_export_files()))
+    external_error("INTEGRITY_FAILURE", "Incomplete export file inventory")
   external_verify_files(root, meta$files)
+  meta
+}
+
+external_bundle_read <- function(project, root) {
+  external_completed(project)
+  meta <- external_bundle_metadata(project, root)
   graph <- jsonlite::read_json(file.path(root, "annotations.json"))
   list(path = resolve_path(root), manifest = meta, graph = graph)
 }
 
 neo_export_bundle <- function(project, dir = NULL) {
-  graph <- external_graph(project)
+  export_bundle(project, dir)
+}
+
+export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(project),
+                          return_graph = TRUE) {
   if (is.null(dir)) dir <- file.path(project$path, "results", "export_bundle")
   dir <- resolve_path(dir)
   # Export may be copied outside runs, but never overwrite or overlap originals.
@@ -147,12 +176,16 @@ neo_export_bundle <- function(project, dir = NULL) {
   if (any(vapply(forbidden, function(p) within_path(dir, resolve_path(p)) ||
       within_path(resolve_path(p), dir), TRUE))) external_error("UNSAFE_PATH", "Export overlaps source inputs")
   if (file.exists(file.path(dir, "manifest.json"))) {
-    out <- external_bundle_read(project, dir)
-    if (!identical(infra_hash(out$graph), infra_hash(graph)))
+    meta <- external_bundle_metadata(project, dir)
+    if (!return_graph) return(invisible(meta))
+    graph <- external_graph(project, snapshot)
+    saved <- jsonlite::read_json(file.path(dir, "annotations.json"))
+    if (!identical(saved, graph) && !identical(infra_hash(saved), infra_hash(graph)))
       external_error("BUNDLE_MISMATCH", "Persisted annotation graph changed")
-    return(structure(out, class = "neo_export_bundle"))
+    return(structure(list(path = dir, manifest = meta, graph = saved), class = "neo_export_bundle"))
   }
   if (file.exists(dir)) external_error("EXPORT_EXISTS", "Refusing an existing incomplete export target")
+  graph <- external_graph(project, snapshot)
   dir.create(dirname(dir), recursive = TRUE, showWarnings = FALSE)
   tmp <- tempfile(".export-", tmpdir = dirname(dir))
   if (!dir.create(tmp)) stop("Could not create export staging directory")
@@ -193,8 +226,6 @@ neo_export_bundle <- function(project, dir = NULL) {
   external_write_tsv(long_read_events,
     external_fields(long_read_events, "long_read_source_event_id"), file.path(tmp, "long_read_events.tsv"))
   atomic_json(graph, file.path(tmp, "annotations.json"))
-  files <- c("peptides.tsv", "pmhc_queries.tsv", "candidates.tsv", "origins.tsv",
-    "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv", "candidate_origin_links.tsv", "annotations.json")
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",
     package_version = as.character(utils::packageVersion("Neoantimon2")),
     run_id = project$run_id, analysis_id = project$analysis_id,
@@ -202,9 +233,13 @@ neo_export_bundle <- function(project, dir = NULL) {
     query_semantics = "literal-AA20+U; exact canonical mhc_key; no normalization",
     coverage = "core/source/long-read; extension events and provenance in annotations.json",
     unsupported_presenter_queries = length(query_status) - sum(eligible),
-    files = external_records(tmp, files))
+    files = external_records(tmp, external_export_files()))
   meta$bundle_id <- infra_hash(meta)
   atomic_json(meta, file.path(tmp, "manifest.json"))
+  external_bundle_metadata(project, tmp)
   if (!file.rename(tmp, dir)) stop("Could not atomically store export")
-  structure(external_bundle_read(project, dir), class = "neo_export_bundle")
+  if (!return_graph) return(invisible(meta))
+  rm(graph)
+  structure(list(path = dir, manifest = meta,
+    graph = jsonlite::read_json(file.path(dir, "annotations.json"))), class = "neo_export_bundle")
 }

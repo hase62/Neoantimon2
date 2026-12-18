@@ -82,7 +82,7 @@ schema_index_rows <- function(index, value) {
   Filter(function(row) identical(row[[index$field]], value), rows)
 }
 
-validate_table <- function(rows, name, contract = schema_contract()) {
+validate_table <- function(rows, name, contract = schema_contract(), progress = NULL) {
   def <- contract$tables[[name]]
   if (is.null(def)) stop("Unknown table")
   if (is.data.frame(rows)) {
@@ -98,6 +98,7 @@ validate_table <- function(rows, name, contract = schema_contract()) {
     row <- rows[[i]]
     validate_record(row, def, contract, paste0(name, "[", i, "]"))
     keys[[i]] <- canonical_bytes(unname(row[primary]))
+    if (!is.null(progress) && i %% 16384L == 0L) progress(name, i)
   }
   if (anyDuplicated(keys)) stop(name, ": duplicate primary key")
   invisible(TRUE)

@@ -293,8 +293,9 @@ prediction_stage_run <- function(project, peptide_result, events = list()) {
     tryCatch({
       result <- predictor_run(prepared,predictor_artifact_root(project),options,
         run_id = run_id, progress = progress)
-      checkpoint_update(project,step,"COMPLETED",fp,
-        output_records=list(predictor_output_record(project,run_id)))
+      progress("prediction_finalize", checkpoint_update(project,step,"COMPLETED",fp,
+        output_records=list(predictor_output_record(project,run_id))),
+        list(run_id = run_id, measurements = length(result$evidence), statuses = length(result$statuses)))
       out[[run_id]] <- result
     },error=function(e) {
       checkpoint_update(project,step,"FAILED",fp,error=list(code="PREDICTOR_ADAPTER_FAILED"))

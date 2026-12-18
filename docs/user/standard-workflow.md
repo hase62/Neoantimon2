@@ -516,6 +516,50 @@ Unobserved sequence and non-SNP differences limit interpretation of a
 negative result. Normal-germline inputs and patient comparison artifacts
 belong in the private run directory.
 
+## Recover a report from saved predictions
+
+If prediction checkpointing finished and reporting stopped, retain the work
+directory, input files, indexes, reference files, model installation and logs.
+For an earlier checkout, keep the original work directory untouched and use a
+private, writable copy of its `project/` in a new work directory. Use an
+ordinary copy or copy-on-write filesystem clone. Use the original input and
+reference paths and explicitly declare the original installed predictor and
+model paths in the new YAML. Preserve the sample bindings, policy, options and
+SHA-256 configuration. Wait for the original writer to exit before copying.
+
+```sh
+export NEO_WORKFLOW_PROGRESS=1
+scripts/neoantimon2 resume-report "$recovery_config"
+scripts/neoantimon2 reopen "$recovery_config"
+```
+
+Check the exit status of each command. Report recovery verifies the sealed
+checkpoints, input/index and reference identities, and the saved predictor
+request, executable and model checksums. It checks the raw prediction and
+query-input files. Recovery uses the saved molecular and prediction outputs
+without rerunning input audit, reconstruction, peptide generation or the
+predictor. If the runtime snapshot was interrupted, the saved phase, peptide
+and source-evidence checkpoints are required. A missing or incompatible stage
+requires diagnosis before resuming.
+
+Recovery publishes the standard tables atomically and verifies them against
+the report manifest. An existing report is verified in place. To regenerate
+a damaged report, preserve it separately and use a fresh recovery directory.
+A storage or integrity failure exits 3. Saved partial prediction still exits
+4 after report recovery. Check `status-resume-report.json` and an independent
+`status-reopen.json` for the report ID, candidate and Origin counts, prediction
+coverage and verification states.
+
+Progress logs distinguish prediction checkpointing, stored-result decoding and
+validation, report assembly, single-table TSV serialization, checksums, manifest and CLI
+completion. On Linux the process peak RSS in the progress log is cumulative
+for R; use GNU `time -v` around each CLI process and scheduler accounting for
+job-level resource measurements. The snapshot decoder and TSV encoder batch
+the serialized work. The CLI releases each table after writing it to the private
+staging directory. Complete reporting and explicit R table requests still
+hold decoded records and indexes in memory, so the required memory scales
+with the data and annotation scope.
+
 ## Read the output
 
 The work directory contains `project/`, the `report/` TSV tables and hash
