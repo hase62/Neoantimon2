@@ -45,6 +45,7 @@ external_completed <- function(project, snapshot = read_runtime_snapshot(project
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
                            raw = input_evidence_read(project), include_core_peptides = TRUE) {
   snapshot <- external_completed(project, snapshot)
+  parsed_core <- FALSE
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
     parts <- lapply(graphs, function(g) {
@@ -68,13 +69,18 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
       readRDS(peptide_stage_path(project))$peptides else NULL
     annotations <- list(core_peptides = peptide, source = source, long_read = lr)
+    # The report can share validated JSON records with the runtime snapshot.
+    # RDS sidecars still require the interoperability normalization.
+    parsed_core <- !include_core_peptides && is.null(source) && is.null(lr)
+    if (parsed_core && !is.null(priority)) candidates <- external_plain(candidates)
   }
-  graph <- external_merge_graph(candidates, origins, events, annotations)
+  graph <- external_merge_graph(candidates, origins, events, annotations, normalize = !parsed_core)
   graph$candidates <- input_display_rows(project,graph$candidates,graph$origins,raw)
   graph
 }
 
-external_merge_graph <- function(candidates, origins, events = list(), annotations = list()) {
+external_merge_graph <- function(candidates, origins, events = list(), annotations = list(),
+                                 normalize = TRUE) {
   # An ID shared by extensions denotes the same candidate with more origins.
   ids <- vapply(candidates, `[[`, "", "candidate_id")
   candidate_index <- external_group_index(ids)
@@ -101,8 +107,9 @@ external_merge_graph <- function(candidates, origins, events = list(), annotatio
       external_error("MISSING_ORIGIN", paste(c$candidate_id, id))
     list(candidate_id = c$candidate_id, origin_id = id, sample_id = c$sample_id)
   })), recursive = FALSE)
-  external_plain(list(candidates = merged, origins = origins, links = links,
-    events = external_sort(events, "event_id"), annotations = annotations))
+  graph <- list(candidates = merged, origins = origins, links = links,
+    events = external_sort(events, "event_id"), annotations = annotations)
+  if (normalize) external_plain(graph) else graph
 }
 
 external_records <- function(root, files) lapply(files, function(f)

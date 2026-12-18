@@ -511,7 +511,13 @@ tryCatch({
     quit(status = exit_code)
   } else {
     phase <- "EXECUTION_FAILED"
-    project <- neo_project(path = project_path)
+    # Bind the copy's run root without changing the saved scientific or
+    # resource declarations. Their original identities still have to verify.
+    saved <- internal("read_manifest")(project_path)$config
+    saved$paths$run_root <- work
+    config <- do.call(neo_config, c(internal("native_allo_restore_pinned_config")(saved),
+      list(env = character())))
+    project <- neo_project(path = project_path, config = config)
     if (retry) {
       providers <- provider_requests()
       requested <- internal("predictor_policy")(lapply(providers, `[[`, "request"))

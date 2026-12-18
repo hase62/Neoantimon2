@@ -36,3 +36,33 @@ test_that("CLI report serialization retains the public table bytes and columns",
     expect_identical(left[names(left) != "file"], right[names(right) != "file"])
   }
 })
+
+test_that("report recovery finalizes a failed snapshot from verified scientific checkpoints", {
+  e <- new.env()
+  sys.source(system.file("examples", "first-real-run.R", package = "Neoantimon2"), envir = e)
+  fixture <- e$first_real_run_example(tempfile("recovery-"))
+  p <- neo_run(do.call(neo_project, fixture))
+  read <- Neoantimon2:::read_manifest
+  manifest <- read(p$path)
+  expected <- neo_results(p)
+  stage <- which(vapply(manifest$checkpoints, function(cp) cp$step_id == "pipeline", TRUE))
+  manifest$status <- "FAILED"
+  manifest$checkpoints[[stage]]$status <- "FAILED"
+  manifest$checkpoints[[stage]]$output_records <- list()
+  manifest$checkpoints[[stage]]$error <- list(code = "PIPELINE_FAILED")
+  Neoantimon2:::write_manifest(manifest, p$path)
+  expect_true(file.rename(Neoantimon2:::runtime_snapshot_path(p), tempfile()))
+  finish <- function(project, snapshot, runs) {
+    expect_length(runs, 0L)
+    Neoantimon2:::results_from_snapshot(project, snapshot)
+  }
+  expect_identical(Neoantimon2:::resume_report_pipeline(p, list(), finish), expected)
+  checkpoints <- read(p$path)$checkpoints
+  expect_identical(checkpoints[-stage], manifest$checkpoints[-stage])
+  expect_identical(read(p$path)$status, "COMPLETED")
+  expect_error(Neoantimon2:::with_pipeline_writer(p, function()
+    Neoantimon2:::resume_report_pipeline(p, list(), finish)), "locked")
+  target <- Neoantimon2:::input_evidence_path(p)
+  cat("damaged", file = target, append = TRUE)
+  expect_error(Neoantimon2:::resume_report_pipeline(p, list(), finish), "checksum")
+})
