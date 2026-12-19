@@ -25,7 +25,8 @@ event_reference_fetch <- function(reference, contig, start, end) {
     (p - 1) %% r$line_bases
   seek(reference$con, byte(start), origin = "start")
   raw <- readBin(reference$con, "raw", n = as.integer(byte(end) - byte(start) + 1))
-  seq <- gsub("[\r\n]", "", rawToChar(raw))
+  seq <- gsub("\n", "", rawToChar(raw), fixed = TRUE)
+  if (grepl("\r", seq, fixed = TRUE)) seq <- gsub("\r", "", seq, fixed = TRUE)
   if (nchar(seq, type = "bytes") != end - start + 1)
     stop("FAI seek returned incorrect sequence length")
   toupper(seq)

@@ -35,7 +35,7 @@ test_that("multi-base germline REF uses a reference page or a checked boundary r
   records <- paste("chrT", positions, "record", ref, alt, ".", "PASS", ".", "GT", "0/1", sep = "\t")
   rows <- vcf_robust_parse(vcf_robust_write(records, sample = "S1"), "germline_vcf",
     audit = audit, fasta = fasta)
-  expect_identical(vapply(rows, `[[`, "", "pos"), as.character(positions))
+  expect_identical(vapply(rows, `[[`, 0L, "pos"), positions)
   expect_identical(vapply(rows, `[[`, "", "ref"), ref)
   expect_identical(vapply(rows, `[[`, "", "alt"), alt)
   expect_equal(audit$vcf$summary$profile$multibase_ref_records, 4)
@@ -46,6 +46,20 @@ test_that("multi-base germline REF uses a reference page or a checked boundary r
       sep = "\t")
     expect_error(vcf_robust_parse(vcf_robust_write(bad, sample = "S1"), "germline_vcf", fasta = fasta),
       paste0("REF mismatch.*input vcf at line ", i + 2L))
+  }
+})
+
+test_that("FAI reads retain sequence across CRLF and LF line breaks", {
+  for (ending in c("\r\n", "\n")) {
+    fasta <- tempfile()
+    text <- paste(c(">r", "acgt", "Nacg", "TT", ""), collapse = ending)
+    writeBin(charToRaw(text), fasta)
+    con <- file(fasta, "rb")
+    fai <- data.frame(contig = "r", length = 10L, offset = 2L + nchar(ending),
+      line_bases = 4L, line_width = 4L + nchar(ending))
+    observed <- Neoantimon2:::event_reference_fetch(list(fai = fai, con = con), "r", 3L, 9L)
+    close(con)
+    expect_identical(observed, "GTNACGT")
   }
 })
 
