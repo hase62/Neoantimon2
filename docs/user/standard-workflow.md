@@ -590,6 +590,34 @@ sample/HLA bindings and BND diagnostics. Use the CLI error when a configuration
 fails before the work directory can be created. Unresolved BND observations
 remain in the report even if they yield no peptide.
 
+### Store the standard report as compressed TSV
+
+The default report still uses the original `.tsv` filenames, columns and
+values. To store the same tables compressed, set this in the workflow YAML
+for a new report.
+
+```yaml
+report:
+  format: tsv-gzip
+```
+
+Keep the same setting for `run`, `resume-report`, and `reopen`. Each table
+is written directly as `.tsv.gz` in the staging directory and published
+atomically with `manifest.json`. The manifest declares the
+`result-report-storage-1.0.0` storage format and records each stored file's
+bytes and SHA-256. The table schema, row order, Origin links and score precision
+are the same after decompression. The choice only affects the standard report.
+The project checkpoints and the `external-export-1.0.0` interoperability
+bundle retain their original formats.
+
+To view or move an individual uncompressed table, decompress to a separate
+location with `gzip -dc -- /path/to/report/pmhc_candidates.tsv.gz`. For a
+complete uncompressed bundle with a matching manifest, open the project in R
+and use `neo_report_bundle(project, dir = "/new/path", format = "tsv")`.
+The R API also accepts `format = "tsv-gzip"` for a new report directory.
+Use a fresh location to change formats. `reopen` verifies the existing report
+and rejects a storage setting that differs from its manifest.
+
 ## Paired breakends
 
 Use `somatic_sv_vcf` for SAVANA or Severus 1.5/1.7 somatic paired BNDs. It can be the only

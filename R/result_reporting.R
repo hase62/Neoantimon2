@@ -1,5 +1,27 @@
 # Optional reporting projection only. Biological/scoring identity is never changed.
 report_version <- function() "result-report-0.1.0"
+report_format <- function(format) {
+  if (is.null(format)) return("tsv")
+  scalar_text(format, "report.format")
+  if (!format %in% c("tsv", "tsv-gzip")) stop("report.format must be tsv or tsv-gzip")
+  format
+}
+
+report_storage <- function(format) {
+  if (format == "tsv-gzip")
+    list(schema_version = "result-report-storage-1.0.0", format = format, compression_level = 1L)
+}
+
+report_check_storage <- function(manifest, format) {
+  if (!identical(manifest$storage, report_storage(format)))
+    stop("Report storage format mismatch; use the original report.format or a new output directory")
+  extension <- if (format == "tsv-gzip") ".tsv.gz" else ".tsv"
+  if (!length(manifest$tables) || any(!endsWith(vapply(manifest$tables, `[[`, "", "file"), extension)))
+    stop("Report storage inventory mismatch")
+}
+
+report_table_path <- function(dir, name, format)
+  file.path(dir, paste0(name, if (format == "tsv-gzip") ".tsv.gz" else ".tsv"))
 report_chars <- function(x) unique(as.character(unlist(x, use.names = FALSE)))
 # Explicit 17-digit finite-double encoding supports round-trip TSV/list JSON.
 # The original upstream decimal score string is retained separately, unchanged.
@@ -616,7 +638,7 @@ report_sort_table <- function(name, data) {
   data
 }
 
-report_write_table <- function(x, path) {
+report_write_table <- function(x, path, format = "tsv") {
   encode <- function(col) {
     if (inherits(col, "neo_report_raw_column")) return(vapply(col, function(v)
       if (is.null(v)) NA_character_ else report_json(v[[1L]]), ""))
@@ -632,6 +654,11 @@ report_write_table <- function(x, path) {
   size <- 4096L
   started <- proc.time()
   progress <- getOption("Neoantimon2.report_progress")
+  output <- path
+  if (format == "tsv-gzip") {
+    output <- gzfile(path, "wb", compression = report_storage(format)$compression_level)
+    on.exit(if (inherits(output, "connection")) try(close(output), silent = TRUE))
+  }
   # Subset each column without dropping the lazy JSON representation.
   starts <- seq.int(1L, max(1L, nrow(x)), by = size)
   for (start in starts) {
@@ -645,11 +672,17 @@ report_write_table <- function(x, path) {
     }), detail)
     report_measure("report_tsv_write", {
       flat <- as.data.frame(enc,check.names=FALSE,stringsAsFactors=FALSE)
-      utils::write.table(flat,path,sep="\t",quote=TRUE,qmethod="double",row.names=FALSE,na="",
+      utils::write.table(flat,output,sep="\t",quote=TRUE,qmethod="double",row.names=FALSE,na="",
         append = start > 1L, col.names = start == 1L)
     }, detail)
     run_progress(progress, "report_serialization", "UPDATE", started,
       c(detail, list(bytes = unname(file.info(path)$size))))
+  }
+  if (format == "tsv-gzip") {
+    report_measure("report_tsv_close",
+      withCallingHandlers(close(output), warning = function(w) stop(conditionMessage(w))),
+      list(table = basename(path), rows = nrow(x)))
+    output <- path
   }
   detail <- list(table = basename(path), rows = nrow(x))
   sha <- report_measure("report_table_hash", external_sha(path), detail)
@@ -675,12 +708,15 @@ report_write_table <- function(x, path) {
 #'   separately. Long predictions always retain every selected-analysis record.
 #' @param reference,endpoint,assay Optional explicit experimental reference and
 #'   exact evidence scope, or reuse the reference already supplied in yield_plan.
+#' @param format File storage format. `"tsv"` preserves the default output;
+#'   `"tsv-gzip"` writes reversible gzip-compressed TSV files and requires `dir`.
 #' @return A neo_report_bundle list with tables, versioned manifest and optional path.
 #' @export
 neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id = NULL,
-    yield_plan = NULL, external_channels = NULL, reference = NULL, endpoint = NULL, assay = NULL) {
+    yield_plan = NULL, external_channels = NULL, reference = NULL, endpoint = NULL, assay = NULL,
+    format = "tsv") {
   report_bundle(project, dir, analyses, candidate_id, yield_plan, external_channels,
-    reference, endpoint, assay)
+    reference, endpoint, assay, format = format)
 }
 
 report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id = NULL,
@@ -689,7 +725,9 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     raw = report_measure("report_read_evidence", input_evidence_read(project)),
     native = report_measure("report_read_native", results_from_snapshot(project, snapshot, raw = raw)),
     runs = report_measure("report_read_predictions", somatic_prediction_runs(project)),
-    return_tables = TRUE) {
+    return_tables = TRUE, format = "tsv") {
+  format <- report_format(format)
+  if (is.null(dir) && format != "tsv") stop("A target is required for a compressed report")
   if(longitudinal_aggregate(project))stop("Report underlying longitudinal sample projects individually; aggregate export is not supported in result-report-0.1.0")
   if (!return_tables && is.null(dir)) stop("A target is required for a streamed report")
   if (!is.null(dir)) {
@@ -709,7 +747,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   emit_table <- if (return_tables) function(name, table) table else function(name, table) {
     table <- report_measure("report_frame", table, list(table = name))
     table <- report_measure("report_sort", report_sort_table(name, table), list(table = name))
-    report_write_table(table, file.path(tmp, paste0(name, ".tsv")))
+    report_write_table(table, report_table_path(tmp, name, format), format)
   }
   graph<-report_measure("report_read_graph",
     external_graph(project, snapshot, raw, include_core_peptides = FALSE))
@@ -782,14 +820,17 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     tables
   })
   if (is.null(dir)) return(structure(list(tables=out$tables,manifest=manifest,path=NULL),class="neo_report_bundle"))
+  if (format != "tsv") manifest$storage <- report_storage(format)
   manifest$tables <- if (!return_tables) unname(out$tables) else
-    lapply(names(out$tables), function(n) report_write_table(out$tables[[n]], file.path(tmp, paste0(n, ".tsv"))))
+    lapply(names(out$tables), function(n)
+      report_write_table(out$tables[[n]], report_table_path(tmp, n, format), format))
   report_measure("report_manifest", {
     manifest$report_id<-paste0("report-bundle:",report_hash(manifest))
     writeLines(report_json(manifest),file.path(tmp,"manifest.json"),useBytes=TRUE)
     jsonlite::read_json(file.path(tmp,"manifest.json"))
   })
   report_measure("report_verify_hashes", {
+    report_check_storage(manifest, format)
     for(t in manifest$tables)if(!identical(external_sha(file.path(tmp,t$file)),t$sha256))stop("Reporting integrity failure")
   })
   if(!file.rename(tmp,target))stop("Cannot store report atomically")

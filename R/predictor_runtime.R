@@ -1,12 +1,12 @@
 predictor_model_identity <- function(path) {
   if (is.null(path) || !dir.exists(path)) return(NULL)
   path <- normalizePath(path, mustWork = TRUE)
-  files <- sort(list.files(path, recursive = TRUE, full.names = TRUE,
-    all.files = TRUE, no.. = TRUE), method = "radix")
-  files <- files[!dir.exists(files)]
-  list(path = normalizePath(path, mustWork = TRUE), files = lapply(files, function(f)
+  files <- predictor_check_measure("predictor_model_inventory",
+    sort(list.files(path, recursive = TRUE, full.names = TRUE,
+      all.files = TRUE, no.. = TRUE, include.dirs = FALSE), method = "radix"))
+  list(path = path, files = predictor_check_measure("predictor_model_file_sha256", lapply(files, function(f)
     list(relative_path = substring(f,nchar(path)+2L), sha256 = digest::digest(
-      file=f,algo="sha256",serialize=FALSE))))
+      file=f,algo="sha256",serialize=FALSE)))))
 }
 
 predictor_run_identity <- function(prepared, options = list()) {
@@ -261,6 +261,8 @@ prediction_stage_run <- function(project, peptide_result, events = list()) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
   path <- run_progress_path(project)
+  old_options <- options(Neoantimon2.predictor_progress = path)
+  on.exit(options(old_options), add = TRUE)
   progress <- function(stage, code, detail = list())
     run_progress_stage(project, stage, code, path, detail)
   capabilities <- new.env(hash = TRUE, parent = emptyenv())

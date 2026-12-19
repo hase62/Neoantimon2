@@ -50,15 +50,20 @@ validate_value <- function(x, f, contract, path) {
   invisible(TRUE)
 }
 
-validate_record <- function(row, def, contract, path = "record") {
-  if (!is.list(row) || (length(row) && is.null(names(row))) || anyDuplicated(names(row)))
+validate_record <- function(row, def, contract, path = "record",
+                            allowed = vapply(def$fields, `[[`, "", "name")) {
+  fields <- names(row)
+  if (!is.list(row) || (length(row) && is.null(fields)) || anyDuplicated(fields))
     stop(path, ": expected unique named record")
-  allowed <- vapply(def$fields, `[[`, "", "name")
-  if (length(setdiff(names(row), allowed))) stop(path, ": unknown fields: ", paste(setdiff(names(row), allowed), collapse = ", "))
-  for (f in def$fields) {
-    if (!f$name %in% names(row)) {
+  found <- match(fields, allowed)
+  if (anyNA(found)) stop(path, ": unknown fields: ", paste(fields[is.na(found)], collapse = ", "))
+  positions <- match(seq_along(allowed), found)
+  for (i in seq_along(positions)) {
+    f <- def$fields[[i]]
+    position <- positions[[i]]
+    if (is.na(position)) {
       if (isTRUE(f$required)) stop(path, ": required field ", f$name)
-    } else validate_value(row[[f$name]], f, contract, paste0(path, ".", f$name))
+    } else validate_value(row[[position]], f, contract, paste0(path, ".", f$name))
   }
   invisible(TRUE)
 }
@@ -85,10 +90,11 @@ schema_index_rows <- function(index, value) {
 validate_table <- function(rows, name, contract = schema_contract(), progress = NULL) {
   def <- contract$tables[[name]]
   if (is.null(def)) stop("Unknown table")
+  allowed <- vapply(def$fields, `[[`, "", "name")
   if (is.data.frame(rows)) {
     required <- vapply(Filter(function(f) isTRUE(f$required), def$fields), `[[`, "", "name")
     if (length(setdiff(required, names(rows)))) stop("Missing required columns")
-    if (length(setdiff(names(rows), vapply(def$fields, `[[`, "", "name")))) stop("Unknown columns")
+    if (length(setdiff(names(rows), allowed))) stop("Unknown columns")
     rows <- lapply(seq_len(nrow(rows)), function(i) lapply(rows, function(col) col[[i]]))
   }
   if (!is.list(rows) || !is.null(names(rows))) stop("Table must be array of records")
@@ -96,7 +102,7 @@ validate_table <- function(rows, name, contract = schema_contract(), progress = 
   primary <- unlist(def$primary_key, use.names = FALSE)
   for (i in seq_along(rows)) {
     row <- rows[[i]]
-    validate_record(row, def, contract, paste0(name, "[", i, "]"))
+    validate_record(row, def, contract, paste0(name, "[", i, "]"), allowed)
     keys[[i]] <- canonical_bytes(unname(row[primary]))
     if (!is.null(progress) && i %% 16384L == 0L) progress(name, i)
   }

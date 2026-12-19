@@ -27,17 +27,19 @@ setup_predictor_capability <- function(provider,executable,model_path,timeout) {
   spec <- predictor_registry()[[provider]]
   path <- setup_executable(executable,spec$executable)
   if(is.null(path)) return(list(available=FALSE,availability_status='predictor_unavailable',executable_path=NULL))
-  probe <- setup_command(path,if(provider=='mhcflurry') '--version' else '-h',timeout)
+  probe <- predictor_check_measure("predictor_help_probe",
+    setup_command(path,if(provider=='mhcflurry') '--version' else '-h',timeout))
   version <- predictor_version_from_text(probe$output,provider)
-  version <- predictor_resolve_dtu_version(provider, path, model_path, version, timeout)
-  identity <- predictor_model_identity(model_path)
+  version <- predictor_check_measure("predictor_version_resolution",
+    predictor_resolve_dtu_version(provider, path, model_path, version, timeout))
+  identity <- predictor_check_measure("predictor_model_checksum", predictor_model_identity(model_path))
   model_ok <- !spec$requires_models || (!is.null(identity) && length(identity$files)>0L)
   # Some vendor help commands return nonzero after printing their version.
   # Retain that diagnostic without treating version discovery as a smoke pass.
   reason <- if(probe$status!=0L && is.null(version)) 'execution_probe_failed' else if(is.null(version)) 'version_unresolved' else
     if(!predictor_version_supported(provider,version)) 'unsupported_version' else if(!model_ok) 'model_unavailable' else 'available'
   c(spec,list(available=reason=='available',availability_status=reason,executable_path=path,
-    executable_checksum=setup_sha(path),predictor_version=version,
+    executable_checksum=predictor_check_measure("predictor_executable_checksum", setup_sha(path)),predictor_version=version,
     version_status=if(is.null(version)) 'unknown' else 'detected',model_identity=identity,
     model_version=NULL,model_version_status='unknown',adapter_version=predictor_adapter_version(),
     probe_exit_status=probe$status,probe_output=probe$output))
@@ -85,7 +87,7 @@ neo_check_predictors <- function(config=NULL,providers=NULL,python=NULL,smoke_te
     if(provider=='mhcflurry' && !is.null(cap$executable_path)) {
       interpreter <- if(!is.null(python)) setup_executable(python) else setup_shebang(cap$executable_path)
       if(!is.null(interpreter) && !grepl('^python[0-9.]*([.]exe)?$',basename(interpreter))) interpreter <- NULL
-      runtime <- setup_python_probe(interpreter,timeout)
+      runtime <- predictor_check_measure("predictor_python_probe", setup_python_probe(interpreter,timeout))
       if(!isTRUE(runtime$success) && cap$available) {
         cap$available <- FALSE;cap$availability_status <- runtime$status
       }
@@ -96,7 +98,7 @@ neo_check_predictors <- function(config=NULL,providers=NULL,python=NULL,smoke_te
     }
     smoke <- list(status='NOT_RUN',success=NA)
     if(smoke_test && isTRUE(cap$available)) smoke <- tryCatch(
-      setup_predictor_smoke(provider,cap,request,run_root,timeout),
+      predictor_check_measure("predictor_smoke", setup_predictor_smoke(provider,cap,request,run_root,timeout)),
       error=function(e)list(status='FAILED',success=FALSE,message=conditionMessage(e)))
     list(provider=provider,task=request$task,capability=cap,python=runtime,smoke_test=smoke,
       status=if(!isTRUE(cap$available)) cap$availability_status else if(smoke$status=='FAILED') 'SMOKE_FAILED' else

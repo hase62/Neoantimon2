@@ -132,6 +132,7 @@ assembly-compatible reference resources. With the R API, configure them with
 Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
 for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.5/1.7.
 For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).
+For large runs, the [compressed TSV report](docs/user/standard-workflow.md#store-the-standard-report-as-compressed-tsv) is available through the YAML.
 The original VCF stays bound to the run and the source ledger records each decision.
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)
 before WGS enumeration when the analysis only uses Class I or Class II.
