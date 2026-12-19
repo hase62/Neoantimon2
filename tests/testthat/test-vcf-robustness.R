@@ -8,18 +8,46 @@ vcf_robust_write <- function(rows = 'chrT\t2\t.\tA\tC\t.\tPASS\t.',
   writeLines(c('##fileformat=VCFv4.2', meta, header, rows), path)
   path
 }
-vcf_robust_parse <- function(path, role = 'somatic_vcf', sample = 'S1', audit = NULL) {
+vcf_robust_parse <- function(path, role = 'somatic_vcf', sample = 'S1', audit = NULL,
+                             fasta = vcf_robust_path('reference.fa')) {
   cfg <- neo_config(env = character(), paths = list(run_root = tempfile('vcf-runs-')),
     scientific = list(genome_assembly = 'GRCh38.p14'))
   p <- neo_project(samples = data.frame(sample_id = sample, patient_id = 'P1'), config = cfg,
     inputs = list(list(input_id = 'vcf', input_role = role, sample_id = sample, path = normalizePath(path, mustWork = TRUE))))
-  fai <- read.delim(vcf_robust_path('reference.fa.fai'), header = FALSE,
+  fai <- read.delim(paste0(fasta, '.fai'), header = FALSE,
     col.names = c('contig','length','offset','line_bases','line_width'))
-  con <- file(vcf_robust_path('reference.fa'), 'rb'); on.exit(close(con))
+  con <- file(fasta, 'rb'); on.exit(close(con))
   ref <- list(con = con, fai = fai, assembly = 'GRCh38.p14')
   Neoantimon2:::event_parse_vcf(p, p$inputs[[1L]], ref, audit)
 }
 vcf_robust_source <- function(row) row$event_details_json$source_records[[1L]]
+
+test_that("multi-base germline REF uses a reference page or a checked boundary read", {
+  fasta <- tempfile(fileext = ".fa")
+  sequence <- strrep("ACGT", 16386L)
+  writeLines(c(">chrT", sequence), fasta)
+  writeLines(paste("chrT", nchar(sequence), 6L, nchar(sequence), nchar(sequence) + 1L,
+    sep = "\t"), paste0(fasta, ".fai"))
+  positions <- c(10L, 12L, 65536L, 65537L)
+  ref <- c("CG", "TA", "TA", "AC")
+  alt <- c("TT", "CC", "CG", "TT")
+  audit <- new.env()
+  records <- paste("chrT", positions, "record", ref, alt, ".", "PASS", ".", "GT", "0/1", sep = "\t")
+  rows <- vcf_robust_parse(vcf_robust_write(records, sample = "S1"), "germline_vcf",
+    audit = audit, fasta = fasta)
+  expect_identical(vapply(rows, `[[`, "", "pos"), as.character(positions))
+  expect_identical(vapply(rows, `[[`, "", "ref"), ref)
+  expect_identical(vapply(rows, `[[`, "", "alt"), alt)
+  expect_equal(audit$vcf$summary$profile$multibase_ref_records, 4)
+  expect_equal(audit$vcf$summary$profile$ref_validation_reads, 3)
+  for (i in c(2L, 3L)) {
+    bad <- records
+    bad[[i]] <- paste("chrT", positions[[i]], "record", "GG", alt[[i]], ".", "PASS", ".", "GT", "0/1",
+      sep = "\t")
+    expect_error(vcf_robust_parse(vcf_robust_write(bad, sample = "S1"), "germline_vcf", fasta = fasta),
+      paste0("REF mismatch.*input vcf at line ", i + 2L))
+  }
+})
 
 test_that('VCF component tests assert hand-derived boundary and normalization alleles', {
   # The final base is read independently from the committed hand-authored FASTA.

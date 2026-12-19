@@ -62,6 +62,10 @@ predictor_version_supported <- function(provider, version) {
       startsWith(version,"4.3") else startsWith(version,"2.")
 }
 
+predictor_check_measure <- function(stage, code) {
+  run_progress_stage(NULL, stage, code, path = getOption("Neoantimon2.predictor_progress"))
+}
+
 predictor_capability <- function(provider, executable = NULL, model_path = NULL) {
   spec <- predictor_registry()[[provider]]
   if (is.null(spec)) stop("Unknown predictor adapter")
@@ -76,17 +80,19 @@ predictor_capability <- function(provider, executable = NULL, model_path = NULL)
   if (!is.null(path)) path <- normalizePath(path, mustWork = TRUE)
   # Installed binaries can still lack a runnable model/resource. No model is
   # inferred from the adapter declaration or from a package version.
-  model_identity <- predictor_model_identity(model_path)
+  model_identity <- predictor_check_measure("predictor_model_checksum", predictor_model_identity(model_path))
   model_ok <- !spec$requires_models || (!is.null(model_identity) &&
     length(model_identity$files)>0L)
   version <- NULL
   if (!is.null(path)) {
     flag <- if (provider == "mhcflurry") "--version" else "-h"
-    output <- tryCatch(suppressWarnings(system2(path, flag, stdout = TRUE, stderr = TRUE)),
-      error = function(e) character())
+    output <- predictor_check_measure("predictor_help_probe",
+      tryCatch(suppressWarnings(system2(path, flag, stdout = TRUE, stderr = TRUE)),
+        error = function(e) character()))
     version <- predictor_version_from_text(output, provider)
   }
-  if (!is.null(path)) version <- predictor_resolve_dtu_version(provider, path, model_path, version)
+  if (!is.null(path)) version <- predictor_check_measure("predictor_version_resolution",
+    predictor_resolve_dtu_version(provider, path, model_path, version))
   supported_version <- predictor_version_supported(provider, version)
   c(spec, list(available = !is.null(path) && model_ok && !is.null(version) && supported_version,
     availability_status = if (is.null(path)) "predictor_unavailable" else
@@ -94,8 +100,8 @@ predictor_capability <- function(provider, executable = NULL, model_path = NULL)
       if (!supported_version) "unsupported_version" else
       if (!model_ok) "model_unavailable" else "available",
     executable_path = path,
-    executable_checksum = if (is.null(path)) NULL else
-      digest::digest(file = path, algo = "sha256", serialize = FALSE),
+    executable_checksum = if (is.null(path)) NULL else predictor_check_measure("predictor_executable_checksum",
+      digest::digest(file = path, algo = "sha256", serialize = FALSE)),
     predictor_version = version, version_status = if (is.null(version)) "unknown" else "detected",
     model_version = NULL, model_version_status = "unknown",
     model_identity = model_identity,

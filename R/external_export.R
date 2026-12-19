@@ -17,13 +17,49 @@ external_sort <- function(rows, field) {
 }
 external_fields <- function(rows, required) sort(unique(c(required,
   unlist(lapply(rows, names), use.names = FALSE))), method = "radix")
-external_write_tsv <- function(rows, fields, path) {
+external_json_cells <- function(cells) {
+  if (length(cells) == 1L)
+    return(as.character(jsonlite::toJSON(cells[[1L]], auto_unbox = TRUE, null = "null", digits = NA)))
+  if (length(cells) > 1L && as.numeric(utils::object.size(cells)) > 32 * 1024^2) {
+    mid <- length(cells) %/% 2L
+    return(c(external_json_cells(cells[seq_len(mid)]),
+      external_json_cells(cells[seq.int(mid + 1L, length(cells))])))
+  }
+  batch <- jsonlite::toJSON(cells, auto_unbox = TRUE, null = "null", digits = NA)
+  .Call(neo_json_array_cells, batch, length(cells))
+}
+
+external_flat <- function(rows, fields) {
+  cols <- lapply(fields, function(field) {
+    values <- lapply(rows, `[[`, field)
+    sizes <- lengths(values)
+    nested <- sizes > 1L | (sizes > 0L & vapply(values, is.list, TRUE))
+    scalar <- sizes == 1L & !nested
+    encoded <- rep(NA_character_, length(rows))
+    encoded[scalar] <- vapply(values[scalar], as.character, "")
+    if (any(nested)) encoded[nested] <- external_json_cells(unname(values[nested]))
+    encoded
+  })
+  names(cols) <- fields
+  as.data.frame(cols, check.names = FALSE, stringsAsFactors = FALSE)
+}
+
+external_measure <- function(project, stage, code, detail = list()) {
+  path <- getOption("Neoantimon2.report_progress")
+  if (is.null(path)) path <- run_progress_path(project)
+  run_progress_stage(NULL, stage, code, path = path, detail = detail)
+}
+
+external_write_tsv <- function(rows, fields, path, project = NULL) {
   size <- 4096L
   for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
     end <- min(length(rows), start + size - 1L)
     batch <- if (start > end) list() else rows[seq.int(start, end)]
-    utils::write.table(somatic_flat(batch, fields), path, sep = "\t", row.names = FALSE,
-      col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = "")
+    detail <- list(table = basename(path), rows = length(batch), row_end = end)
+    flat <- external_measure(project, "export_tsv_encode", external_flat(batch, fields), detail)
+    external_measure(project, "export_tsv_write",
+      utils::write.table(flat, path, sep = "\t", row.names = FALSE,
+        col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = ""), detail)
   }
 }
 
@@ -43,7 +79,8 @@ external_completed <- function(project, snapshot = read_runtime_snapshot(project
 }
 
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
-                           raw = input_evidence_read(project), include_core_peptides = TRUE) {
+                           raw = external_measure(project, "export_input_evidence_read",
+                             input_evidence_read(project, "event_evidence")), include_core_peptides = TRUE) {
   snapshot <- external_completed(project, snapshot)
   parsed_core <- FALSE
   if (longitudinal_aggregate(project)) {
@@ -60,22 +97,29 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
     events <- unlist(lapply(parts, `[[`, "events"), recursive = FALSE)
     annotations <- list(sample_graphs = parts)
   } else {
-    source <- source_read(project); lr <- long_read_read(project)
-    priority <- somatic_priority_original_read(project, snapshot)
+    parts <- external_measure(project, "export_extension_read",
+      list(source = source_read(project), long_read = long_read_read(project),
+        priority = somatic_priority_original_read(project, snapshot)))
+    source <- parts$source; lr <- parts$long_read; priority <- parts$priority
     candidates <- c(if (is.null(priority)) snapshot$neoantigen_results else priority$rows,
       source$candidates, lr$candidates)
     origins <- c(snapshot$peptide_origins, source$origins, lr$origins)
     events <- snapshot$events
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
-      readRDS(peptide_stage_path(project))$peptides else NULL
+      external_measure(project, "export_peptide_read", readRDS(peptide_stage_path(project))$peptides) else NULL
     annotations <- list(core_peptides = peptide, source = source, long_read = lr)
     # The report can share validated JSON records with the runtime snapshot.
     # RDS sidecars still require the interoperability normalization.
-    parsed_core <- !include_core_peptides && is.null(source) && is.null(lr)
+    parsed_core <- is.null(source) && is.null(lr)
     if (parsed_core && !is.null(priority)) candidates <- external_plain(candidates)
+    if (parsed_core && !is.null(peptide)) annotations <- external_measure(project,
+      "export_peptide_normalize", external_plain(annotations))
   }
-  graph <- external_merge_graph(candidates, origins, events, annotations, normalize = !parsed_core)
-  graph$candidates <- input_display_rows(project,graph$candidates,graph$origins,raw)
+  graph <- external_measure(project, "export_graph_links",
+    external_merge_graph(candidates, origins, events, annotations, normalize = FALSE))
+  if (!parsed_core) graph <- external_measure(project, "export_graph_normalize", external_plain(graph))
+  graph$candidates <- external_measure(project, "export_display_evidence",
+    input_display_rows(project, graph$candidates, graph$origins, raw))
   graph
 }
 
@@ -86,7 +130,7 @@ external_merge_graph <- function(candidates, origins, events = list(), annotatio
   candidate_index <- external_group_index(ids)
   merged <- lapply(sort(unique(ids), method = "radix"), function(id) {
     group <- candidates[external_index_get(candidate_index, id)]; first <- group[[1L]]
-    for (c in group) for (field in c("sample_id", "peptide_sequence", "mhc_key", "hla_class"))
+    for (c in group[-1L]) for (field in c("sample_id", "peptide_sequence", "mhc_key", "hla_class"))
       if (!identical(c[[field]], first[[field]]))
         external_error("ANNOTATION_CONFLICT", paste(id, field))
     first$origin_ids <- as.list(sort(unique(as.character(unlist(lapply(group,
@@ -176,7 +220,7 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   if (any(vapply(forbidden, function(p) within_path(dir, resolve_path(p)) ||
       within_path(resolve_path(p), dir), TRUE))) external_error("UNSAFE_PATH", "Export overlaps source inputs")
   if (file.exists(file.path(dir, "manifest.json"))) {
-    meta <- external_bundle_metadata(project, dir)
+    meta <- external_measure(project, "export_existing_verify", external_bundle_metadata(project, dir))
     if (!return_graph) return(invisible(meta))
     graph <- external_graph(project, snapshot)
     saved <- jsonlite::read_json(file.path(dir, "annotations.json"))
@@ -190,54 +234,58 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   tmp <- tempfile(".export-", tmpdir = dirname(dir))
   if (!dir.create(tmp)) stop("Could not create export staging directory")
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
-  sequences <- sort(unique(vapply(graph$candidates, `[[`, "", "peptide_sequence")), method = "radix")
-  peptides <- lapply(sequences, function(s) list(peptide_sequence = s))
-  query_status <- lapply(graph$candidates, function(c) {
-    p <- peptide_presenters(c$mhc_key)
-    ready <- length(p) == 1L && p[[1L]]$status == "RESOLVED" && identical(p[[1L]]$mhc_key, c$mhc_key)
-    list(candidate_id = c$candidate_id, pmhc_query_status = if (ready) "ELIGIBLE" else "UNSUPPORTED_PRESENTER")
-  })
-  eligible <- vapply(query_status, function(s) s$pmhc_query_status == "ELIGIBLE", TRUE)
-  queries <- lapply(graph$candidates[eligible], function(c) c[c("peptide_sequence", "mhc_key",
-    "hla_class", "hla_alpha", "hla_beta", "hla_allele")])
-  if (length(queries)) {
+  query <- external_measure(project, "export_query_inventory", {
+    sequences <- sort(unique(vapply(graph$candidates, `[[`, "", "peptide_sequence")), method = "radix")
+    presenters <- vapply(graph$candidates, `[[`, "", "mhc_key")
+    unique_presenters <- unique(presenters)
+    ready <- vapply(unique_presenters, function(key) {
+      p <- peptide_presenters(key)
+      length(p) == 1L && p[[1L]]$status == "RESOLVED" && identical(p[[1L]]$mhc_key, key)
+    }, TRUE)
+    eligible <- ready[match(presenters, unique_presenters)]
+    query_status <- Map(function(c, ok)
+      list(candidate_id = c$candidate_id, pmhc_query_status = if (ok) "ELIGIBLE" else "UNSUPPORTED_PRESENTER"),
+      graph$candidates, eligible)
+    queries <- lapply(graph$candidates[eligible], function(c) c[c("peptide_sequence", "mhc_key",
+      "hla_class", "hla_alpha", "hla_beta", "hla_allele")])
     keys <- vapply(queries, function(q) paste(q$peptide_sequence, q$mhc_key, sep = "\037"), "")
-    queries <- queries[!duplicated(keys)]
-    queries <- queries[order(keys[!duplicated(keys)], method = "radix")]
-  }
-  external_write_tsv(peptides, "peptide_sequence", file.path(tmp, "peptides.tsv"))
-  external_write_tsv(queries, c("peptide_sequence", "mhc_key", "hla_class", "hla_alpha",
-    "hla_beta", "hla_allele"), file.path(tmp, "pmhc_queries.tsv"))
+    first <- !duplicated(keys)
+    list(peptides = lapply(sequences, function(s) list(peptide_sequence = s)),
+      queries = queries[first][order(keys[first], method = "radix")], status = query_status,
+      unsupported = sum(!eligible))
+  })
+  write_tsv <- function(rows, fields, name) external_write_tsv(rows, fields, file.path(tmp, name), project)
+  write_tsv(query$peptides, "peptide_sequence", "peptides.tsv")
+  write_tsv(query$queries, c("peptide_sequence", "mhc_key", "hla_class", "hla_alpha",
+    "hla_beta", "hla_allele"), "pmhc_queries.tsv")
   for (table in c("candidates", "origins", "events")) {
     required <- switch(table, candidates = c("candidate_id", "sample_id", "peptide_sequence",
       "mhc_key", "hla_class", "origin_ids"), origins = c("origin_id", "sample_id", "peptide_sequence"),
       events = c("event_id", "sample_id"))
-    external_write_tsv(graph[[table]], external_fields(graph[[table]], required),
-      file.path(tmp, paste0(table, ".tsv")))
+    write_tsv(graph[[table]], external_fields(graph[[table]], required), paste0(table, ".tsv"))
   }
-  external_write_tsv(graph$links, c("candidate_id", "origin_id", "sample_id"),
-    file.path(tmp, "candidate_origin_links.tsv"))
-  external_write_tsv(query_status, c("candidate_id", "pmhc_query_status"), file.path(tmp, "query_coverage.tsv"))
+  write_tsv(graph$links, c("candidate_id", "origin_id", "sample_id"), "candidate_origin_links.tsv")
+  write_tsv(query$status, c("candidate_id", "pmhc_query_status"), "query_coverage.tsv")
   # Extension events have their own canonical ID namespaces, preserved verbatim.
   source_events <- external_annotation_records(graph, "source", "canonical_events")
   long_read_events <- external_annotation_records(graph, "long_read", "events")
-  external_write_tsv(source_events,
-    external_fields(source_events, "source_event_id"), file.path(tmp, "source_events.tsv"))
-  external_write_tsv(long_read_events,
-    external_fields(long_read_events, "long_read_source_event_id"), file.path(tmp, "long_read_events.tsv"))
-  atomic_json(graph, file.path(tmp, "annotations.json"))
+  write_tsv(source_events, external_fields(source_events, "source_event_id"), "source_events.tsv")
+  write_tsv(long_read_events, external_fields(long_read_events, "long_read_source_event_id"), "long_read_events.tsv")
+  external_measure(project, "export_annotations_json", atomic_json(graph, file.path(tmp, "annotations.json")))
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",
     package_version = as.character(utils::packageVersion("Neoantimon2")),
     run_id = project$run_id, analysis_id = project$analysis_id,
     source_manifest_sha256 = external_sha(manifest_file(project$path)),
     query_semantics = "literal-AA20+U; exact canonical mhc_key; no normalization",
     coverage = "core/source/long-read; extension events and provenance in annotations.json",
-    unsupported_presenter_queries = length(query_status) - sum(eligible),
-    files = external_records(tmp, external_export_files()))
+    unsupported_presenter_queries = query$unsupported,
+    files = external_measure(project, "export_file_hashes", external_records(tmp, external_export_files())))
   meta$bundle_id <- infra_hash(meta)
-  atomic_json(meta, file.path(tmp, "manifest.json"))
-  external_bundle_metadata(project, tmp)
-  if (!file.rename(tmp, dir)) stop("Could not atomically store export")
+  external_measure(project, "export_manifest_write", atomic_json(meta, file.path(tmp, "manifest.json")))
+  external_measure(project, "export_staging_verify", external_bundle_metadata(project, tmp))
+  external_measure(project, "export_publish", {
+    if (!file.rename(tmp, dir)) stop("Could not atomically store export")
+  })
   if (!return_graph) return(invisible(meta))
   rm(graph)
   structure(list(path = dir, manifest = meta,

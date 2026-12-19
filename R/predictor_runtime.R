@@ -261,6 +261,8 @@ prediction_stage_run <- function(project, peptide_result, events = list()) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
   path <- run_progress_path(project)
+  old_options <- options(Neoantimon2.predictor_progress = path)
+  on.exit(options(old_options), add = TRUE)
   progress <- function(stage, code, detail = list())
     run_progress_stage(project, stage, code, path, detail)
   capabilities <- new.env(hash = TRUE, parent = emptyenv())
