@@ -46,20 +46,3 @@ test_that("empty bundles have headers and preserve literal U", {
   sec <- neo_export_bundle(peptide_test_run(sec = TRUE))
   expect_true(any(grepl("U", vapply(sec$graph$candidates, `[[`, "", "peptide_sequence"), fixed = TRUE)))
 })
-test_that("batched interoperability cells retain the legacy TSV representations", {
-  rows <- list(list(x = list(a = "引用\t\"\n\\", b = c(0.1, NA_real_, -1e-99), c = list()),
-      y = "か", z = c("a,b", "[]")),
-    list(x = list(NULL, list(1L), TRUE), y = NA_character_, z = "a"),
-    list(x = list(quoted = "\"\\[,]}"), z = NULL),
-    list(x = list(), y = 1.5), list(x = TRUE, y = ""))
-  fields <- c("x", "y", "z")
-  expect_identical(Neoantimon2:::external_flat(rows, fields), Neoantimon2:::somatic_flat(rows, fields))
-  expect_identical(Neoantimon2:::external_flat(list(), fields), Neoantimon2:::somatic_flat(list(), fields))
-  all <- rep(rows, length.out = 4101L)
-  legacy <- tempfile()
-  current <- tempfile()
-  utils::write.table(Neoantimon2:::somatic_flat(all, fields), legacy, sep = "\t",
-    row.names = FALSE, quote = TRUE, qmethod = "double", na = "")
-  Neoantimon2:::external_write_tsv(all, fields, current)
-  expect_identical(Neoantimon2:::external_sha(current), Neoantimon2:::external_sha(legacy))
-})

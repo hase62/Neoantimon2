@@ -17,33 +17,6 @@ external_sort <- function(rows, field) {
 }
 external_fields <- function(rows, required) sort(unique(c(required,
   unlist(lapply(rows, names), use.names = FALSE))), method = "radix")
-external_json_cells <- function(cells) {
-  if (length(cells) == 1L)
-    return(as.character(jsonlite::toJSON(cells[[1L]], auto_unbox = TRUE, null = "null", digits = NA)))
-  if (length(cells) > 1L && as.numeric(utils::object.size(cells)) > 32 * 1024^2) {
-    mid <- length(cells) %/% 2L
-    return(c(external_json_cells(cells[seq_len(mid)]),
-      external_json_cells(cells[seq.int(mid + 1L, length(cells))])))
-  }
-  batch <- jsonlite::toJSON(cells, auto_unbox = TRUE, null = "null", digits = NA)
-  .Call(neo_json_array_cells, batch, length(cells))
-}
-
-external_flat <- function(rows, fields) {
-  cols <- lapply(fields, function(field) {
-    values <- lapply(rows, `[[`, field)
-    sizes <- lengths(values)
-    nested <- sizes > 1L | (sizes > 0L & vapply(values, is.list, TRUE))
-    scalar <- sizes == 1L & !nested
-    encoded <- rep(NA_character_, length(rows))
-    encoded[scalar] <- vapply(values[scalar], as.character, "")
-    if (any(nested)) encoded[nested] <- external_json_cells(unname(values[nested]))
-    encoded
-  })
-  names(cols) <- fields
-  as.data.frame(cols, check.names = FALSE, stringsAsFactors = FALSE)
-}
-
 external_measure <- function(project, stage, code, detail = list()) {
   path <- getOption("Neoantimon2.report_progress")
   if (is.null(path)) path <- run_progress_path(project)
@@ -56,7 +29,7 @@ external_write_tsv <- function(rows, fields, path, project = NULL) {
     end <- min(length(rows), start + size - 1L)
     batch <- if (start > end) list() else rows[seq.int(start, end)]
     detail <- list(table = basename(path), rows = length(batch), row_end = end)
-    flat <- external_measure(project, "export_tsv_encode", external_flat(batch, fields), detail)
+    flat <- external_measure(project, "export_tsv_encode", somatic_flat(batch, fields), detail)
     external_measure(project, "export_tsv_write",
       utils::write.table(flat, path, sep = "\t", row.names = FALSE,
         col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = ""), detail)

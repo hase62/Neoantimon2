@@ -214,7 +214,6 @@ extern SEXP neo_report_json(SEXP x);
 extern SEXP neo_json_open(SEXP path);
 extern SEXP neo_json_next(SEXP pointer, SEXP value);
 extern SEXP neo_json_close(SEXP pointer);
-extern SEXP neo_json_array_cells(SEXP encoded, SEXP count);
 extern SEXP neo_process_memory(void);
 
 static const R_CallMethodDef methods[] = {
@@ -222,7 +221,6 @@ static const R_CallMethodDef methods[] = {
     {"neo_json_open", (DL_FUNC) &neo_json_open, 1},
     {"neo_json_next", (DL_FUNC) &neo_json_next, 2},
     {"neo_json_close", (DL_FUNC) &neo_json_close, 1},
-    {"neo_json_array_cells", (DL_FUNC) &neo_json_array_cells, 2},
     {"neo_process_memory", (DL_FUNC) &neo_process_memory, 0},
     {"neo_peptide_match_index", (DL_FUNC) &peptide_match_index, 1},
     {"neo_peptide_match_scan", (DL_FUNC) &peptide_match_scan, 2},
