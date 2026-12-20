@@ -618,17 +618,38 @@ The R API also accepts `format = "tsv-gzip"` for a new report directory.
 Use a fresh location to change formats. `reopen` verifies the existing report
 and rejects a storage setting that differs from its manifest.
 
-When SAVANA or long-read results accompany Core, the interoperability export
+For a single project, SAVANA and Severus 1.5/1.7 paired BNDs, alone or
+together, use the same export path. The interoperability export
 preserves the extension's candidates, Origins, observations and event IDs.
 It reuses validated Core snapshot rows and normalizes the extension records
 separately. A shared candidate retains its Core record and receives the
 additional Origin links. The standard report uses the same merged graph.
 
+Small synthetic cases with a matched germline substitution exercised
+Severus 1.5 and 1.7 separately and each together with SAVANA. Sequence-only
+runs verified caller observations, fusion translation, export, plain and
+compressed reports and independent reopen. These tests establish the
+saved-output contract on synthetic inputs. WGS throughput and site acceptance
+are measured separately.
+
+Use `python3 scripts/development/test_severus_bnd_export.py . /new/evidence`
+with a bootstrapped checkout to reproduce the synthetic CLI controls. The
+default exercises sequence-only execution, and `--mock` adds a test-double
+prediction. Supply `--netmhcpan /path/to/authorized-4.2f-archive` for the four
+licensed paired-BND controls. The licensed test retains the original score
+output and verifies the BA/EL values by source row. The fixture uses artificial
+HLA and includes a separate small-variant mix in the sequence-only and mock
+test sets.
+
 For a like-for-like NetMHCpan 4.2f Class I acceptance comparison, the
 [saved-report comparator](../../scripts/development/compare_wgs_reports.py)
 reads plain and gzip reports, verifies their saved hashes, and compares
 candidate identities, Origin and Event links, per-candidate BA/EL coverage,
-and mutant/WT pairs. It requires the original project manifests and a separate
+and mutant/WT pairs. For paired-BND-only inputs with optional germline
+background, fusion reports may omit the small-variant phase projections.
+Mixed small-variant runs still require those columns. Adding a caller changes
+the input set. Review shared and additional junctions separately in that case.
+The comparator requires the original project manifests and a separate
 scratch directory for its disk index. Run and reopen status, scheduler
 accounting, input-index provenance and performance measurements are evaluated
 separately. Use synthetic results to verify the comparison procedure.

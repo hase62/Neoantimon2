@@ -172,8 +172,24 @@ def conditions(report, run):
             "predictor_model_sha": proof(sorted((f["relative_path"], f["sha256"]) for f in models)).hex()}
 
 
+# Phase projections from small variants are absent on pure paired-BND
+# reports. Never relax them in projects declaring a somatic small-variant input.
+CORE_PHASE = {
+    "pmhc_candidates": {"peptide_phase_status", "phase_supporting_origin_ids",
+                        "phase_conditional_origin_ids", "phase_conditions"},
+    "origins": {"peptide_phase_status"},
+}
+
+
+def bnd_only_inputs(run):
+    roles = {item["input_role"] for item in run["input_records"]}
+    return "somatic_sv_vcf" in roles and all(
+        role == "somatic_sv_vcf" or role.startswith("germline_") for role in roles)
+
+
 def read_tables(db, side, directory, project, need_complete):
     m, run, inventory = verified_inventory(directory, project)
+    bnd_only = bnd_only_inputs(run)
     summary = Counter()
     roles = ("pmhc_candidates", "origins", "events", "candidate_origin_links")
     tables = list(roles) + [name for name in inventory if name not in roles]
@@ -187,10 +203,14 @@ def read_tables(db, side, directory, project, need_complete):
             require(len(set(columns)) == len(columns), "Duplicate TSV columns: " + table)
             if spec.get("columns"):
                 require(columns == [col["name"] for col in spec["columns"]], "Manifest column mismatch: " + table)
+            if bnd_only and table in CORE_PHASE:
+                present = CORE_PHASE[table].intersection(columns)
+                require(not present or present == CORE_PHASE[table], "Incomplete phase columns: " + table)
+                summary["phase_columns:" + table] = len(present)
             for row in reader:
                 count += 1
                 require(None not in row and None not in row.values(), "Invalid TSV record width: " + table)
-                accept_row(db, side, table, row, summary)
+                accept_row(db, side, table, row, summary, bnd_only)
         require(count == spec["rows"], "Logical row count mismatch: " + table)
         summary["table:" + table] = count
     joined = db.execute(
@@ -212,11 +232,15 @@ def lookup(db, side, name, key):
     return json.loads(row[0])
 
 
-def accept_row(db, side, table, r, summary):
+def accept_row(db, side, table, r, summary, bnd_only=False):
     if table not in SPECS:
         return
     key_fields, value_fields = map(str.split, SPECS[table])
     opt = OPTIONAL_FIELDS.get(table, set())
+    if bnd_only and table in CORE_PHASE and not CORE_PHASE[table].intersection(r):
+        opt = opt | CORE_PHASE[table]
+    if bnd_only and table == "origins":
+        require(r.get("origin_type") == "fusion", "Unexpected non-fusion Origin in BND-only project")
     require(all(k in r for k in key_fields + value_fields if k not in opt)
             and bool(r[key_fields[0]]), "Missing key or required column: " + table)
     extra = []
