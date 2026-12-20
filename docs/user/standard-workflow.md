@@ -618,6 +618,21 @@ The R API also accepts `format = "tsv-gzip"` for a new report directory.
 Use a fresh location to change formats. `reopen` verifies the existing report
 and rejects a storage setting that differs from its manifest.
 
+When SAVANA or long-read results accompany Core, the interoperability export
+preserves the extension's candidates, Origins, observations and event IDs.
+It reuses validated Core snapshot rows and normalizes the extension records
+separately. A shared candidate retains its Core record and receives the
+additional Origin links. The standard report uses the same merged graph.
+
+For a like-for-like NetMHCpan 4.2f Class I acceptance comparison, the
+[saved-report comparator](../../scripts/development/compare_wgs_reports.py)
+reads plain and gzip reports, verifies their saved hashes, and compares
+candidate identities, Origin and Event links, per-candidate BA/EL coverage,
+and mutant/WT pairs. It requires the original project manifests and a separate
+scratch directory for its disk index. Run and reopen status, scheduler
+accounting, input-index provenance and performance measurements are evaluated
+separately. Use synthetic results to verify the comparison procedure.
+
 ## Paired breakends
 
 Use `somatic_sv_vcf` for SAVANA or Severus 1.5/1.7 somatic paired BNDs. It can be the only
