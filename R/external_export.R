@@ -51,11 +51,47 @@ external_completed <- function(project, snapshot = read_runtime_snapshot(project
   snapshot
 }
 
+external_normalize_added_rows <- function(rows, snapshot_rows, id) {
+  if (!length(snapshot_rows)) return(external_plain(rows))
+  added <- !vapply(rows, `[[`, "", id) %in% vapply(snapshot_rows, `[[`, "", id)
+  if (any(added)) rows[added] <- external_plain(rows[added])
+  rows
+}
+
+external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide) {
+  core <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
+  extended <- !is.null(source) || !is.null(lr)
+  annotations <- list(core_peptides = peptide, source = source, long_read = lr)
+  graph <- external_measure(project, "export_graph_links", external_merge_graph(
+    c(core, source$candidates, lr$candidates), c(snapshot$peptide_origins, source$origins, lr$origins),
+    snapshot$events, annotations, normalize = FALSE))
+
+  # Merge and check conflicts with the original records first. The winning
+  # snapshot row comes first for shared IDs. Normalize only rows that came
+  # from RDS and the annotations payload, leaving validated JSON rows intact.
+  parsed_candidates <- if (is.null(priority)) core else list()
+  if (!is.null(priority) || length(source$candidates) || length(lr$candidates))
+    graph <- external_measure(project, "export_added_candidates_normalize", {
+      graph$candidates <- external_normalize_added_rows(graph$candidates, parsed_candidates, "candidate_id")
+      graph$links <- external_normalize_added_rows(graph$links, parsed_candidates, "candidate_id")
+      graph
+    })
+  if (length(source$origins) || length(lr$origins))
+    graph$origins <- external_measure(project, "export_added_origins_normalize",
+      external_normalize_added_rows(graph$origins, snapshot$peptide_origins, "origin_id"))
+  if (!is.null(peptide))
+    graph$annotations["core_peptides"] <- list(external_measure(project, "export_peptide_normalize",
+      external_plain(peptide)))
+  if (extended)
+    graph$annotations[c("source", "long_read")] <- external_measure(project,
+      "export_extension_annotations_normalize", external_plain(annotations[c("source", "long_read")]))
+  graph
+}
+
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
                            raw = external_measure(project, "export_input_evidence_read",
                              input_evidence_read(project, "event_evidence")), include_core_peptides = TRUE) {
   snapshot <- external_completed(project, snapshot)
-  parsed_core <- FALSE
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
     parts <- lapply(graphs, function(g) {
@@ -69,28 +105,17 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
     origins <- unlist(lapply(parts, `[[`, "origins"), recursive = FALSE)
     events <- unlist(lapply(parts, `[[`, "events"), recursive = FALSE)
     annotations <- list(sample_graphs = parts)
+    graph <- external_measure(project, "export_graph_links",
+      external_merge_graph(candidates, origins, events, annotations, normalize = FALSE))
+    graph <- external_measure(project, "export_graph_normalize", external_plain(graph))
   } else {
     parts <- external_measure(project, "export_extension_read",
       list(source = source_read(project), long_read = long_read_read(project),
         priority = somatic_priority_original_read(project, snapshot)))
-    source <- parts$source; lr <- parts$long_read; priority <- parts$priority
-    candidates <- c(if (is.null(priority)) snapshot$neoantigen_results else priority$rows,
-      source$candidates, lr$candidates)
-    origins <- c(snapshot$peptide_origins, source$origins, lr$origins)
-    events <- snapshot$events
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
       external_measure(project, "export_peptide_read", readRDS(peptide_stage_path(project))$peptides) else NULL
-    annotations <- list(core_peptides = peptide, source = source, long_read = lr)
-    # The report can share validated JSON records with the runtime snapshot.
-    # RDS sidecars still require the interoperability normalization.
-    parsed_core <- is.null(source) && is.null(lr)
-    if (parsed_core && !is.null(priority)) candidates <- external_plain(candidates)
-    if (parsed_core && !is.null(peptide)) annotations <- external_measure(project,
-      "export_peptide_normalize", external_plain(annotations))
+    graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read, parts$priority, peptide)
   }
-  graph <- external_measure(project, "export_graph_links",
-    external_merge_graph(candidates, origins, events, annotations, normalize = FALSE))
-  if (!parsed_core) graph <- external_measure(project, "export_graph_normalize", external_plain(graph))
   graph$candidates <- external_measure(project, "export_display_evidence",
     input_display_rows(project, graph$candidates, graph$origins, raw))
   graph

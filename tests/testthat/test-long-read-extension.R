@@ -434,6 +434,11 @@ test_that("long-read and frozen splice retain shared candidate and distinct orig
   expect_gte(length(rows$origin_ids[[1L]]), 2L)
   expect_true(grepl("long_read_isoform", rows$source_type, fixed = TRUE))
   expect_gt(nrow(neo_origins(p)), 0L)
+  g <- neo_export_bundle(p)$graph
+  candidate <- Filter(function(c) identical(c$candidate_id, shared[[1L]]), g$candidates)[[1L]]
+  expect_setequal(unlist(candidate$origin_ids), rows$origin_ids[[1L]])
+  expect_identical(g$annotations$source, Neoantimon2:::external_plain(source))
+  expect_identical(g$annotations$long_read, Neoantimon2:::external_plain(long))
 })
 
 test_that("fractional CDS inputs fail and nested metadata stays outside identity", {
