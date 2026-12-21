@@ -34,6 +34,13 @@ test_that("CLI report serialization retains the public table bytes and columns",
     left <- Neoantimon2:::report_write_table(saved[[1]], paths[[1]])
     right <- Neoantimon2:::report_write_table(saved[[2]], paths[[2]])
     expect_identical(left[names(left) != "file"], right[names(right) != "file"])
+    compressed <- tempfile(fileext = ".tsv.gz")
+    gzip <- Neoantimon2:::report_write_table(saved[[2]], compressed, "tsv-gzip")
+    con <- gzfile(compressed, "rb")
+    unpacked <- readBin(con, "raw", left$bytes + 1)
+    close(con)
+    expect_identical(unpacked, readBin(paths[[1]], "raw", left$bytes + 1))
+    expect_identical(gzip$columns, left$columns)
   }
 })
 
@@ -82,8 +89,9 @@ test_that("an interrupted table or manifest write leaves the report unpublished"
     force(code)
   }, .package = "Neoantimon2")
   original <- Neoantimon2:::read_manifest(p$path)
-  for (injected in c("report_tsv_write", "report_manifest")) {
-    expect_error(Neoantimon2:::report_bundle(p, target, return_tables = FALSE), "Injected")
+  for (format in c("tsv", "tsv-gzip")) for (injected in c("report_tsv_write", "report_manifest")) {
+    writes <- 0L
+    expect_error(Neoantimon2:::report_bundle(p, target, return_tables = FALSE, format = format), "Injected")
     expect_false(file.exists(target))
     expect_length(list.files(root, pattern = "^\\.report-", all.files = TRUE), 0L)
     expect_identical(Neoantimon2:::read_manifest(p$path), original)
@@ -96,4 +104,12 @@ test_that("an interrupted table or manifest write leaves the report unpublished"
   eager <- neo_report_bundle(p, file.path(root, "eager"))
   expect_identical(recovered$manifest, eager$manifest)
   expect_null(recovered$tables)
+  compressed <- Neoantimon2:::resume_report_pipeline(p, list(), function(project, snapshot, runs)
+    Neoantimon2:::report_bundle(project, file.path(root, "compressed"), snapshot = snapshot,
+      runs = runs, return_tables = FALSE, format = "tsv-gzip"))
+  expect_invisible(Neoantimon2:::report_check_storage(compressed$manifest, "tsv-gzip"))
+  expect_error(Neoantimon2:::report_check_storage(compressed$manifest, "tsv"), "format mismatch")
+  expect_equal(compressed$manifest$contract, eager$manifest$contract)
+  expect_true(all(endsWith(vapply(compressed$manifest$tables, `[[`, "", "file"), ".tsv.gz")))
+  expect_identical(Neoantimon2:::read_manifest(p$path), original)
 })

@@ -2,20 +2,34 @@
 input_display_candidates <- function(rows, origins, event_evidence) {
   oi <- external_group_index(vapply(origins, `[[`, "", "origin_id"))
   ei <- external_group_index(vapply(event_evidence, `[[`, "", "event_id"))
+  paths_by_origin <- new.env(hash = TRUE, parent = emptyenv())
+  origin_path <- function(id) {
+    at <- external_index_get(oi, id)
+    if (length(at) != 1L)
+      return(list(path = list(origin_id = id, status = "origin_unavailable", events = list(), vaf = NULL)))
+    origin <- origins[[at]]
+    ids <- as.character(unlist(origin$source_event_ids))
+    evidence <- lapply(ids, function(eid) {
+      at <- external_index_get(ei, eid)
+      if (length(at) == 1L) event_evidence[[at]]
+    })
+    obs <- unname(Map(function(eid, e) list(event_id = eid, evidence_id = e$evidence_id,
+      observation = e$tumor), ids, evidence))
+    value <- if (length(obs) == 1L) obs[[1L]]$observation$vaf else NULL
+    list(path = list(origin_id = id, source_event_ids = as.list(ids), events = obs, vaf = value,
+      status = if (length(ids) > 1L) "multiple_events" else if (is.null(value)) "unavailable" else "observed"),
+      samples = unique(lapply(Filter(Negate(is.null), evidence), `[[`, "sample_id")))
+  }
   lapply(rows, function(row) {
-    paths <- lapply(unlist(row$origin_ids),function(id) {
-      at <- external_index_get(oi,id)
-      if(length(at)!=1L) return(list(origin_id=id,status="origin_unavailable",events=list(),vaf=NULL))
-      origin <- origins[[at]]; ids <- as.character(unlist(origin$source_event_ids))
-      obs <- lapply(ids,function(eid) {
-        at <- external_index_get(ei,eid)
-        e <- if(length(at)==1L) event_evidence[[at]] else NULL
-        if(!is.null(e) && !identical(e$sample_id,row$sample_id)) stop("Display evidence sample mismatch")
-        list(event_id=eid,evidence_id=e$evidence_id,observation=e$tumor)
-      })
-      value <- if(length(obs)==1L) obs[[1L]]$observation$vaf else NULL
-      list(origin_id=id,source_event_ids=as.list(ids),events=obs,vaf=value,
-        status=if(length(ids)>1L) "multiple_events" else if(is.null(value)) "unavailable" else "observed")
+    paths <- lapply(unlist(row$origin_ids), function(id) {
+      entry <- paths_by_origin[[id]]
+      if (is.null(entry)) {
+        entry <- origin_path(id)
+        paths_by_origin[[id]] <- entry
+      }
+      if (length(entry$samples) && !all(vapply(entry$samples, identical, TRUE, row$sample_id)))
+        stop("Display evidence sample mismatch")
+      entry$path
     })
     selected <- row$priority_origin_id
     at <- if(is.null(selected)) integer() else which(vapply(paths,function(x)identical(x$origin_id,selected),TRUE))

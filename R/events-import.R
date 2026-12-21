@@ -240,7 +240,9 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
   indexed_observations <- 0
   accepted_alleles <- excluded_alleles <- unevaluated_alleles <- 0
   lookup_metrics <- new.env(parent = emptyenv())
-  lookup_metrics$hit <- lookup_metrics$miss <- lookup_metrics$multi <- 0
+  lookup_metrics$hit <- lookup_metrics$miss <- lookup_metrics$multi <- lookup_metrics$direct <- 0
+  previous_contig <- NULL
+  contig_index <- NA_integer_
   timing <- c(read = 0, tokenization = 0, parser = 0)
   detailed <- identical(Sys.getenv("NEO_WORKFLOW_PROFILE"), "1")
   detail <- c(ref_validation = 0, alt_format_info = 0, genotype_filter = 0,
@@ -323,25 +325,30 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
           pos != floor(pos) || pos < 1 || pos > 2147483647)
         fail("Invalid VCF POS")
       chrom <- fields[["#CHROM"]]
-      contig_index <- match(chrom, reference$fai$contig)
+      if (!identical(chrom, previous_contig)) {
+        contig_index <- match(chrom, reference$fai$contig)
+        previous_contig <- chrom
+      }
       if (is.na(contig_index)) fail(paste0("Contig absent from selected primary reference: ", chrom))
       if (detailed) slice <- proc.time()[["elapsed"]]
       ref <- toupper(fields[["REF"]])
       if (!grepl("^[ACGTN]+$", ref)) fail("Malformed VCF REF")
-      ref_end <- pos + nchar(ref) - 1L
+      ref_length <- nchar(ref)
+      ref_end <- pos + ref_length - 1L
       contig_length <- reference$fai$length[[contig_index]]
       if (ref_end > contig_length) fail("VCF REF span outside selected primary reference")
-      if (nchar(ref) == 1L) {
-        start <- floor((pos - 1) / 65536) * 65536 + 1
+      start <- floor((pos - 1) / 65536) * 65536 + 1
+      if (ref_length > 1L) lookup_metrics$multi <- lookup_metrics$multi + 1
+      if (ref_end - start < 65536) {
         if (!identical(ref_page$contig, chrom) || ref_page$start != start) {
           lookup_metrics$miss <- lookup_metrics$miss + 1
           ref_page <- list(contig = chrom, start = start, bases = event_reference_fetch(
             reference, chrom, start, min(start + 65535, contig_length)))
         } else lookup_metrics$hit <- lookup_metrics$hit + 1
         offset <- pos - start + 1L
-        observed <- substr(ref_page$bases, offset, offset)
+        observed <- substr(ref_page$bases, offset, offset + ref_length - 1L)
       } else {
-        lookup_metrics$multi <- lookup_metrics$multi + 1
+        lookup_metrics$direct <- lookup_metrics$direct + 1
         observed <- event_reference_fetch(reference, chrom, pos, ref_end)
       }
       if (ref != observed) {
@@ -353,10 +360,13 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
         mark("ref_validation", slice)
         slice <- proc.time()[["elapsed"]]
       }
-      alts <- stringi::stri_split_fixed(fields[["ALT"]], ",", omit_empty = FALSE)[[1L]]
+      raw_alt <- fields[["ALT"]]
+      alts <- if (grepl(",", raw_alt, fixed = TRUE))
+        stringi::stri_split_fixed(raw_alt, ",", omit_empty = FALSE)[[1L]] else raw_alt
       if (!length(alts) || any(!nzchar(alts)) || ("." %in% alts && length(alts) != 1L))
         fail("Malformed VCF ALT")
-      forms <- vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
+      forms <- if (length(alts) == 1L) event_vcf_alt_class(alts) else
+        vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
       if ("INVALID" %in% forms) fail("Unsupported VCF ALT syntax")
       if (!grepl("N", ref, fixed = TRUE) && any(forms == "SEQUENCE" & toupper(alts) == ref))
         fail("No-op REF=ALT allele")
@@ -596,7 +606,7 @@ event_parse_vcf <- function(project, input, reference, audit = NULL, plan = NULL
   sample <- if (!is.na(sample_column)) header[[sample_column]] else NULL
   profile <- list(wall_seconds = as.list(timing), ref_page_hits = lookup_metrics$hit,
     ref_page_misses = lookup_metrics$miss, multibase_ref_records = lookup_metrics$multi,
-    ref_validation_reads = lookup_metrics$miss + lookup_metrics$multi)
+    ref_validation_reads = lookup_metrics$miss + lookup_metrics$direct)
   if (detailed) profile$detailed_wall_seconds <- as.list(detail)
   if (audited && germline) {
     record <- germline_vcf_audit(input, sample, counts, gaps, reference$fai$contig)

@@ -596,6 +596,15 @@ test_that("paired BND reaches the shared readback, origins and reporting route",
   expect_identical(neo_results(neo_project(path = p$path)), results)
   bundle <- neo_report_bundle(p)
   expect_equal(nrow(bundle$tables$source_observations), 4L)
+  expect_equal(nrow(bundle$tables$source_hypotheses), 2L)
+  exported <- neo_export_bundle(p)
+  expect_identical(exported$graph$annotations$source, Neoantimon2:::external_plain(x))
+  expect_identical(neo_export_bundle(neo_project(path = p$path))$manifest, exported$manifest)
+  held <- neo_run(source_fixture_project(list(input)))
+  hold <- Neoantimon2:::source_read(held)
+  expect_length(hold$candidates, 0L)
+  expect_gt(length(hold$observations), 0L)
+  expect_identical(neo_export_bundle(held)$graph$annotations$source, Neoantimon2:::external_plain(hold))
 })
 
 test_that("breakend ALT retains the correct sides and insertion direction", {

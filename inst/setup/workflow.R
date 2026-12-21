@@ -9,6 +9,7 @@ usage <- paste(
   "scripts/neoantimon2 retry-predictions CONFIG.yaml ATTEMPT [FROM_ATTEMPT]",
   "somatic_sv_vcf: SAVANA or Severus 1.5/1.7 paired BND; bind the tumor column.",
   "Predict mode evaluates eligible SNV WT pairs; see report/snv_prediction_pairs.tsv.",
+  "Set report.format to tsv-gzip in the YAML to write a lossless compressed standard report.",
   "See docs/user/standard-workflow.md for the YAML, statuses and examples.", sep = "\n")
 if (!length(args) || identical(args, "--help")) {
   cat(usage, "\n")
@@ -62,7 +63,9 @@ if (action == "demo-config") {
 declaration <- yaml::read_yaml(config_path, eval.expr = FALSE)
 internal("reject_duplicate_keys")(declaration)
 keys(declaration, c("work_dir", "mode", "samples", "hla", "inputs", "core",
-  "reference", "predictors", "synthetic"), "standard workflow")
+  "reference", "predictors", "synthetic", "report"), "standard workflow")
+if (!is.null(declaration$report)) keys(declaration$report, "format", "standard workflow report")
+report_format <- internal("report_format")(declaration$report$format)
 internal("scalar_text")(declaration$work_dir, "work_dir")
 work <- path_at(declaration$work_dir, dirname(config_path))
 if (internal("inside_git_worktree")(work))
@@ -207,7 +210,8 @@ provider_requests <- function() {
         argv <- c(argv, "--models", relative(entry$models_archive),
           "--models-sha256", entry$models_sha256)
       }
-      install <- internal("setup_command")(python, argv, 1800)
+      install <- workflow_stage("cli_predictor_archive_check",
+        internal("setup_command")(python, argv, 1800))
       if (install$status != 0L) stop("Predictor setup failed: ", paste(install$output, collapse = "\n"))
       receipt <- jsonlite::fromJSON(paste(install$output, collapse = "\n"))
       entry$executable <- receipt$executable
@@ -364,7 +368,7 @@ cli_progress <- if (internal("run_progress_enabled")())
   file.path(work, paste0("cli-progress-", Sys.getpid(), ".jsonl"))
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
-options(Neoantimon2.report_progress = cli_progress)
+options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress)
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
                               internal("somatic_prediction_runs")(project))) {
@@ -374,16 +378,18 @@ finish_workflow <- function(project, snapshot,
     workflow_stage("cli_report_input_evidence", internal("input_evidence_read")(project,
       c("event_evidence", "expression_evidence", "vcf_sources")))
   native <- NULL
+  generated <- NULL
   if (generate && !dir.exists(report_path)) {
     if (large) gc()
     native <- workflow_stage("cli_report_native_projection",
       internal("results_from_snapshot")(project, snapshot, raw = raw))
     if (large) gc()
-    workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
-      snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE))
+    generated <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
+      snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE,
+      format = report_format))$manifest
   }
   report <- if (dir.exists(report_path)) workflow_stage("cli_report_validation", {
-    manifest <- jsonlite::read_json(file.path(report_path, "manifest.json"))
+    manifest <- if (is.null(generated)) jsonlite::read_json(file.path(report_path, "manifest.json")) else generated
     identity <- manifest
     identity$report_id <- NULL
     if (!identical(manifest$contract, internal("report_version")()) ||
@@ -392,7 +398,10 @@ finish_workflow <- function(project, snapshot,
         !identical(manifest$source_manifest$sha256, sha(internal("manifest_file")(project$path))) ||
         !identical(manifest$report_id, paste0("report-bundle:", internal("report_hash")(identity))))
       stop("Report provenance or identity mismatch")
-    internal("external_verify_files")(report_path, manifest$tables)
+    internal("report_check_storage")(manifest, report_format)
+    # The generator verified the staged table bytes before the atomic rename.
+    # Independent reopen and existing-report paths still verify all files.
+    if (is.null(generated)) internal("external_verify_files")(report_path, manifest$tables)
     manifest
   }) else if (action == "reopen") {
     stop("Published report is missing; use resume-report after checking the checkpoints")
