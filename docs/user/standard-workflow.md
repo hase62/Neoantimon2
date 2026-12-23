@@ -686,6 +686,46 @@ and splice adapters have their own input contracts.
 
 <a id="severus-17"></a>
 
+### SAVANA 1.3.5 classification
+
+Use the original classified somatic VCF with `somatic_sv_vcf` and bind the
+tumor VCF column explicitly. Set the input version to `"1.3.5"`. Neoantimon2
+uses the exact `##source=SAVANAv1.3.5` declaration and the writer's scalar
+`INFO/CLASS` definition to identify the classification path.
+
+| CLASS definition | Eligible labels on both reciprocal records |
+| --- | --- |
+| SAVANA 1.3.5 model output | Both `PREDICTED_SOMATIC` or both `RESCUED_SOMATIC` |
+| SAVANA 1.3.5 PacBio filters | Both `SOMATIC` |
+| Earlier explicit SOMATIC-compatible SAVANA inputs | Both `SOMATIC` |
+| Legacy strict/lenient, custom parameters, ambiguous or unknown method | Retained as excluded observations with a reason |
+
+The model classifier's somatic writer permits both model labels. This
+does not establish that an ordinary model run emits rescued calls. Custom
+models use the same model-classification writer and its label vocabulary.
+A custom parameter category can collide with a legacy label without sharing
+its meaning. Version mismatches and pairs with conflicting labels are
+retained with exclusion reasons. PASS and a compatible class still require
+the existing mate, support, coordinate, anchor, and transcript checks.
+
+Keep the VCF unchanged. Saved results reopened with the corrected version
+preserve the original interpretation. Use a fresh work directory to assess a
+run affected by the previous CLASS gate. After report generation, run:
+
+```sh
+python3 scripts/development/audit_savana_report.py /path/to/report
+```
+
+The audit reads the manifest and the declared plain or gzip tables. A
+missing table is an error. Counts are distinct within each group. A junction,
+Origin or candidate can contribute to multiple groups, so do not sum group
+counts as global totals. Consult observation and hypothesis records even when
+the CLI exits successfully and the candidate count is zero. The
+[synthetic model fixture](../../tests/fixtures/source/savana135-model.vcf)
+uses reciprocal synthetic anchors, writer-style IDs, GT, support and
+two-endpoint AF. It omits unused depth and phasing fields.
+[Fixed SAVANA classifier](https://github.com/cortes-ciriano-lab/savana/blob/83c915e9ed97d5c75f391663e2d2e314685f709b/savana/classify.py#L615-L670)
+
 ### Severus 1.5 and 1.7
 
 Use the original `severus_somatic.vcf`. Set the input's `version` to `'1.5'`
@@ -855,3 +895,21 @@ them to the scoped numeric priority API's
 [sourceable paired BA helper](../../inst/examples/paper-binding.R)
 before interpreting a pair. Missing, conflicting, and measured-zero evidence retain
 their own states. [Input and evidence schemas](inputs.md) · [Results and WT comparison](results-and-explain.md)
+
+## Compare a SAVANA reacceptance run
+
+For the synthetic 1.3.5 model fixture, add `--savana-135` to the
+[licensed Class I check](#check-a-licensed-class-i-archive-with-synthetic-inputs).
+
+For a site acceptance rerun after the SAVANA gate change, retain the strict
+baseline comparison. A change in the SAVANA path can change a fusion or add a
+fusion Origin to an existing pMHC. Use
+[`compare_savana_small_variants.py`](../../scripts/development/compare_savana_small_variants.py)
+with the same report, project and scratch arguments as the strict comparator.
+The Origin projection checks the saved small-variant Origin, WT pair and
+linked prediction details without assuming the full candidate set is stable.
+When strict comparison gives a valid mismatch, an operator must reconcile the
+SV differences against the original observations and approve the site-local
+evidence before starting case B. The
+[case A gate](../../scripts/development/gate_savana_reacceptance.py) checks the
+review binding. A partial execution or unverified input does not pass.

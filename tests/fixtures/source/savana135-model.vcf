@@ -1,0 +1,15 @@
+##fileformat=VCFv4.2
+##source=SAVANAv1.3.5
+##reference=GRCh38.p14
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##INFO=<ID=SVTYPE,Number=1,Type=String,Description="SVTYPE">
+##INFO=<ID=MATEID,Number=1,Type=String,Description="MATEID">
+##INFO=<ID=BP_NOTATION,Number=1,Type=String,Description="BP_NOTATION">
+##INFO=<ID=TUMOUR_READ_SUPPORT,Number=1,Type=Integer,Description="TUMOUR_READ_SUPPORT">
+##INFO=<ID=NORMAL_READ_SUPPORT,Number=1,Type=Integer,Description="NORMAL_READ_SUPPORT">
+##INFO=<ID=TUMOUR_AF,Number=2,Type=Float,Description="TUMOUR_AF">
+##INFO=<ID=NORMAL_AF,Number=2,Type=Float,Description="NORMAL_AF">
+##INFO=<ID=CLASS,Number=1,Type=String,Description="Variant class prediction from model None (after filtering for low AF or support)">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	fixture-tumor
+chrF	15	ID_1_1	A	AACGTACGTACGTACGTACGTACGT[chrW:4[	.	PASS	SVTYPE=BND;MATEID=ID_1_2;BP_NOTATION=+-;TUMOUR_READ_SUPPORT=5;NORMAL_READ_SUPPORT=0;TUMOUR_AF=0.4,0.5;NORMAL_AF=0,0;CLASS=PREDICTED_SOMATIC	GT	0/1
+chrW	4	ID_1_2	A	]chrF:15]ACGTACGTACGTACGTACGTACGTA	.	PASS	SVTYPE=BND;MATEID=ID_1_1;BP_NOTATION=+-;TUMOUR_READ_SUPPORT=5;NORMAL_READ_SUPPORT=0;TUMOUR_AF=0.5,0.4;NORMAL_AF=0,0;CLASS=PREDICTED_SOMATIC	GT	0/1

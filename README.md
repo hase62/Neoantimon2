@@ -131,6 +131,8 @@ assembly-compatible reference resources. With the R API, configure them with
 `neo_config()` and `neo_project()`, run `p <- neo_run(p)`, then read `neo_results(p)`.
 Each VCF input binds one sample. Use the [standard workflow](docs/user/standard-workflow.md)
 for explicit column bindings and paired somatic BNDs from SAVANA or Severus 1.5/1.7.
+See [SAVANA 1.3.5 classification](docs/user/standard-workflow.md#savana-135-classification)
+for model labels and the report audit.
 Both callers use the [same export and reporting path](docs/user/standard-workflow.md#store-the-standard-report-as-compressed-tsv)
 for single-project runs. Shared junctions retain observations from each caller.
 For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).

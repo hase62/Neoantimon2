@@ -747,3 +747,82 @@ test_that("Severus 1.7 recovers oriented anchors and shares the exact SAVANA jun
   sev$vcf_sample_id <- "wrong-sample"
   expect_error(neo_run(source_fixture_project(list(sev), hla = hla)), "explicitly bound sample column")
 })
+
+test_that("SAVANA 1.3.5 model mates produce the expected in-frame fusion", {
+  input <- source_fixture_input("savana135-model.vcf", "somatic_sv_vcf")
+  input$version <- "1.3.5"
+  input$vcf_sample_id <- "fixture-tumor"
+  input$binding_reason <- "Declared artificial tumor column"
+  p <- neo_run(source_fixture_project(list(input), hla = list("patient-1" = "HLA-A*02:01")))
+  x <- Neoantimon2:::source_read(p)
+  expect_identical(vapply(x$observations, `[[`, "", "observed_status"),
+    rep("STRUCTURAL_HYPOTHESIS", 2L))
+  expect_length(x$canonical_events, 2L) # two oriented transcript hypotheses
+  expect_setequal(unlist(lapply(x$canonical_events, `[[`, "observation_ids")),
+    vapply(x$observations, `[[`, "", "observation_id"))
+  translated <- Filter(function(h) h$status == "TRANSLATED", x$hypotheses)
+  expect_true(any(vapply(translated, function(h)
+    identical(h$orf$protein, "MKPGKTYVRTYVRKPGKPGKP") &&
+      identical(h$orf$frame_state, "in_frame"), TRUE)))
+  expect_identical(neo_results(neo_project(path = p$path)), neo_results(p))
+})
+
+test_that("SAVANA CLASS is exact and mode scoped, including independently evaluated mates", {
+  input <- source_fixture_input("savana135-model.vcf", "somatic_sv_vcf")
+  input$version <- "1.3.5"
+  input$vcf_sample_id <- "fixture-tumor"
+  input$binding_reason <- "Declared artificial tumor column"
+  p <- source_fixture_project(list(input))
+  reference <- Neoantimon2:::event_reference_open(Neoantimon2:::reference_bundle(p))
+  on.exit(Neoantimon2:::event_reference_close(reference))
+  original <- readLines(input$path)
+  bound <- p$inputs[[1L]]
+  bound$resolved_path <- tempfile(fileext = ".vcf")
+  on.exit(unlink(bound$resolved_path), add = TRUE)
+  classify <- function(lines, version = "1.3.5", reverse = FALSE) {
+    if (reverse) lines[(length(lines)-1L):length(lines)] <- rev(tail(lines, 2))
+    writeLines(lines, bound$resolved_path)
+    bound$version <- version
+    Neoantimon2:::source_bnd_rows(bound, reference)
+  }
+  status <- function(lines, ...) vapply(classify(lines, ...), `[[`, "", "observed_status")
+  replace <- function(value)
+    sub("CLASS=PREDICTED_SOMATIC(?=\t)", value, original, perl = TRUE)
+  expect_identical(status(replace("CLASS=RESCUED_SOMATIC")), rep("STRUCTURAL_HYPOTHESIS",2))
+  for (value in c("PREDICTED_GERMLINE", "PREDICTED_NOISE", "PREDICTED_BOTH", "PREDICTED_NEITHER",
+      "REJECTED_LOW_SUPPORT", "REJECTED_LOW_AF", "RESCUED_CNA", "PASSED_SOMATIC_STRICT",
+      "PASSED_SOMATIC_LENIENT", "SOMATIC", "UNKNOWN", ".", "", "PREDICTED_SOMATIC,RESCUED_SOMATIC")) {
+    expect_identical(status(replace(paste0("CLASS=",value))), rep("CLASSIFICATION_EXCLUDED",2))
+  }
+  expect_identical(status(replace("CLASSIFICATION=PREDICTED_SOMATIC")), rep("CLASSIFICATION_EXCLUDED",2))
+  expect_identical(status(sub(";CLASS=PREDICTED_SOMATIC(?=\t)", "", original, perl = TRUE)), rep("CLASSIFICATION_EXCLUDED",2))
+  expect_error(classify(replace("CLASS=SOMATIC;CLASS=PREDICTED_SOMATIC")), "duplicate VCF INFO key.*input.*line")
+  expect_identical(status(original, version = "1.3.4"), rep("SAVANA_VERSION_MISMATCH",2))
+  expect_identical(status(sub("source=SAVANAv1.3.5","source=other",original)), rep("CLASSIFICATION_EXCLUDED",2))
+  expect_identical(status(append(original,"##source=other",after=2L)), rep("SAVANA_CALLER_AMBIGUOUS",2))
+  for (description in c("Variant class as defined in params JSON custom.json",
+                        "Variant class prediction from legacy strict/lenient filters None")) {
+    alt <- sub("Variant class prediction from model None [(]after filtering for low AF or support[)]",
+      description, replace("CLASS=PASSED_SOMATIC_STRICT"))
+    expect_identical(status(alt), rep("SAVANA_CLASSIFICATION_MODE_UNSUPPORTED",2))
+  }
+  pacbio <- sub("Variant class prediction from model None [(]after filtering for low AF or support[)]",
+    "Variant class prediction using PacBio filters", replace("CLASS=SOMATIC"))
+  expect_identical(status(pacbio), rep("STRUCTURAL_HYPOTHESIS",2))
+  mix <- original
+  for (v in c("RESCUED_SOMATIC", "PREDICTED_NOISE")) {
+    mix[length(mix)] <- sub("PREDICTED_SOMATIC",v,tail(original,1L),fixed=TRUE)
+    for (reverse in c(FALSE,TRUE)) {
+      expect_setequal(status(mix, reverse=reverse), if (v=="RESCUED_SOMATIC")
+        "INCONSISTENT_MATE_CLASSIFICATION" else c("CLASSIFICATION_EXCLUDED","MATE_CLASSIFICATION_EXCLUDED"))
+    }
+  }
+  guards <- list(
+    FILTER_EXCLUDED = sub("\tPASS\t","\tLowQual\t",original),
+    INSUFFICIENT_TUMOR_SUPPORT = sub("TUMOUR_READ_SUPPORT=5","TUMOUR_READ_SUPPORT=0",original),
+    GENOTYPE_ALT_NOT_CONFIRMED = sub("0/1$","0/0",original),
+    IMPRECISE_BREAKEND = replace("IMPRECISE;CLASS=PREDICTED_SOMATIC"),
+    UNSUPPORTED_SV_TYPE = sub("SVTYPE=BND","SVTYPE=INS",original)
+  )
+  for (reason in names(guards)) expect_identical(status(guards[[reason]]),rep(reason,2))
+})

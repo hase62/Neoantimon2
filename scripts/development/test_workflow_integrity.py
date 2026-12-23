@@ -94,8 +94,10 @@ def main():
         report = work / "report/pmhc_candidates.tsv"
         original_report = report.read_bytes()
         report.write_bytes(original_report + b"corrupt\n")
-        rejected = run_cli(repo, case, "reopen", cfg, expected=3)
-        assert "Report provenance or hash mismatch" in rejected.stdout
+        run_cli(repo, case, "reopen", cfg, expected=3)
+        rejection = json.loads((work / "status-reopen.json").read_text())
+        assert rejection["status"] == "EXECUTION_FAILED"
+        assert rejection["error"] == "INTEGRITY_FAILURE: Artifact pmhc_candidates.tsv"
         report.write_bytes(original_report)
         run_cli(repo, case, "reopen", cfg)
         assert digest(audit_path) == audit_hash
