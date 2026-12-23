@@ -898,6 +898,9 @@ their own states. [Input and evidence schemas](inputs.md) · [Results and WT com
 
 ## Compare a SAVANA reacceptance run
 
+For the synthetic 1.3.5 model fixture, add `--savana-135` to the
+[licensed Class I check](#check-a-licensed-class-i-archive-with-synthetic-inputs).
+
 For a site acceptance rerun after the SAVANA gate change, retain the strict
 baseline comparison. A change in the SAVANA path can change a fusion or add a
 fusion Origin to an existing pMHC. Use

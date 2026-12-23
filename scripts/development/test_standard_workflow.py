@@ -180,6 +180,8 @@ def main():
     real_mode = parser.add_mutually_exclusive_group()
     real_mode.add_argument("--real-i-archive", type=Path, help="locally obtained NetMHCpan 4.2f archive")
     real_mode.add_argument("--real-ii", type=Path, help="existing verified NetMHCIIpan installation")
+    parser.add_argument("--savana-135", action="store_true",
+                        help="use the SAVANA 1.3.5 fixture and Class I lengths 8–12")
     arg = parser.parse_args()
     repo, evidence = arg.repo.resolve(), arg.evidence.resolve()
     evidence.mkdir()
@@ -197,7 +199,10 @@ def main():
         return {"input_id": role, "input_role": role, "sample_id": "demo", "path": str(path),
                 "vcf_sample_id": column, "version": "synthetic-v1",
                 "binding_reason": "Authored synthetic test binding"}
-    bnd = declared(repo / "tests/fixtures/source/savana-bnd.vcf", "somatic_sv_vcf", "fixture-tumor")
+    fixture = "savana135-model.vcf" if arg.savana_135 else "savana-bnd.vcf"
+    bnd = declared(repo / "tests/fixtures/source" / fixture, "somatic_sv_vcf", "fixture-tumor")
+    if arg.savana_135:
+        bnd["version"] = "1.3.5"
     snv = declared(small, "somatic_vcf", "VARIANTS")
     zero = declared(empty, "somatic_vcf", "VARIANTS")
     class_i = ["HLA-A*02:01", "HLA-B*07:02", "HLA-C*07:02"]
@@ -245,7 +250,10 @@ def main():
         work.mkdir()
         config = work / "standard.yaml"
         result_dir = work / "nested result with spaces"
-        config.write_text(json.dumps(synthetic_config(repo, result_dir, inputs, predictors, hla)) + "\n")
+        declaration = synthetic_config(repo, result_dir, inputs, predictors, hla)
+        if arg.savana_135:
+            declaration["core"]["peptides"]["class_i_lengths"] = list(range(8, 13))
+        config.write_text(json.dumps(declaration) + "\n")
         if expected == "PARTIAL_SUCCESS":
             # Prepare must refuse the missing BA rank. Install separately to
             # test the runtime's partial-success behavior with the same tool.
