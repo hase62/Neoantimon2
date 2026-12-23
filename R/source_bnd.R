@@ -85,6 +85,47 @@ source_severus15_pair <- function(a, b, p, q) {
   list(local = p, mate = q)
 }
 
+# The classifier writes its mode in the INFO definition, independently of
+# the SAVANA caller version. A model path is descriptive, not a prerequisite.
+source_savana_classification <- function(meta, version, savana) {
+  if (!savana) return("other_caller")
+  sources <- grep("^##source=", meta, value = TRUE)
+  official <- grep("^##source=SAVANAv[0-9]", sources, value = TRUE)
+  if (!length(official)) return("compatibility")
+  if (length(sources) != 1L) return("ambiguous_caller")
+  if (length(version) == 1L && nzchar(version) &&
+      !identical(official, paste0("##source=SAVANAv", version)))
+    return("version_mismatch")
+  if (!identical(official, "##source=SAVANAv1.3.5")) return("compatibility")
+
+  defs <- lapply(grep("^##INFO=<", meta, value = TRUE), event_vcf_meta)
+  classes <- Filter(function(d) identical(d[["ID"]], "CLASS"), defs)
+  if (length(classes) != 1L) return("unknown")
+  d <- classes[[1L]]
+  if (!identical(d[["Number"]], "1") || !identical(d[["Type"]], "String"))
+    return("unknown")
+  description <- d[["Description"]]
+  if (is.null(description)) return("unknown")
+  if (identical(description, "Variant class prediction using PacBio filters")) return("pacbio")
+  if (startsWith(description, "Variant class prediction from model ") &&
+      endsWith(description, " (after filtering for low AF or support)")) return("model")
+  if (startsWith(description, "Variant class prediction from legacy strict/lenient filters"))
+    return("legacy")
+  if (startsWith(description, "Variant class as defined in params JSON")) return("custom_params")
+  "unknown"
+}
+
+source_bnd_class_reason <- function(value, mode) {
+  if (mode == "version_mismatch") return("SAVANA_VERSION_MISMATCH")
+  if (mode == "ambiguous_caller") return("SAVANA_CALLER_AMBIGUOUS")
+  if (mode == "other_caller" && is.null(value)) return(NULL)
+  if (mode %in% c("legacy", "custom_params", "unknown"))
+    return("SAVANA_CLASSIFICATION_MODE_UNSUPPORTED")
+  allowed <- if (mode == "model") c("PREDICTED_SOMATIC", "RESCUED_SOMATIC") else "SOMATIC"
+  if (!is.character(value) || !value %in% allowed) return("CLASSIFICATION_EXCLUDED")
+  NULL
+}
+
 source_bnd_rows <- function(input, reference) {
   lines <- reference_lines(input$resolved_path)
   headers <- which(startsWith(lines, "#CHROM\t"))
@@ -125,6 +166,7 @@ source_bnd_rows <- function(input, reference) {
     stop("Severus requires explicit selection of the tumor VCF column and its binding reason")
   savana <- any(grepl("savana", caller_header, ignore.case = TRUE))
   provider <- if (severus) "Severus" else if (savana) "SAVANA" else "paired_breakend_vcf"
+  classification_mode <- source_savana_classification(meta, version, savana && !severus)
   hash <- digest::digest(file = input$resolved_path, algo = "sha256", serialize = FALSE)
   rows <- lapply(seq_along(lines)[seq_along(lines) > h], function(i) {
     fail <- function(reason) stop(reason, " for input ", input$input_id,
@@ -138,7 +180,7 @@ source_bnd_rows <- function(input, reference) {
     forms <- vapply(alts, event_vcf_alt_class, "", USE.NAMES = FALSE)
     if ("INVALID" %in% forms || ("NO_ALT" %in% forms && length(forms) != 1L))
       fail("Malformed SV VCF ALT")
-    info <- event_vcf_info_map(f[[8L]])
+    info <- tryCatch(event_vcf_info_map(f[[8L]]), error = function(e) fail(conditionMessage(e)))
     format <- if (is.na(column)) NULL else event_vcf_format(list(keys = f[[9L]],
       sample = f[[column]]))
     gt <- format$GT
@@ -165,8 +207,8 @@ source_bnd_rows <- function(input, reference) {
     reads <- r$info$TUMOUR_READ_SUPPORT
     if (!is.null(reads) && (!is.character(reads) || !grepl("^[0-9]+$", reads) ||
         as.numeric(reads) < 1)) return("INSUFFICIENT_TUMOR_SUPPORT")
-    if (!is.null(r$info$CLASS) && !identical(r$info$CLASS, "SOMATIC"))
-      return("CLASSIFICATION_EXCLUDED")
+    reason <- source_bnd_class_reason(r$info[["CLASS"]], classification_mode)
+    if (!is.null(reason)) return(reason)
     if (severus) {
       if (is.null(r$info$PRECISE)) return("BREAKEND_PRECISION_UNDECLARED")
       if (is.null(r$gt)) return("GENOTYPE_ALT_NOT_CONFIRMED")
@@ -212,11 +254,12 @@ source_bnd_rows <- function(input, reference) {
       support = list(tumor_reads = a$info$TUMOUR_READ_SUPPORT,
         normal_reads = a$info$NORMAL_READ_SUPPORT, tumor_af = a$info$TUMOUR_AF,
         normal_af = a$info$NORMAL_AF),
-      provider_classification = a$info$CLASS, provider_filters = a$filter,
+      provider_classification = a$info[["CLASS"]], provider_filters = a$filter,
       raw_fields = raw, artifact = artifact,
       mapping_status = if (is.null(reason)) "PENDING" else reason,
       observed_status = if (is.null(reason)) "STRUCTURAL_HYPOTHESIS" else reason,
       tumor_specificity = "normal_not_evaluated")
+    if (savana && !severus) out$provider_classification_mode <- classification_mode
     if (severus) {
       out$support <- list(tumor_reads = a$format$DV, tumor_ref_reads = a$format$DR,
         tumor_af = a$format$VAF, tumor_haplotype_af = a$format$hVAF,
@@ -247,6 +290,9 @@ source_bnd_rows <- function(input, reference) {
       return(record(a, b, reason = "COMPLEX_BREAKEND_EVENT_UNRESOLVED"))
     reason <- valid(b)
     if (!is.null(reason)) return(record(a, b, reason = paste0("MATE_", reason)))
+    if (classification_mode == "model" &&
+        !identical(a$info[["CLASS"]], b$info[["CLASS"]]))
+      return(record(a, b, reason = "INCONSISTENT_MATE_CLASSIFICATION"))
     p <- source_bnd_alt(a$alt, a$ref, severus)
     q <- source_bnd_alt(b$alt, b$ref, severus)
     if (is.null(p) || is.null(q)) return(record(a, b, reason = "UNSUPPORTED_BREAKEND_ALT"))
