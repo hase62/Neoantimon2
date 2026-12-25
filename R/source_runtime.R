@@ -154,7 +154,10 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   }
   # The biological grouping already distinguishes reciprocal observations
   # from their canonical events. Other source types also have event IDs.
-  groups_seen <- 0L
+  groups_seen <- pairs_seen <- structures_seen <- 0L
+  report_work <- function(i) tick(i, c(list(events_started = groups_seen,
+    pairs_examined = pairs_seen, structures_started = structures_seen,
+    hypotheses = length(hypotheses), origins = length(origins)), work_counts()))
   observation_ids <- lapply(groups, function(g)
     as.list(sort(vapply(g, `[[`, "", "observation_id"))))
   present_structural <- any(vapply(events, function(e)
@@ -185,8 +188,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   run_progress_stage(project, "source_hypotheses", {
     for (group in groups) {
       groups_seen <- groups_seen + 1L
-      tick(groups_seen, c(list(events_processed = groups_seen,
-        hypotheses = length(hypotheses), origins = length(origins)), work_counts()))
+      report_work(groups_seen)
       event <- group[[1L]]
       sorted_ids <- observation_ids[[event$source_event_id]]
       if (event$source_type == "breakend") next
@@ -206,6 +208,10 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
         if (!is.null(measure)) measure$proposals <- measure$proposals +
           as.double(length(left_models)) * length(right_models)
         for (left in left_models) for (right in right_models) {
+          if (!is.null(measure)) {
+            pairs_seen <- pairs_seen + 1
+            if (pairs_seen %% 128L == 0L) report_work(pairs_seen)
+          }
           altered <- source_fusion_structure(event, left, right, bundle)
           if (!is.null(altered)) structures[[length(structures) + 1L]] <- altered
         }
@@ -230,6 +236,10 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       }
       if (!is.null(measure)) measure$modeled <- measure$modeled + length(structures)
       for (altered in structures) {
+        if (!is.null(measure)) {
+          structures_seen <- structures_seen + 1
+          if (structures_seen %% 128L == 0L) report_work(structures_seen)
+        }
         ids <- if (supplied) altered$transcript_id else if (event$source_type == "fusion") c(
           altered$source_models$left$model$transcript_id,
           altered$source_models$right$model$transcript_id) else

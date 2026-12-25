@@ -217,12 +217,12 @@ extern SEXP neo_json_close(SEXP pointer);
 extern SEXP neo_json_array_cells(SEXP, SEXP);
 extern SEXP neo_process_memory(void);
 extern SEXP neo_interval_max_ends(SEXP);
-extern SEXP neo_interval_hits(SEXP, SEXP, SEXP, SEXP);
+extern SEXP neo_interval_hits(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP neo_phase_conflicts(SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef methods[] = {
     {"neo_interval_max_ends", (DL_FUNC) &neo_interval_max_ends, 1},
-    {"neo_interval_hits", (DL_FUNC) &neo_interval_hits, 4},
+    {"neo_interval_hits", (DL_FUNC) &neo_interval_hits, 5},
     {"neo_phase_conflicts", (DL_FUNC) &neo_phase_conflicts, 4},
     {"neo_report_json", (DL_FUNC) &neo_report_json, 1},
     {"neo_json_open", (DL_FUNC) &neo_json_open, 1},

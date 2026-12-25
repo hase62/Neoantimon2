@@ -56,19 +56,39 @@ static void collect(const double *end, const double *max_end, int lo,
         collect(end, max_end, mid + 1, hi, last, start, result, count);
 }
 
-SEXP neo_interval_hits(SEXP ends, SEXP subtree, SEXP starts, SEXP sizes)
+static int last_start(const double *starts, int n, double upper)
 {
-    const double *end = REAL(ends), *max_end = REAL(subtree), *start = REAL(starts);
-    const int *size = INTEGER(sizes);
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (starts[mid] <= upper)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo - 1;
+}
+
+SEXP neo_interval_hits(SEXP starts, SEXP ends, SEXP subtree, SEXP lower, SEXP upper)
+{
+    const double *begin = REAL(starts), *end = REAL(ends), *max_end = REAL(subtree);
+    const double *from = REAL(lower), *to = REAL(upper);
+    int n = LENGTH(ends);
+    R_xlen_t n_queries = XLENGTH(lower);
+    int *last = (int *) R_alloc(n_queries, sizeof(int));
     R_xlen_t count = 0;
-    for (R_xlen_t i = 0; i < XLENGTH(starts); ++i)
-        if (size[i])
-            collect(end, max_end, 0, LENGTH(ends) - 1, size[i] - 1, start[i], NULL, &count);
+    for (R_xlen_t i = 0; i < n_queries; ++i) {
+        if ((i & 65535) == 0)
+            R_CheckUserInterrupt();
+        last[i] = last_start(begin, n, to[i]);
+        if (last[i] >= 0)
+            collect(end, max_end, 0, n - 1, last[i], from[i], NULL, &count);
+    }
     SEXP result = PROTECT(Rf_allocVector(INTSXP, count));
     count = 0;
-    for (R_xlen_t i = 0; i < XLENGTH(starts); ++i)
-        if (size[i])
-            collect(end, max_end, 0, LENGTH(ends) - 1, size[i] - 1, start[i], INTEGER(result), &count);
+    for (R_xlen_t i = 0; i < n_queries; ++i)
+        if (last[i] >= 0)
+            collect(end, max_end, 0, n - 1, last[i], from[i], INTEGER(result), &count);
     UNPROTECT(1);
     return result;
 }

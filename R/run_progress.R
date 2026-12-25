@@ -53,7 +53,7 @@ run_progress_tick <- function(project, stage, interval = 45) {
     if (i %% 128L != 0L) return(invisible(NULL))
     now <- proc.time()[["elapsed"]]
     if ((now - last) < interval) return(invisible(NULL))
-    run_progress(path, stage, "IN_PROGRESS", started, detail)
+    run_progress(path, stage, "UPDATE", started, detail)
     last <<- now
     invisible(NULL)
   }

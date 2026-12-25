@@ -158,6 +158,8 @@ phase_evidence <- function(markers, tick) {
     emit <- function(a, b, left, right, kind = "SHARED_MARKER") {
       pair <- sort(c(left, right), method = "radix")
       k <<- k + 1L
+      if (k %% 128L == 0L)
+        tick(k, list(markers_processed = processed - 1L, anchor_evidence = k))
       evidence[[k]] <<- list(source_block = pair[[1L]], target_block = pair[[2L]],
         orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
         evidence = kind, marker = a$marker,

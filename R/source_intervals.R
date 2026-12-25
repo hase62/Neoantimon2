@@ -6,7 +6,7 @@ source_interval_index <- function(keys, start, end) {
   values <- lapply(groups, function(ids) {
     ids <- ids[order(start[ids], method = "radix")]
     ends <- as.double(end[ids])
-    list(start = start[ids], end = ends, subtree = .Call(neo_interval_max_ends, ends),
+    list(start = as.double(start[ids]), end = ends, subtree = .Call(neo_interval_max_ends, ends),
       ordinal = ids)
   })
   external_value_index(names(groups), values)
@@ -15,8 +15,10 @@ source_interval_index <- function(keys, start, end) {
 source_interval_query <- function(index, key, start, end) {
   ranges <- index[[key]]
   if (is.null(ranges) || !length(start)) return(integer())
-  size <- interval_search(end, ranges$start)
-  ranks <- .Call(neo_interval_hits, ranges$end, ranges$subtree, as.double(start), size)
+  # Older R versions check all starts inside findInterval(). Bound both
+  # ends of the query in native code so a one-point search stays sublinear.
+  ranks <- .Call(neo_interval_hits, ranges$start, ranges$end, ranges$subtree,
+    as.double(start), as.double(end))
   sort(unique(ranges$ordinal[ranks]), method = "radix")
 }
 
