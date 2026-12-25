@@ -256,7 +256,7 @@ else
 fi
 
 code=0
-"$NEO_CORE/scripts/development/run_wgs_acceptance.sh" "$config" "$root/stages" || code=$?
+sh "$NEO_CORE/scripts/development/run_wgs_acceptance.sh" "$config" "$root/stages" || code=$?
 printf '%s\n' "$code" >"$root/workflow.exit"
 df -Pk "$parent" "${TMPDIR:-/tmp}" /tmp >"$root/disk-after.txt"
 if [ -d "$work/report" ]; then du -sk "$work/report" >"$root/report-allocated-kib.txt"; fi
