@@ -1,0 +1,64 @@
+#!/usr/bin/env Rscript
+# Use independent Mk.1 and candidate libraries with R_LIBS. No predictor I/O:
+# synthetic NetMHCpan-shaped rows exercise preparation, validation and export.
+args <- commandArgs(TRUE)
+stopifnot(length(args) %in% 2:3)
+n <- as.integer(args[[1L]])
+target <- args[[2L]]
+dir.create(target)
+profile <- length(args) == 3L
+ns <- asNamespace("Neoantimon2")
+alphabet <- strsplit("ACDEFGHIKLMNPQRSTVWY", "")[[1L]]
+sequence <- function(i) paste0(c("ACD", alphabet[1L + i %/% 19^(0:5) %% 19L]), collapse = "")
+allele <- c("HLA-A*02:01", "HLA-B*07:02", "HLA-C*07:02")
+ids <- sprintf("candidate-%08d", seq_len(n))
+origin_ids <- function(i) sprintf("origin-%08d-%02d", i, seq_len(2L + i %% 2L))
+candidates <- lapply(seq_len(n), function(i) {
+  seq <- sequence(i)
+  a <- allele[i %% length(allele) + 1L]
+  list(candidate_id = ids[[i]], sample_peptide_id = paste0("pep", i),
+    peptide_sequence = seq, ligand_sequence = seq, hla_allele = a, mhc_key = a,
+    hla_class = "I", sample_id = "synthetic", origin_ids = as.list(origin_ids(i)),
+    dna_evidence = list(notes = paste0('quote " and tab\t and newline\n', strrep("synthetic ", 40L))))
+})
+origins <- unlist(lapply(seq_len(n), function(i) lapply(origin_ids(i), function(id)
+  list(origin_id = id, sample_id = "synthetic", peptide_sequence = candidates[[i]]$peptide_sequence,
+    measurements = list(integer(0), list(), NULL, 0L, 3.2, list(NA_real_)),
+    evidence = list(variant = list(start = i, end = i + 1L))))), recursive = FALSE)
+cap <- list(tasks = c("mhc1_binding", "mhc1_presentation"), hla_class = "I",
+  lengths = 8:12, alphabet = paste(alphabet, collapse = ""), available = TRUE)
+row <- list(run_id = "synthetic", analysis_context = "fixture", sample_id = "synthetic",
+  peptide_id = "", candidate_id = "", presenter = "", external_allele = "",
+  task = "mhc1_binding", predictor = "netmhcpan", predictor_version = "synthetic",
+  model_version = NULL, model_version_status = "unknown", metric = "BA_nM",
+  raw_score = 0, percentile_rank = 0, score_direction = "lower_is_better", unit = "nM",
+  status = "evaluated", message = NULL, raw_output_ref = "mock.txt", raw_row_index = 1L,
+  predictor_column = "Aff(nM)", adapter_version = ns$predictor_adapter_version(),
+  evidence_schema_version = ns$predictor_evidence_schema_version())
+prediction <- list(run_id = "synthetic", provider = "netmhcpan", task = "mhc1_binding",
+  evidence_schema_version = row$evidence_schema_version, adapter_version = row$adapter_version,
+  candidate_ids = as.list(ids), core_evidence = list(), statuses = list(), raw_artifacts = list(),
+  evidence = unlist(lapply(seq_len(n), function(i) lapply(c("BA_nM", "BA_rank", "EL_score", "EL_rank"),
+    function(metric) { row$candidate_id <- ids[[i]]; row$metric <- metric; row })), recursive = FALSE))
+measure <- function(name, code) {
+  path <- file.path(target, name)
+  gc()
+  if (profile) Rprof(paste0(path, ".Rprof"), interval = 0.01, memory.profiling = TRUE)
+  time <- system.time(result <- force(code), gcFirst = FALSE)
+  if (profile) {
+    Rprof(NULL)
+    print(head(summaryRprof(paste0(path, ".Rprof"), memory = "both")$by.total, 20L))
+  }
+  cat(name, unname(time[1:3]), length(candidates), length(origins), length(prediction$evidence), "\n")
+  result
+}
+prepared <- measure("prediction_prepare", ns$predictor_prepare(candidates, "netmhcpan", "mhc1_binding", cap))
+invisible(measure("prediction_validate", ns$predictor_validate_result(prediction)))
+graph <- measure("export_graph_links", ns$external_merge_graph(candidates, origins, normalize = FALSE))
+invisible(measure("export_tsv", {
+  for (table in c("candidates", "origins", "links"))
+    ns$external_write_tsv(graph[[table]], ns$external_fields(graph[[table]], character()),
+      file.path(target, paste0(table, ".tsv")))
+}))
+invisible(measure("export_json", ns$atomic_json(graph, file.path(target, "annotations.json"))))
+saveRDS(prepared, file.path(target, "prepared.rds"), compress = FALSE)

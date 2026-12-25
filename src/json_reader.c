@@ -129,3 +129,35 @@ SEXP neo_json_next(SEXP pointer, SEXP value)
     }
     return Rf_ScalarString(Rf_mkCharLenCE(reader->buffer, (int) size, CE_UTF8));
 }
+
+/* Split the compact array just serialized by jsonlite, without decoding or
+ * re-encoding any cells. Commas inside strings or containers are untouched. */
+SEXP neo_json_array_cells(SEXP text, SEXP count)
+{
+    SEXP string = STRING_ELT(text, 0);
+    const char *value = CHAR(string);
+    int size = Rf_length(string), n = Rf_asInteger(count);
+    if (size < 2 || value[0] != '[' || value[size - 1] != ']')
+        Rf_error("Invalid JSON array for TSV encoding");
+    SEXP result = PROTECT(Rf_allocVector(STRSXP, n));
+    int start = 1, depth = 0, quote = 0, escaped = 0, cell = 0;
+    for (int i = 1; i < size; ++i) {
+        char c = value[i];
+        if (quote) {
+            if (escaped) escaped = 0;
+            else if (c == '\\') escaped = 1;
+            else if (c == '"') quote = 0;
+        } else if (!depth && (c == ',' || i == size - 1)) {
+            if (cell >= n || i <= start)
+                Rf_error("JSON array length differs from TSV cell count");
+            SET_STRING_ELT(result, cell++, Rf_mkCharLenCE(value + start, i - start, CE_UTF8));
+            start = i + 1;
+        } else if (c == '"') quote = 1;
+        else if (c == '[' || c == '{') ++depth;
+        else if (c == ']' || c == '}') --depth;
+    }
+    if (cell != n || quote || depth)
+        Rf_error("JSON array length differs from TSV cell count");
+    UNPROTECT(1);
+    return result;
+}

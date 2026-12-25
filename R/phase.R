@@ -107,146 +107,176 @@ phase_conflicted_assertions <- function(assertions) {
   }, TRUE))
 }
 
-phase_orientations <- function(rows) {
-  anchors <- list(); states <- list(); n <- 0L
-  for (row in rows) {
-    assertions <- row$event_details_json$phase_assertions
-    for (a in assertions) {
-      key <- paste(phase_marker_key(row), a$input_id, sep = "/")
-      states[[key]] <- c(states[[key]], if (identical(a$status, "CONFLICT"))
-        "CONFLICT" else if (identical(a$status, "INTERPRETABLE"))
-        a$genotype_state else character())
-      if (!identical(a$status, "INTERPRETABLE") || is.null(a$local_side)) next
-      n <- n + 1L
-      anchors[[n]] <- list(marker = phase_marker_key(row), event_id = row$event_id,
-        block_id = a$block_id, input_id = a$input_id, side = a$local_side,
-        source_record = a$source_record, mechanism = a$mechanism)
-    }
-  }
-  anchors <- Filter(function(a) {
-    observed <- unique(states[[paste(a$marker, a$input_id, sep = "/")]])
-    length(observed) == 1L && observed %in% c("LEFT", "RIGHT")
-  }, anchors)
-  n <- length(anchors)
-  if (n < 2L) return(list())
-  by_marker <- split(anchors, vapply(anchors, `[[`, "", "marker"))
-  evidence <- list(); k <- 0L
-  for (group in by_marker) {
-    group <- phase_sort(group, function(x) canonical_bytes(x))
-    if (length(group) < 2L) next
-    for (i in seq_len(length(group) - 1L)) for (j in seq.int(i + 1L, length(group))) {
-      a <- group[[i]]; b <- group[[j]]
-      # A record carrying both GT/PS and PGT/PID maps those two mechanisms.
-      # Otherwise, only independent inputs with an exact shared marker map.
-      same_record <- identical(a$input_id, b$input_id) &&
-        identical(a$source_record, b$source_record) &&
-        !identical(a$mechanism, b$mechanism)
-      cross_source <- !identical(a$input_id, b$input_id)
-      if ((!same_record && !cross_source) || identical(a$block_id, b$block_id)) next
-      pair <- sort(c(a$block_id, b$block_id), method = "radix")
-      k <- k + 1L
-      evidence[[k]] <- list(source_block = pair[[1L]], target_block = pair[[2L]],
-        orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
-        evidence = if (same_record) "SOURCE_ASSERTION" else "SHARED_MARKER",
-        marker = a$marker, anchor_event_ids = as.list(sort(unique(c(a$event_id,
-          b$event_id)), method = "radix")), source_records = as.list(sort(c(
-          a$source_record, b$source_record), method = "radix")))
-    }
-  }
-  if (!length(evidence)) return(list())
-  by_pair <- split(evidence, vapply(evidence, function(x)
-    paste(x$source_block, x$target_block, sep = "/"), ""))
-  edges <- lapply(by_pair, function(group) {
-    group <- phase_sort(group, function(x) canonical_bytes(x))
-    orientations <- unique(vapply(group, `[[`, "", "orientation"))
-    list(kind = "block_orientation", source_block = group[[1L]]$source_block,
-      target_block = group[[1L]]$target_block,
-      orientation = if (length(orientations) == 1L) orientations[[1L]] else "CONFLICT",
-      evidence = group[[1L]]$evidence, anchors = group)
+phase_markers <- function(rows) {
+  observed <- lapply(rows, function(row) {
+    assertions <- Filter(function(a) a$status %in% c("CONFLICT", "INTERPRETABLE"),
+      row$event_details_json$phase_assertions)
+    if (!length(assertions)) return(NULL)
+    marker <- phase_marker_key(row)
+    lapply(assertions, function(a) list(marker = marker, event_id = row$event_id,
+      block_id = a$block_id, input_id = a$input_id, side = a$local_side,
+      source_record = a$source_record, mechanism = a$mechanism,
+      state = if (a$status == "CONFLICT") "CONFLICT" else a$genotype_state))
   })
-  edges <- phase_sort(unname(edges), function(x) paste(x$source_block, x$target_block))
-  # A parity contradiction disables cross-source reconciliation throughout
-  # its component. Source-local assertions retain their own orientation.
-  nodes <- sort(unique(unlist(lapply(edges, function(e) c(e$source_block,
-    e$target_block)))), method = "radix")
-  parent <- stats::setNames(nodes, nodes)
-  parity <- stats::setNames(integer(length(nodes)), nodes)
-  find <- function(x) {
-    p <- parent[[x]]
-    if (identical(p, x)) return(list(root = x, side = 0L))
-    f <- find(p)
-    list(root = f$root, side = bitwXor(parity[[x]], f$side))
-  }
-  bad <- character()
-  for (e in edges) {
-    a <- find(e$source_block); b <- find(e$target_block)
-    if (e$orientation == "CONFLICT") { bad <- c(bad, a$root, b$root); next }
-    want <- as.integer(e$orientation == "FLIPPED")
-    if (identical(a$root, b$root)) {
-      if (bitwXor(a$side, b$side) != want) bad <- c(bad, a$root)
-    } else {
-      parent[[b$root]] <- a$root
-      parity[[b$root]] <- bitwXor(bitwXor(a$side, b$side), want)
-    }
-  }
-  # Include directly contradictory pairs when identifying poisoned nodes.
-  bad_nodes <- unique(unlist(lapply(edges, function(e) if (e$orientation == "CONFLICT")
-    c(e$source_block, e$target_block) else character())))
-  roots <- unique(c(vapply(bad, function(x) find(x)$root, ""),
-    vapply(bad_nodes, function(x) find(x)$root, "")))
-  if (length(roots)) for (i in seq_along(edges))
-    if (identical(edges[[i]]$evidence, "SHARED_MARKER") &&
-        find(edges[[i]]$source_block)$root %in% roots)
-      edges[[i]]$orientation <- "CONFLICT"
-  edges
+  observed <- unlist(observed, recursive = FALSE, use.names = FALSE)
+  # The marker is a fixed-length hex digest, so its separator is unambiguous.
+  key <- vapply(observed, function(a) paste0(a$marker, "/", a$input_id), "")
+  state <- vapply(observed, `[[`, "", "state")
+  first <- match(key, key)
+  conflict <- unique(first[state != state[first]])
+  sided <- vapply(observed, function(a) !is.null(a$side), TRUE)
+  keep <- which(sided & state %in% c("LEFT", "RIGHT") & !first %in% conflict)
+  anchors <- observed[keep]
+  split(anchors, vapply(anchors, `[[`, "", "marker"))
 }
 
-phase_resolve_events <- function(rows) {
-  if (!length(rows)) return(rows)
-  before <- lapply(rows, function(x) x[c("event_id", "event_key", "canonical_event",
-    "event_role", "contig", "pos", "ref", "alt")])
-  for (i in seq_along(rows)) {
-    row <- rows[[i]]
-    assertions <- unlist(lapply(row$event_details_json$source_records,
-      function(s) phase_source_assertions(row, s)), recursive = FALSE)
-    assertions <- phase_sort(assertions, phase_assertion_key)
-    row$event_details_json$phase_assertions <- assertions
-    usable <- Filter(function(a) identical(a$status, "INTERPRETABLE") &&
-      !identical(a$genotype_state, "ABSENT"), assertions)
-    conflict <- phase_conflicted_assertions(assertions)
-    row["phase_status"] <- list(if (row$event_type == "SEQUENCE") "NOT_APPLICABLE"
-      else if (conflict) "NOT_EVALUABLE"
-      else if (length(usable)) "EVALUATED" else "NOT_PROVIDED")
-    blocks <- sort(unique(vapply(usable, `[[`, "", "block_id")), method = "radix")
-    namespaces <- sort(unique(vapply(usable, `[[`, "", "namespace")), method = "radix")
-    row["phase_set"] <- list(if (length(blocks) == 1L) blocks else NULL)
-    row["phase_namespace"] <- list(if (length(namespaces) == 1L) namespaces else NULL)
-    if (conflict) row$event_warning_codes <- as.list(sort(unique(c(
-      unlist(row$event_warning_codes), "PHASE_UNCERTAIN")), method = "radix"))
-    rows[[i]] <- row
-  }
-  edges <- phase_orientations(rows)
-  # Each graph edge is stored once, on its least anchor event ID. The block
-  # IDs in the edge target the per-event memberships; no event-pair expansion.
-  for (edge in edges) {
-    ids <- sort(unique(unlist(lapply(edge$anchors, `[[`, "anchor_event_ids"))), method = "radix")
-    owner <- match(ids[[1L]], vapply(rows, `[[`, "", "event_id"))
-    if (is.na(owner)) stop("Phase edge anchor missing")
-    rows[[owner]]$phase_links_json[[length(rows[[owner]]$phase_links_json) + 1L]] <- edge
-  }
-  for (i in seq_along(rows)) {
-    rows[[i]]$phase_links_json <- phase_sort(rows[[i]]$phase_links_json,
-      function(x) paste(x$source_block, x$target_block))
-    if (any(vapply(rows[[i]]$phase_links_json,
-      function(x) identical(x$orientation, "CONFLICT"), TRUE))) {
-      rows[[i]]$event_warning_codes <- as.list(sort(unique(c(
-        unlist(rows[[i]]$event_warning_codes), "PHASE_UNCERTAIN")), method = "radix"))
+# Cross two eligible classes only after excluding identical blocks. Groups
+# are traversed once and every eligible anchor pair retains its own evidence.
+phase_anchor_pairs <- function(by_class, emit) {
+  if (length(by_class) < 2L ||
+      length(unique(unlist(lapply(by_class, names), use.names = FALSE))) < 2L)
+    return(invisible(NULL))
+  for (i in seq_len(length(by_class) - 1L)) for (j in seq.int(i + 1L, length(by_class))) {
+    left <- by_class[[i]]; right <- by_class[[j]]
+    for (a in names(left)) for (b in names(right)) {
+      if (identical(a, b)) next
+      for (x in left[[a]]) for (y in right[[b]]) emit(x, y, a, b)
     }
   }
-  after <- lapply(rows, function(x) x[c("event_id", "event_key", "canonical_event",
-    "event_role", "contig", "pos", "ref", "alt")])
-  if (!identical(before, after)) stop("Phase resolution changed event identity")
-  validate_table(rows, "events")
+  invisible(NULL)
+}
+
+phase_evidence <- function(markers, tick) {
+  evidence <- list(); k <- 0L; processed <- 0L
+  for (group in markers) {
+    processed <- processed + 1L
+    tick(processed, list(markers_processed = processed, anchor_evidence = k))
+    if (length(group) < 2L) next
+    inputs <- split(group, vapply(group, `[[`, "", "input_id"))
+    by_block <- function(x) split(x, vapply(x, `[[`, "", "block_id"))
+    emit <- function(a, b, left, right, kind = "SHARED_MARKER") {
+      pair <- sort(c(left, right), method = "radix")
+      k <<- k + 1L
+      evidence[[k]] <<- list(source_block = pair[[1L]], target_block = pair[[2L]],
+        orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
+        evidence = kind, marker = a$marker,
+        anchor_event_ids = as.list(sort(unique(c(a$event_id, b$event_id)), method = "radix")),
+        source_records = as.list(sort(c(a$source_record, b$source_record), method = "radix")))
+    }
+    if (length(inputs) > 1L) phase_anchor_pairs(lapply(inputs, by_block), emit)
+    for (input in inputs) {
+      if (length(input) < 2L) next
+      mechanism <- vapply(input, `[[`, "", "mechanism")
+      if (all(mechanism == mechanism[[1L]])) next
+      records <- split(seq_along(input), vapply(input, `[[`, "", "source_record"))
+      for (record in records) {
+        if (length(record) < 2L) next
+        groups <- split(input[record], mechanism[record])
+        if (length(groups) > 1L) phase_anchor_pairs(lapply(groups, by_block),
+          function(a, b, left, right) emit(a, b, left, right, "SOURCE_ASSERTION"))
+      }
+    }
+  }
+  evidence
+}
+
+phase_orientations <- function(rows, project = NULL) {
+  markers <- run_progress_stage(project, "phase_marker_grouping", phase_markers(rows),
+    detail = function(result) list(markers = length(result), usable_anchors = sum(lengths(result))))
+  evidence <- run_progress_stage(project, "phase_anchor_evidence",
+    phase_evidence(markers, run_progress_tick(project, "phase_anchor_evidence")),
+    detail = function(result) list(anchor_evidence = length(result)))
+  if (!length(evidence)) return(list())
+  markers <- NULL
+  edges <- run_progress_stage(project, "phase_edge_grouping", {
+    by_pair <- split(evidence, vapply(evidence, function(x)
+      paste(x$source_block, x$target_block, sep = "/"), ""))
+    edges <- lapply(by_pair, function(group) {
+      group <- phase_sort(group, function(x) canonical_bytes(x))
+      orientations <- unique(vapply(group, `[[`, "", "orientation"))
+      list(kind = "block_orientation", source_block = group[[1L]]$source_block,
+        target_block = group[[1L]]$target_block,
+        orientation = if (length(orientations) == 1L) orientations[[1L]] else "CONFLICT",
+        evidence = group[[1L]]$evidence, anchors = group)
+    })
+    phase_sort(unname(edges), function(x) paste(x$source_block, x$target_block))
+  }, detail = function(result) list(edges = length(result)))
+  evidence <- NULL
+  run_progress_stage(project, "phase_conflict_resolution", {
+    source <- vapply(edges, `[[`, "", "source_block")
+    target <- vapply(edges, `[[`, "", "target_block")
+    nodes <- unique(c(source, target))
+    wanted <- match(vapply(edges, `[[`, "", "orientation"), c("SAME", "FLIPPED")) - 1L
+    bad <- .Call(neo_phase_conflicts, match(source, nodes), match(target, nodes),
+      wanted, length(nodes))
+    shared <- vapply(edges, function(e) identical(e$evidence, "SHARED_MARKER"), TRUE)
+    for (i in which(bad & shared)) edges[[i]]$orientation <- "CONFLICT"
+    edges
+  }, detail = function(result) list(blocks = length(nodes), edges = length(result),
+    conflicts = sum(vapply(result, function(e) e$orientation == "CONFLICT", TRUE))))
+}
+
+phase_resolve_events <- function(rows, project = NULL) {
+  if (!length(rows)) return(rows)
+  identity <- c("event_id", "event_key", "canonical_event", "event_role", "contig", "pos", "ref", "alt")
+  run_progress_stage(project, "phase_assertion_generation", {
+    tick <- run_progress_tick(project, "phase_assertion_generation")
+    assertions_total <- 0
+
+    for (i in seq_along(rows)) {
+      row <- rows[[i]]
+      assertions <- unlist(lapply(row$event_details_json$source_records,
+        function(s) phase_source_assertions(row, s)), recursive = FALSE)
+      assertions <- phase_sort(assertions, phase_assertion_key)
+      row$event_details_json$phase_assertions <- assertions
+      usable <- Filter(function(a) identical(a$status, "INTERPRETABLE") &&
+        !identical(a$genotype_state, "ABSENT"), assertions)
+      conflict <- phase_conflicted_assertions(assertions)
+      row["phase_status"] <- list(if (row$event_type == "SEQUENCE") "NOT_APPLICABLE"
+        else if (conflict) "NOT_EVALUABLE"
+        else if (length(usable)) "EVALUATED" else "NOT_PROVIDED")
+      blocks <- sort(unique(vapply(usable, `[[`, "", "block_id")), method = "radix")
+      namespaces <- sort(unique(vapply(usable, `[[`, "", "namespace")), method = "radix")
+      row["phase_set"] <- list(if (length(blocks) == 1L) blocks else NULL)
+      row["phase_namespace"] <- list(if (length(namespaces) == 1L) namespaces else NULL)
+      if (conflict) row$event_warning_codes <- as.list(sort(unique(c(
+        unlist(row$event_warning_codes), "PHASE_UNCERTAIN")), method = "radix"))
+      if (!identical(rows[[i]][identity], row[identity]))
+        stop("Phase resolution changed event identity")
+      rows[[i]] <- row
+      assertions_total <- assertions_total + length(assertions)
+      tick(i, list(events_processed = i, assertions = assertions_total))
+    }
+    invisible(NULL)
+  }, detail = function(result) list(events = length(rows), assertions = assertions_total))
+  edges <- phase_orientations(rows, project)
+  # Each graph edge is stored once, on its least anchor event ID. The block
+  # IDs in the edge target the per-event memberships; no event-pair expansion.
+  run_progress_stage(project, "phase_edge_ownership", {
+    if (length(edges)) {
+      least_anchor <- vapply(edges, function(edge) sort(unique(unlist(
+        lapply(edge$anchors, `[[`, "anchor_event_ids"))), method = "radix")[[1L]], "")
+      owners <- match(least_anchor, vapply(rows, `[[`, "", "event_id"))
+      if (anyNA(owners)) stop("Phase edge anchor missing")
+      assignments <- split(seq_along(edges), owners)
+      for (key in names(assignments)) {
+        i <- as.integer(key)
+        rows[[i]]$phase_links_json <- c(rows[[i]]$phase_links_json, edges[assignments[[key]]])
+      }
+    }
+    for (i in seq_along(rows)) {
+      rows[[i]]$phase_links_json <- phase_sort(rows[[i]]$phase_links_json,
+        function(x) paste(x$source_block, x$target_block))
+      if (any(vapply(rows[[i]]$phase_links_json,
+        function(x) identical(x$orientation, "CONFLICT"), TRUE))) {
+        rows[[i]]$event_warning_codes <- as.list(sort(unique(c(
+          unlist(rows[[i]]$event_warning_codes), "PHASE_UNCERTAIN")), method = "radix"))
+      }
+    }
+    invisible(NULL)
+  }, detail = list(events = length(rows), edges = length(edges)))
+  run_progress_stage(project, "phase_validation", validate_table(rows, "events"),
+    detail = list(events = length(rows)))
   rows
 }
 
@@ -273,18 +303,24 @@ phase_relative_events <- function(rows, first_id, second_id) {
   candidates <- list()
   walk <- function(from, to) {
     if (from == to) return(list(side = 0L, evidence = "SOURCE_ASSERTION"))
-    queue <- list(list(node = from, side = 0L, depth = 0L, evidence = "SOURCE_ASSERTION")); seen <- character()
-    while (length(queue)) {
-      item <- queue[[1L]]; queue <- queue[-1L]
-      if (item$node %in% seen) next
-      seen <- c(seen, item$node)
+    queue <- list(list(node = from, side = 0L, depth = 0L, evidence = "SOURCE_ASSERTION"))
+    seen <- new.env(hash = TRUE, parent = emptyenv())
+    seen[[from]] <- TRUE
+    head <- tail <- 1L
+    while (head <= tail) {
+      item <- queue[[head]]
+      head <- head + 1L
       if (item$node == to) return(list(side = item$side,
         evidence = if (item$depth > 1L) "TRANSITIVE" else item$evidence))
-      for (e in index$edges[[item$node]])
-        queue[[length(queue) + 1L]] <- list(node = if (item$node == e$source_block)
-          e$target_block else e$source_block,
+      for (e in index$edges[[item$node]]) {
+        node <- if (item$node == e$source_block) e$target_block else e$source_block
+        if (!is.null(seen[[node]])) next
+        seen[[node]] <- TRUE
+        tail <- tail + 1L
+        queue[[tail]] <- list(node = node,
           side = bitwXor(item$side, as.integer(e$orientation == "FLIPPED")),
           depth = item$depth + 1L, evidence = e$evidence)
+      }
     }
     NULL
   }

@@ -42,3 +42,19 @@ run_progress_stage <- function(project, stage, code, path = run_progress_path(pr
   status <- "COMPLETED"
   result
 }
+
+# Use cheap iteration counts to avoid a clock read on every inner iteration.
+run_progress_tick <- function(project, stage, interval = 45) {
+  path <- run_progress_path(project)
+  if (is.null(path)) return(function(i, detail) invisible(NULL))
+  started <- proc.time()
+  last <- started[["elapsed"]]
+  function(i, detail) {
+    if (i %% 128L != 0L) return(invisible(NULL))
+    now <- proc.time()[["elapsed"]]
+    if ((now - last) < interval) return(invisible(NULL))
+    run_progress(path, stage, "IN_PROGRESS", started, detail)
+    last <<- now
+    invisible(NULL)
+  }
+}

@@ -23,13 +23,42 @@ external_measure <- function(project, stage, code, detail = list()) {
   run_progress_stage(NULL, stage, code, path = path, detail = detail)
 }
 
+# Batch nested cells with the same jsonlite encoder used for a single cell.
+# Bound each encoded string by the array slice or the one indivisible cell.
+external_tsv_json <- function(values) {
+  if (length(values) == 1L)
+    return(as.character(jsonlite::toJSON(values[[1L]], auto_unbox = TRUE, null = "null", digits = NA)))
+  if (length(values) > 256L || as.numeric(utils::object.size(values)) > 8 * 1024^2) {
+    mid <- length(values) %/% 2L
+    return(c(external_tsv_json(values[seq_len(mid)]),
+      external_tsv_json(values[seq.int(mid + 1L, length(values))])))
+  }
+  text <- jsonlite::toJSON(unname(values), auto_unbox = TRUE, null = "null", digits = NA)
+  .Call(neo_json_array_cells, text, length(values))
+}
+
+external_tsv_flat <- function(rows, fields) {
+  columns <- lapply(fields, function(field) {
+    values <- lapply(rows, `[[`, field)
+    sizes <- lengths(values)
+    nested <- sizes > 0L & (sizes != 1L | vapply(values, is.list, TRUE))
+    simple <- sizes == 1L & !nested
+    out <- rep(NA_character_, length(values))
+    out[simple] <- vapply(values[simple], as.character, "")
+    if (any(nested)) out[nested] <- external_tsv_json(values[nested])
+    out
+  })
+  names(columns) <- fields
+  as.data.frame(columns, check.names = FALSE, stringsAsFactors = FALSE)
+}
+
 external_write_tsv <- function(rows, fields, path, project = NULL) {
   size <- 4096L
   for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
     end <- min(length(rows), start + size - 1L)
     batch <- if (start > end) list() else rows[seq.int(start, end)]
     detail <- list(table = basename(path), rows = length(batch), row_end = end)
-    flat <- external_measure(project, "export_tsv_encode", somatic_flat(batch, fields), detail)
+    flat <- external_measure(project, "export_tsv_encode", external_tsv_flat(batch, fields), detail)
     external_measure(project, "export_tsv_write",
       utils::write.table(flat, path, sep = "\t", row.names = FALSE,
         col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = ""), detail)
@@ -161,7 +190,14 @@ external_annotation_records <- function(graph, family, table) {
   rows <- graph$annotations[[family]][[table]]
   for (part in graph$annotations$sample_graphs)
     rows <- c(rows, external_annotation_records(part, family, table))
-  if (length(rows)) rows <- rows[!duplicated(vapply(rows, function(r) infra_hash(external_plain(r)), ""))]
+  # Distinct canonical IDs imply distinct full records. Rows with a repeated
+  # or missing ID still follow the original full-record deduplication rule.
+  id <- if (family == "source") "source_event_id" else "long_read_source_event_id"
+  keys <- vapply(rows, function(row) if (is.null(row[[id]])) "" else row[[id]], "")
+  possible <- which(!nzchar(keys) | duplicated(keys) | duplicated(keys, fromLast = TRUE))
+  keep <- rep(TRUE, length(rows))
+  keep[possible] <- !duplicated(vapply(rows[possible], function(r) infra_hash(external_plain(r)), ""))
+  rows <- rows[keep]
   rows
 }
 

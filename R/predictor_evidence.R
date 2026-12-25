@@ -12,21 +12,25 @@ predictor_validate_result <- function(result) {
       !is.list(result$statuses) || !is.list(result$raw_artifacts))
     stop("Prediction result arrays required")
   ids <- unlist(result$candidate_ids)
+  member <- external_value_index(ids, as.list(rep(TRUE, length(ids))))
+  has_candidate <- function(id) length(id) == 1L && !is.na(id) &&
+    nzchar(id) && !is.null(member[[id]])
+  required <- c("run_id","analysis_context","sample_id","peptide_id","candidate_id",
+    "presenter","external_allele","task","predictor","predictor_version",
+    "model_version","model_version_status","metric","raw_score","percentile_rank",
+    "score_direction","unit","status","message","raw_output_ref","raw_row_index",
+    "predictor_column","adapter_version","evidence_schema_version")
+  tasks <- peptide_prediction_tasks()
   for (row in result$evidence) {
-    required <- c("run_id","analysis_context","sample_id","peptide_id","candidate_id",
-      "presenter","external_allele","task","predictor","predictor_version",
-      "model_version","model_version_status","metric","raw_score","percentile_rank",
-      "score_direction","unit","status","message","raw_output_ref","raw_row_index",
-      "predictor_column","adapter_version","evidence_schema_version")
     if (!all(required %in% names(row))) stop("Incomplete prediction evidence row")
-    if (!row$candidate_id %in% ids || !identical(row$run_id,result$run_id) ||
+    if (!has_candidate(row$candidate_id) || !identical(row$run_id,result$run_id) ||
         !identical(row$predictor,result$provider) || row$status!="evaluated")
       stop("Prediction evidence identity mismatch")
     if (!is.numeric(row$raw_score) || length(row$raw_score)!=1L ||
         !is.finite(row$raw_score)) stop("Prediction score must be finite")
     if (!row$score_direction %in% c("lower_is_better","higher_is_better"))
       stop("Prediction score direction required")
-    if (!row$task %in% peptide_prediction_tasks()) stop("Unknown prediction task")
+    if (!row$task %in% tasks) stop("Unknown prediction task")
     if (!is.null(row$percentile_rank) && (!is.numeric(row$percentile_rank) ||
         row$percentile_rank<0 || row$percentile_rank>100)) stop("Invalid prediction percentile")
     scalar_text(row$raw_output_ref,"raw output reference")
@@ -37,7 +41,7 @@ predictor_validate_result <- function(result) {
       stop("Prediction row version mismatch")
   }
   for (core in result$core_evidence) {
-    if (!core$candidate_id %in% ids || !identical(core$run_id,result$run_id))
+    if (!has_candidate(core$candidate_id) || !identical(core$run_id,result$run_id))
       stop("Core evidence identity mismatch")
     if (!core$status %in% c("evaluated","unresolved_mapping"))
       stop("Invalid core evidence status")
@@ -65,7 +69,7 @@ predictor_validate_result <- function(result) {
     if (!status$status %in% c("unsupported","unavailable","failed"))
       stop("Invalid prediction status")
     scalar_text(status$reason,"prediction status reason")
-    if (!is.null(status$candidate_id) && !status$candidate_id %in% ids)
+    if (!is.null(status$candidate_id) && !has_candidate(status$candidate_id))
       stop("Status candidate identity mismatch")
   }
   invisible(TRUE)

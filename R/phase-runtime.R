@@ -17,17 +17,22 @@ phase_stage_run <- function(project, event_rows) {
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
       checkpoint_reusable(project, "phase_resolution", fp)) {
-    rows <- jsonlite::read_json(phase_stage_path(project), simplifyVector = FALSE)
-    validate_table(rows, "events")
+    rows <- run_progress_stage(project, "phase_json_read",
+      json_read_records(phase_stage_path(project)))
+    run_progress_stage(project, "phase_validation", validate_table(rows, "events"),
+      detail = list(events = length(rows)))
     return(rows)
   }
   if (!length(cp)) checkpoint_update(project, "phase_resolution", fingerprints = fp)
   checkpoint_update(project, "phase_resolution", "RUNNING", fp)
   tryCatch({
-    rows <- phase_resolve_events(event_rows)
-    atomic_json(rows, phase_stage_path(project))
+    rows <- phase_resolve_events(event_rows, project)
+    run_progress_stage(project, "phase_json_write", atomic_json(rows, phase_stage_path(project)),
+      detail = list(events = length(rows)))
+    output <- run_progress_stage(project, "phase_checksum", phase_stage_output(project),
+      detail = list(bytes = file.size(phase_stage_path(project))))
     checkpoint_update(project, "phase_resolution", "COMPLETED", fp,
-      output_records = list(phase_stage_output(project)))
+      output_records = list(output))
     rows
   }, error = function(e) {
     checkpoint_update(project, "phase_resolution", "FAILED", fp,

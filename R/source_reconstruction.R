@@ -17,15 +17,21 @@ source_model_catalog <- function(bundle, events) {
       'gene_name "([^"]+)"')[, 2L]
     ids <- union(ids, annotation$transcript_id[gene_name %in% named])
   }
-  for (event in events) {
+  breakpoints <- unlist(lapply(events, function(event) {
     s <- event$structure
-    if (!identical(s$evidence_type, "STRUCTURAL_HYPOTHESIS")) next
-    for (bp in list(s$left, s$right)) {
-      hits <- which(annotation$feature == "transcript" & annotation$seqname == bp$contig &
-        annotation$strand == bp$strand & annotation$start <= bp$position &
-        annotation$end >= bp$position)
-      ids <- union(ids, annotation$transcript_id[hits])
-    }
+    if (identical(s$evidence_type, "STRUCTURAL_HYPOTHESIS")) list(s$left, s$right)
+  }), recursive = FALSE, use.names = FALSE)
+  if (length(breakpoints)) {
+    keys <- vapply(breakpoints, function(bp) source_interval_key(bp$contig, bp$strand), "")
+    positions <- vapply(breakpoints, `[[`, 0, "position")
+    by_key <- lapply(split(positions, keys), function(pos) {
+      pos <- sort(unique(pos), method = "radix")
+      list(start = pos, right = pos)
+    })
+    tx <- which(annotation$feature == "transcript")
+    hits <- interval_overlap(by_key, source_interval_key(annotation$seqname[tx],
+      annotation$strand[tx]), annotation$start[tx], annotation$end[tx])
+    ids <- union(ids, annotation$transcript_id[tx[hits]])
   }
   ids <- sort(unique(ids[!is.na(ids)]), method = "radix")
   models <- reconstruction_models(bundle, ids)
@@ -135,21 +141,28 @@ source_fusion_structure <- function(event, left, right, bundle) {
     blocks = blocks, source_models = list(left = left, right = right), source_start = b)
 }
 
-source_fusion_background <- function(event, structure, rows, audit) {
+source_fusion_background <- function(event, structure, rows, audit,
+                                     index = source_background_index(rows, audit),
+                                     measure = NULL) {
   sample <- event$structure$sample_id
-  own <- Filter(function(x) identical(x$event_role, "germline") &&
-    identical(x$sample_id, sample), rows)
-  own_audit <- Filter(function(x) identical(x$summary$sample_id, sample), audit)
+  own <- index$rows[[sample]]
+  own_audit <- index$audit[[sample]]
   coordinates <- structure$coordinates
   for (contig in unique(stats::na.omit(structure$contigs))) {
     pos <- coordinates[which(structure$contigs == contig)]
-    unresolved <- germline_vcf_unresolved(own_audit, sample, contig, pos, pos)
-    if (length(unresolved))
-      return(list(reason = "BND_GERMLINE_ALLELE_UNRESOLVED", germline_unresolved = unresolved))
+    if (length(own_audit)) {
+      ranges <- source_coordinate_runs(pos)
+      unresolved <- unlist(lapply(own_audit, function(input) input$unresolved[
+        source_interval_query(input$index, contig, ranges$start, ranges$end)]),
+        recursive = FALSE, use.names = FALSE)
+      if (length(unresolved))
+        return(list(reason = "BND_GERMLINE_ALLELE_UNRESOLVED", germline_unresolved = unresolved))
+    }
     for (input in own_audit) {
       gap <- input$gaps[[contig]]
       if (is.null(gap)) next
-      i <- findInterval(pos, gap$start)
+      # Keep the old coordinate-order evidence and most recent gap start.
+      i <- if (anyNA(pos)) findInterval(pos, gap$start) else interval_search(pos, gap$start)
       keep <- i > 0L
       hits <- unique(i[keep][pos[keep] <= gap$end[i[keep]]])
       if (length(hits)) return(list(reason = "BND_GERMLINE_CALLABILITY_GAP",
@@ -157,14 +170,33 @@ source_fusion_background <- function(event, structure, rows, audit) {
           contig = contig, start = gap$start[[j]], end = gap$end[[j]]))))
     }
   }
+  if (!length(own$rows)) return(structure)
   fragments <- list(seq_len(structure$left_length),
     seq.int(if (is.null(structure$source_resume_nt)) structure$left_length + 1L else
       structure$source_resume_nt, length(coordinates)))
+  matches <- list()
+  for (indices in fragments) {
+    contigs <- structure$contigs[indices]
+    for (contig in unique(contigs[!is.na(contigs)])) {
+      ranges <- source_coordinate_runs(coordinates[indices][which(contigs == contig)])
+      hits <- source_interval_query(own$index, contig, ranges$start, ranges$end)
+      if (!is.null(measure)) {
+        measure$interval_queries <- measure$interval_queries + length(ranges$start)
+        measure$fragment_hits <- measure$fragment_hits + length(hits)
+      }
+      matches[[length(matches) + 1L]] <- hits
+    }
+  }
+  ordinals <- sort(unique(unlist(matches, use.names = FALSE)), method = "radix")
+  if (!is.null(measure)) measure$unique_hits <- measure$unique_hits + length(ordinals)
   strands <- c(event$structure$left$strand, event$structure$right$strand)
   edits <- list()
-  for (variant in own) {
-    if (is.null(variant$contig) || is.null(variant$pos) || is.null(variant$end)) next
-    edit <- reconstruction_edit_core(variant)
+  # Defer an edit error to its old place in the ordered inspection, after
+  # callability and before any later variant can hold the hypothesis.
+  for (i in sort(unique(c(ordinals, own$errors)), method = "radix")) {
+    variant <- own$rows[[i]]
+    edit <- own$edits[[i]]
+    if (inherits(edit, "error")) stop(edit)
     start <- if (is.null(edit)) variant$pos else edit$start - as.integer(edit$insertion)
     end <- if (is.null(edit)) variant$end else max(edit$start, edit$end)
     for (side in seq_along(fragments)) {
@@ -193,6 +225,7 @@ source_fusion_background <- function(event, structure, rows, audit) {
     }
   }
   if (!length(edits)) return(structure)
+  if (!is.null(measure)) measure$background_apply <- measure$background_apply + 1L
   altered <- translation_apply_map(structure$sequence, edits)
   if (!identical(altered$status, "COMPLETE"))
     return(list(reason = if (altered$status == "REFERENCE_ALLELE_MISMATCH")

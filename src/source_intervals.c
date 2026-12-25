@@ -1,0 +1,67 @@
+#include <R.h>
+#include <Rinternals.h>
+
+/* Use the midpoint of each start-sorted subarray as its root. The maximum
+ * end in that subtree lets queries skip subtrees even when an earlier,
+ * distant interval extends across the query. */
+static double max_ends(const double *end, double *max_end, int lo, int hi)
+{
+    int mid = lo + (hi - lo) / 2;
+    double right = end[mid];
+    if (lo < mid) {
+        double child = max_ends(end, max_end, lo, mid - 1);
+        if (child > right) right = child;
+    }
+    if (mid < hi) {
+        double child = max_ends(end, max_end, mid + 1, hi);
+        if (child > right) right = child;
+    }
+    return max_end[mid] = right;
+}
+
+SEXP neo_interval_max_ends(SEXP ends)
+{
+    SEXP result = PROTECT(Rf_allocVector(REALSXP, XLENGTH(ends)));
+    if (XLENGTH(ends))
+        max_ends(REAL(ends), REAL(result), 0, LENGTH(ends) - 1);
+    UNPROTECT(1);
+    return result;
+}
+
+static void collect(const double *end, const double *max_end, int lo,
+                    int hi, int last, double start, int *result, R_xlen_t *count)
+{
+    if (lo > last)
+        return;
+    int mid = lo + (hi - lo) / 2;
+    if (max_end[mid] < start)
+        return;
+    if (lo < mid)
+        collect(end, max_end, lo, mid - 1, last, start, result, count);
+    if (mid > last)
+        return;
+    if (end[mid] >= start) {
+        if (result)
+            result[*count] = mid + 1;
+        ++(*count);
+    }
+    if (mid < hi)
+        collect(end, max_end, mid + 1, hi, last, start, result, count);
+}
+
+SEXP neo_interval_hits(SEXP ends, SEXP subtree, SEXP starts, SEXP sizes)
+{
+    const double *end = REAL(ends), *max_end = REAL(subtree), *start = REAL(starts);
+    const int *size = INTEGER(sizes);
+    R_xlen_t count = 0;
+    for (R_xlen_t i = 0; i < XLENGTH(starts); ++i)
+        if (size[i])
+            collect(end, max_end, 0, LENGTH(ends) - 1, size[i] - 1, start[i], NULL, &count);
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, count));
+    count = 0;
+    for (R_xlen_t i = 0; i < XLENGTH(starts); ++i)
+        if (size[i])
+            collect(end, max_end, 0, LENGTH(ends) - 1, size[i] - 1, start[i], INTEGER(result), &count);
+    UNPROTECT(1);
+    return result;
+}
