@@ -2,11 +2,12 @@
 # Use independent Mk.1 and candidate libraries with R_LIBS. No predictor I/O:
 # synthetic NetMHCpan-shaped rows exercise preparation, validation and export.
 args <- commandArgs(TRUE)
-stopifnot(length(args) %in% 2:3)
+stopifnot(length(args) %in% 2:4)
 n <- as.integer(args[[1L]])
 target <- args[[2L]]
 dir.create(target)
-profile <- length(args) == 3L
+profile <- "profile" %in% args[-(1:2)]
+with_wt <- "with-wt" %in% args[-(1:2)]
 ns <- asNamespace("Neoantimon2")
 alphabet <- strsplit("ACDEFGHIKLMNPQRSTVWY", "")[[1L]]
 sequence <- function(i) paste0(c("ACD", alphabet[1L + i %/% 19^(0:5) %% 19L]), collapse = "")
@@ -51,6 +52,28 @@ measure <- function(name, code) {
   }
   cat(name, unname(time[1:3]), length(candidates), length(origins), length(prediction$evidence), "\n")
   result
+}
+if (with_wt) {
+  candidates <- lapply(candidates, function(candidate) {
+    candidate$analysis_context <- "synthetic"
+    candidate
+  })
+  wt_origins <- lapply(origins, function(o) {
+    o$wt_peptide_sequence <- paste0("V", substring(o$peptide_sequence, 2L))
+    o$source_event_ids <- list("fixture-snv")
+    o$peptide_phase_status <- "phase_invariant"
+    o$wt_comparison_status <- "REFERENCE_COMPARABLE"
+    o
+  })
+  plan <- measure("prediction_snv_pair_plan", ns$snv_pair_plan(candidates, wt_origins,
+    list(list(event_id = "fixture-snv", event_role = "somatic", event_type = "SNV")), "mhc1_binding"))
+  stopifnot(length(plan$pairs) == length(origins), length(plan$queries) == length(candidates))
+  prepared <- measure("prediction_prepare_with_wt", ns$predictor_prepare(c(candidates,
+    plan$queries), "netmhcpan", "mhc1_binding", cap))
+  stopifnot(length(prepared$queries) == 2L * length(candidates))
+  cat("mutant", length(candidates), "WT queries", length(plan$queries), "Origin pairs", length(plan$pairs), "\n")
+  saveRDS(list(plan = plan, prepared = prepared), file.path(target, "prepared-wt.rds"), compress = FALSE)
+  quit(save = "no", status = 0L)
 }
 prepared <- measure("prediction_prepare", ns$predictor_prepare(candidates, "netmhcpan", "mhc1_binding", cap))
 invisible(measure("prediction_validate", ns$predictor_validate_result(prediction)))
