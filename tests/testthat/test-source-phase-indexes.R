@@ -106,3 +106,24 @@ test_that("batched TSV cells retain the existing JSON and quoting bytes", {
   Neoantimon2:::external_write_tsv(rows, fields, new)
   expect_identical(readBin(old, "raw", file.size(old)), readBin(new, "raw", file.size(new)))
 })
+
+test_that("plain peptide records match jsonlite round trips and atomic JSON bytes", {
+  row <- list(sequence = "ACDEFGHI", ranges = c(1L, 10L), status = list(kept = TRUE),
+    examples = list(NA_character_, NA_integer_, NA, c(TRUE, NA), integer(), NULL,
+      structure(list(), names = character()), c("A", "B\n")),
+    flags = logical())
+  plain <- list(sequence = "ACDEFGHI", ranges = c(1L, 10L),
+    statuses = list(kept = TRUE, pending = NULL), flags = logical())
+  rows <- list(row, plain, list(num = c(0, pi)), list(text = "日本語"),
+    list(example = structure(list(1L, 2L), names = c("x", ""))),
+    list(example = structure(list(1L, 2L), names = c("x", "x"))),
+    list(example = structure(c(1L, 2L), dim = c(1L, 2L))), list(date = as.Date("2000-01-01")))
+  prior <- Neoantimon2:::external_plain(rows)
+  current <- Neoantimon2:::external_plain_peptides(rows)
+  expect_identical(current, prior)
+  old <- tempfile(); new <- tempfile()
+  on.exit(unlink(c(old, new)))
+  Neoantimon2:::atomic_json(prior, old)
+  Neoantimon2:::atomic_json(current, new)
+  expect_identical(readBin(old, "raw", file.size(old)), readBin(new, "raw", file.size(new)))
+})

@@ -87,6 +87,17 @@ external_normalize_added_rows <- function(rows, snapshot_rows, id) {
   rows
 }
 
+# Core peptide records mostly contain plain strings, coordinates and flags.
+# The native pass returns the same parsed lists as a JSON round trip for
+# these types. Use the existing bounded JSON path for any other record.
+external_plain_peptides <- function(rows) {
+  if (!is.list(rows) || !is.null(attributes(rows))) return(external_plain(rows))
+  result <- .Call(neo_json_plain_records, rows)
+  fallback <- vapply(result, function(x) identical(x, NA), TRUE)
+  if (any(fallback)) result[fallback] <- external_plain(rows[fallback])
+  result
+}
+
 external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide) {
   core <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   extended <- !is.null(source) || !is.null(lr)
@@ -110,7 +121,7 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
       external_normalize_added_rows(graph$origins, snapshot$peptide_origins, "origin_id"))
   if (!is.null(peptide))
     graph$annotations["core_peptides"] <- list(external_measure(project, "export_peptide_normalize",
-      external_plain(peptide)))
+      external_plain_peptides(peptide), list(records = length(peptide))))
   if (extended)
     graph$annotations[c("source", "long_read")] <- external_measure(project,
       "export_extension_annotations_normalize", external_plain(annotations[c("source", "long_read")]))

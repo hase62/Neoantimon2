@@ -405,7 +405,12 @@ parent stage. Compare time from the same level of the stage tree.
 Use the [source and phase benchmark](../../scripts/development/benchmark_source_phase.R)
 and the [prediction and export benchmark](../../scripts/development/benchmark_prediction_export.R)
 with independent libraries for the two revisions. The
-[synthetic workflow generator](../../scripts/development/generate_source_phase_workflow.py)
+[peptide normalization benchmark](../../scripts/development/benchmark_export_peptides.R)
+compares typed annotations on a bounded slice of a saved synthetic run.
+Interoperability export keeps the previous normalized JSON shape and TSV
+values. For ordinary peptide annotation types it builds those same values
+directly and uses the JSON round trip for records containing other types.
+The [synthetic workflow generator](../../scripts/development/generate_source_phase_workflow.py)
 builds a phased CLI replay with SAVANA and Severus and a mock predictor;
 it requires no patient data or licensed executable. Compare independent
 projects with the [typed checkpoint comparison](../../scripts/development/compare_wgs_checkpoints.R)
