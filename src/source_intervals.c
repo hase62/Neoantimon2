@@ -1,5 +1,12 @@
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic push
+# pragma clang diagnostic ignored "-Wunknown-warning-option"
+#endif
 #include <R.h>
 #include <Rinternals.h>
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic pop
+#endif
 
 /* Use the midpoint of each start-sorted subarray as its root. The maximum
  * end in that subtree lets queries skip subtrees even when an earlier,

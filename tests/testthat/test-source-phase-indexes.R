@@ -58,6 +58,8 @@ test_that("fusion holds respect contig order, audit input order, and edit order"
 })
 
 test_that("phase keeps duplicate eligible anchors and poisons only shared-marker edges", {
+  expect_identical(Neoantimon2:::phase_orientations(list()), list())
+  expect_identical(Neoantimon2:::phase_orientations(list(list(event_details_json = list()))), list())
   anchor <- function(block, input, side = "LEFT", mechanism = "GT_PS", record = "record:1",
                      state = side, status = "INTERPRETABLE")
     list(block_id = block, input_id = input, local_side = side, genotype_state = state,

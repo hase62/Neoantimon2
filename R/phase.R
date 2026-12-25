@@ -119,6 +119,7 @@ phase_markers <- function(rows) {
       state = if (a$status == "CONFLICT") "CONFLICT" else a$genotype_state))
   })
   observed <- unlist(observed, recursive = FALSE, use.names = FALSE)
+  if (!length(observed)) return(list())
   # The marker is a fixed-length hex digest, so its separator is unambiguous.
   key <- vapply(observed, function(a) paste0(a$marker, "/", a$input_id), "")
   state <- vapply(observed, `[[`, "", "state")

@@ -1,5 +1,12 @@
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic push
+# pragma clang diagnostic ignored "-Wunknown-warning-option"
+#endif
 #include <R.h>
 #include <Rinternals.h>
+#if defined(__APPLE__) && defined(__clang__)
+# pragma clang diagnostic pop
+#endif
 
 /* A node's parity is its orientation relative to its parent. Compress the
  * traversed path only after computing its parity relative to the root. */
