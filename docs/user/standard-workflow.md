@@ -376,6 +376,55 @@ the four CLI phases with separate GNU `time` records and exit codes. When
 `run` returns partial success (4), the shell attempts `reopen` and returns
 4 after a successful reopen.
 
+#### Variant phase and structural-source scale
+
+Neoantimon2 indexes retained-fragment germline edits by sample and contig.
+The query uses the exact retained exonic coordinates, including split and
+reverse-strand fragments. Hypothesis evaluation uses the original variant
+order and the same callability, edit boundary and unresolved-haplotype rules.
+Transcript eligibility and source provenance retain their original order.
+A source junction can still generate many compatible transcript hypotheses.
+
+Phase groups assertions by exact marker and input, then enumerates only
+eligible cross-input and same-record, cross-mechanism pairs. Every eligible
+anchor record is retained, so the number of anchors can grow quadratically
+when the inputs actually support that many pairs. Orientation conflicts
+continue to disable cross-input reconciliation in the affected components.
+
+With `NEO_WORKFLOW_PROGRESS=1`, the existing `phase` and `source_extension`
+stages have additional records for assertion generation, marker and edge
+grouping, conflict resolution, edge ownership, validation and checkpoint I/O.
+Source records also count the transcript index, junctions, hypotheses, query
+intervals, fragment hits and unique edit hits, along with elapsed time for
+background edits, ORFs, peptide windows and Origin assembly. A progress
+sample is emitted during long R loops at roughly 45-second intervals when
+the loop reaches its next sampling point. Single native calls and checkpoint
+writes report their start and finish. Substage intervals are included in the
+parent stage. Compare time from the same level of the stage tree.
+
+Use the [source and phase benchmark](../../scripts/development/benchmark_source_phase.R)
+and the [prediction and export benchmark](../../scripts/development/benchmark_prediction_export.R)
+with independent libraries for the two revisions. The
+[synthetic workflow generator](../../scripts/development/generate_source_phase_workflow.py)
+builds a phased CLI replay with SAVANA and Severus and a mock predictor;
+it requires no patient data or licensed executable. Compare independent
+projects with the [typed checkpoint comparison](../../scripts/development/compare_wgs_checkpoints.R)
+and the [saved report comparator](../../scripts/development/compare_wgs_reports.py).
+The latter verifies the report manifest and predictor identity before
+comparing scientific records. Time the comparison separately from analysis.
+
+For a fixed revision on a Linux cluster, use
+[the performance reacceptance script](../../scripts/development/reaccept_wgs_performance.sh).
+Its header documents the install receipt, required configuration, new output
+directory and post-run comparison. It runs prepare, preflight, run and an
+independent reopen with one CPU slot, records GNU time and end states,
+and preserves exit 4 for a partial prediction run. Use one specimen at a
+time and leave running baseline jobs and outputs in place. Pass the original
+input checksum ledger with the old completed project to verify provenance.
+Synthetic results and timings establish regression and scaling only within
+the measured fixtures. Site timings and scientific acceptance require a
+fixed-input comparison on that filesystem with the licensed predictor.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public

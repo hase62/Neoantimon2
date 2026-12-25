@@ -140,6 +140,10 @@ For large runs, the [compressed TSV report](docs/user/standard-workflow.md#store
 The original VCF stays bound to the run and the source ledger records each decision.
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)
 before WGS enumeration when the analysis only uses Class I or Class II.
+The [variant phase and structural-source scale guide](docs/user/standard-workflow.md#variant-phase-and-structural-source-scale)
+covers retained-fragment indexing, phase evidence, progress and fixed-revision
+cluster acceptance.
+
 The [downstream benchmark](docs/user/standard-workflow.md#downstream-benchmark-scope)
 documents exact self measurements and links to the synthetic replay and site
 acceptance shell.
