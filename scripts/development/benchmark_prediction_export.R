@@ -2,6 +2,20 @@
 # Use independent Mk.1 and candidate libraries with R_LIBS. No predictor I/O:
 # synthetic NetMHCpan-shaped rows exercise preparation, validation and export.
 args <- commandArgs(TRUE)
+if (length(args) == 3L && identical(args[[1L]], "--saved-project")) {
+  ns <- asNamespace("Neoantimon2")
+  project <- Neoantimon2::neo_project(path = args[[2L]])
+  target <- args[[3L]]
+  ledger <- paste0(target, ".progress.jsonl")
+  if (file.exists(target) || file.exists(ledger)) stop("Use a new export destination")
+  options(Neoantimon2.report_progress = ledger)
+  measure <- ns$external_measure
+  snapshot <- measure(project, "benchmark_snapshot", ns$read_runtime_snapshot(project))
+  invisible(gc())
+  measure(project, "benchmark_export",
+    ns$export_bundle(project, target, snapshot, return_graph = FALSE))
+  quit(save = "no", status = 0L)
+}
 stopifnot(length(args) %in% 2:4)
 n <- as.integer(args[[1L]])
 target <- args[[2L]]
@@ -83,5 +97,10 @@ invisible(measure("export_tsv", {
     ns$external_write_tsv(graph[[table]], ns$external_fields(graph[[table]], character()),
       file.path(target, paste0(table, ".tsv")))
 }))
-invisible(measure("export_json", ns$atomic_json(graph, file.path(target, "annotations.json"))))
+invisible(measure("export_json", {
+  writer <- ns$atomic_json
+  parameters <- list(graph, file.path(target, "annotations.json"))
+  if ("fast" %in% names(formals(writer))) parameters$fast <- TRUE
+  do.call(writer, parameters)
+}))
 saveRDS(prepared, file.path(target, "prepared.rds"), compress = FALSE)

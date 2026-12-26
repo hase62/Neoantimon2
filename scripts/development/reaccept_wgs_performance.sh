@@ -17,6 +17,9 @@
 # Set NEO_BASELINE_JOB and NEO_NEW_JOB to collect available qacct accounting.
 # Run returns the workflow exit (including 4) and comparison exits 2 while
 # baseline or input provenance is pending. Comparison runs outside timing.
+# Compare the interoperability export parent stage before its children.
+# In the run progress ledger, annotations_json serialization, file hashing
+# and staging verification have separate export_* records.
 set -eu
 umask 077
 
@@ -45,7 +48,7 @@ test "$(command -v R)" = "$NEO_R" || fail "R executable differs"
 test "$(command -v Rscript)" = "$NEO_RSCRIPT" || fail "Rscript executable differs"
 export NEO_WORKFLOW_R_LIB
 r_version=${NEO_ACCEPT_R_VERSION:-4.5.3}
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
 identity() {
     "$NEO_RSCRIPT" --vanilla - "$fixed_sha" "$r_version" <<'RS'

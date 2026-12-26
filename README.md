@@ -141,8 +141,9 @@ The original VCF stays bound to the run and the source ledger records each decis
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)
 before WGS enumeration when the analysis only uses Class I or Class II.
 The [variant phase and structural-source scale guide](docs/user/standard-workflow.md#variant-phase-and-structural-source-scale)
-covers retained-fragment indexing, phase evidence, progress and fixed-revision
-cluster acceptance.
+covers retained-fragment indexing, phase evidence, the byte-compatible
+[interoperability JSON writer](docs/user/standard-workflow.md#measure-interoperability-export-from-a-saved-run)
+and fixed-revision cluster acceptance.
 
 The [downstream benchmark](docs/user/standard-workflow.md#downstream-benchmark-scope)
 documents exact self measurements and links to the synthetic replay and site

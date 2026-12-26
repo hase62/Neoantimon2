@@ -211,6 +211,7 @@ static SEXP peptide_match_release(SEXP pointer)
 }
 
 extern SEXP neo_report_json(SEXP x);
+extern SEXP neo_pretty_json(SEXP value, SEXP encode_numbers);
 extern SEXP neo_json_open(SEXP path);
 extern SEXP neo_json_next(SEXP pointer, SEXP value);
 extern SEXP neo_json_close(SEXP pointer);
@@ -226,6 +227,7 @@ static const R_CallMethodDef methods[] = {
     {"neo_interval_hits", (DL_FUNC) &neo_interval_hits, 5},
     {"neo_phase_conflicts", (DL_FUNC) &neo_phase_conflicts, 4},
     {"neo_report_json", (DL_FUNC) &neo_report_json, 1},
+    {"neo_pretty_json", (DL_FUNC) &neo_pretty_json, 2},
     {"neo_json_open", (DL_FUNC) &neo_json_open, 1},
     {"neo_json_next", (DL_FUNC) &neo_json_next, 2},
     {"neo_json_close", (DL_FUNC) &neo_json_close, 1},

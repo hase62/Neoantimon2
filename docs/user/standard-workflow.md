@@ -430,6 +430,35 @@ Synthetic results and timings establish regression and scaling only within
 the measured fixtures. Site timings and scientific acceptance require a
 fixed-input comparison on that filesystem with the licensed predictor.
 
+#### Measure interoperability export from a saved run
+
+The large `annotations.json` writer keeps the existing pretty-printed layout and
+field and array order. It encodes bounded plain-list chunks directly and uses
+jsonlite's numeric rendering for double-precision values. Chunks with other
+types or encodings use the general jsonlite writer. Each chunk is validated
+before writing, and the full file hashes are checked again in staging before
+the 11-file export can be published. An interrupted export without a published
+manifest has no complete bundle. Start another export at a new destination.
+
+Use the [saved-project export benchmark](../../scripts/development/benchmark_prediction_export.R)
+with one installed Core revision per R library. Supply new output paths outside
+the saved project. Keep the same input project, host and thread settings for
+each measurement, and run one measurement at a time.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+R_LIBS="$CORE_R_LIB" Rscript scripts/development/benchmark_prediction_export.R \
+  --saved-project "$SAVED_PROJECT" "$NEW_EXPORT"
+```
+
+The progress ledger alongside the export separates the verified snapshot read
+from export. Compare `benchmark_export`, `export_annotations_json`,
+`export_file_hashes` and `export_staging_verify` at the same level. The first
+includes the other three. Compare all 11 files with the saved-project baseline
+to check that peptide, Origin, predictor and caller provenance remain intact.
+Times from a local synthetic project describe that fixture and host. Record
+cluster timings separately with the performance reacceptance script.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public

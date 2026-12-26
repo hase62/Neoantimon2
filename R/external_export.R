@@ -316,7 +316,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   long_read_events <- external_annotation_records(graph, "long_read", "events")
   write_tsv(source_events, external_fields(source_events, "source_event_id"), "source_events.tsv")
   write_tsv(long_read_events, external_fields(long_read_events, "long_read_source_event_id"), "long_read_events.tsv")
-  external_measure(project, "export_annotations_json", atomic_json(graph, file.path(tmp, "annotations.json")))
+  external_measure(project, "export_annotations_json",
+    atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE))
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",
     package_version = as.character(utils::packageVersion("Neoantimon2")),
     run_id = project$run_id, analysis_id = project$analysis_id,
