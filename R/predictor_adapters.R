@@ -2,35 +2,44 @@ predictor_pair_key <- function(allele, sequence)
   paste(toupper(gsub("[:*_-]", "", allele)), sequence, sep = "\037")
 
 predictor_prepare <- function(candidates, provider, task, capability = predictor_capability(provider)) {
-  if (!is.list(candidates) || (length(candidates) && anyDuplicated(vapply(candidates, `[[`, "", "candidate_id"))))
+  if (!is.list(candidates)) stop("Candidates must have unique canonical IDs")
+  ids <- vapply(candidates, `[[`, "", "candidate_id")
+  if (anyDuplicated(ids))
     stop("Candidates must have unique canonical IDs")
   if (!task %in% peptide_prediction_tasks()) stop("Unknown biological prediction task")
   statuses <- list(); ready <- list()
-  if (length(candidates)) candidates <- candidates[order(vapply(candidates, `[[`, "", "candidate_id"), method = "radix")]
-  pairs <- rep(NA_character_, length(candidates))
+  if (length(candidates)) candidates <- candidates[order(ids, method = "radix")]
+  alleles <- rep(NA_character_, length(candidates))
+  allowed <- strsplit(capability$alphabet, "", fixed = TRUE)[[1L]]
   for (i in seq_along(candidates)) {
     candidate <- candidates[[i]]
     peptide_sequence_validate(candidate$ligand_sequence)
-    state <- predictor_candidate_status(candidate, capability, provider, task)
+    state <- predictor_candidate_status(candidate, capability, provider, task, allowed)
     if (state$status == "ready") {
-      pairs[[i]] <- predictor_pair_key(state$external_allele, candidate$ligand_sequence)
+      alleles[[i]] <- state$external_allele
     } else statuses[[length(statuses) + 1L]] <- c(list(candidate_id = candidate$candidate_id,
       peptide_id = candidate$sample_peptide_id, presenter = candidate$mhc_key,
       provider = provider, task = task), state)
   }
-  eligible <- !is.na(pairs)
-  if (any(eligible)) {
-    groups <- factor(pairs[eligible], levels = sort(unique(pairs[eligible]), method = "radix"))
-    ready <- split(candidates[eligible], groups)
-  }
   # One external row per distinct allele/sequence pair. Biological duplicates
   # remain distinct and are fanned out by candidate_id after parsing.
-  queries <- lapply(names(ready), function(key) {
-    x <- ready[[key]][[1L]]
-    list(pair_key = key, allele = predictor_allele(x, provider),
-      peptide = x$ligand_sequence,
-      candidate_ids = as.list(vapply(ready[[key]], `[[`, "", "candidate_id")))
-  })
+  eligible <- which(!is.na(alleles))
+  seqs <- vapply(candidates[eligible], `[[`, "", "ligand_sequence")
+  if (length(eligible)) {
+    pairs <- predictor_pair_key(alleles[eligible], seqs)
+    # Numeric access by group avoids probing the entire named reverse map
+    # once for each unique allele/peptide. Preserve radix key ordering.
+    keys <- sort(unique(pairs), method = "radix")
+    groups <- split(seq_along(pairs), factor(pairs, levels = keys))
+    queries <- lapply(seq_along(groups), function(i) {
+      group <- groups[[i]]
+      first <- group[[1L]]
+      list(pair_key = keys[[i]], allele = alleles[[eligible[[first]]]],
+        peptide = seqs[[first]],
+        candidate_ids = as.list(vapply(candidates[eligible[group]], `[[`, "", "candidate_id")))
+    })
+    ready <- lapply(groups, function(group) candidates[eligible[group]])
+  } else queries <- list()
   batches <- split(queries, vapply(queries, `[[`, "", "allele"))
   list(provider = provider, task = task, capability = capability, candidates = candidates,
     statuses = statuses, queries = queries, batches = batches, reverse_map = ready)

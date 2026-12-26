@@ -1,15 +1,40 @@
-# Stream plain list containers while delegating every leaf's JSON semantics to
-# jsonlite. This changes whitespace for large files, never scientific values.
-json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALSE) {
-  emit <- function(text) writeBin(charToRaw(enc2utf8(text)), con)
+json_pretty_legacy <- function(value) {
+  as.character(jsonlite::toJSON(value, auto_unbox = TRUE, null = "null", digits = NA, pretty = TRUE))
+}
+
+json_pretty_leaf <- function(value) {
+  encode_numbers <- function(numbers) .Call(neo_json_array_cells,
+    as.character(jsonlite::toJSON(numbers, null = "null", digits = NA, na = "string")),
+    length(numbers))
+  .Call(neo_pretty_json, value, encode_numbers)
+}
+
+# Check the jsonlite conventions for plain lists and vectors before using the
+# specialized writer. Other classes and encodings continue through jsonlite.
+json_pretty_compatible <- function() {
+  probe <- list(object = list(text = c("</tag>", "x/y", "\\n", "\"", "\n", "\u0001", NA),
+    double = c(-0, pi, 1e-08, .Machine$double.eps, NA, NaN, Inf, -Inf),
+    integer = c(1L, NA_integer_), logical = c(TRUE, FALSE, NA)),
+    unnamed = list(1L, NULL), scalar = "x", empty = list(),
+    empty_object = stats::setNames(list(), character()), empty_vector = numeric())
+  identical(json_pretty_leaf(probe), json_pretty_legacy(probe))
+}
+
+# Retain the legacy streaming layout and cap the size of each encoded string.
+# Plain ASCII leaves can use the specialized encoder, with jsonlite fallback.
+json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALSE,
+                              fast = FALSE) {
+  emit <- if (fast) function(text) writeChar(enc2utf8(text), con, eos = NULL, useBytes = TRUE)
+    else function(text) writeBin(charToRaw(enc2utf8(text)), con)
   encode <- function(x) {
-    text <- jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", digits = NA, pretty = TRUE)
+    text <- if (fast) json_pretty_leaf(x)
+    if (is.null(text)) text <- json_pretty_legacy(x)
     if (verify && !jsonlite::validate(text)) stop("Invalid JSON serialization")
     text
   }
   plain <- is.list(value) && !is.object(value) && is.null(dim(value))
   if (!plain || !length(value) || as.numeric(utils::object.size(value)) <= leaf_bytes) {
-    emit(as.character(encode(value)))
+    emit(encode(value))
     return(invisible(NULL))
   }
   labels <- names(value)
@@ -25,7 +50,7 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
       } else {
         if (!first) emit(",\n")
         first <<- FALSE
-        text <- as.character(encode(rows))
+        text <- encode(rows)
         emit(substr(text, 2L, nchar(text) - 1L))
       }
     }
@@ -44,7 +69,7 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
       emit(as.character(jsonlite::toJSON(label, auto_unbox = TRUE)))
       emit(": ")
     }
-    json_write_chunks(value[[i]], con, leaf_bytes, verify)
+    json_write_chunks(value[[i]], con, leaf_bytes, verify, fast)
   }
   emit(if (object) "\n}" else "\n]")
   invisible(NULL)

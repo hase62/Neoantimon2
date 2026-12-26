@@ -1,6 +1,6 @@
 utc_now <- function() format(Sys.time(), "%Y-%m-%dT%H:%M:%OS6Z", tz = "UTC")
 
-atomic_json <- function(value, path, before_rename = NULL) {
+atomic_json <- function(value, path, before_rename = NULL, fast = FALSE) {
   if (!dir.exists(dirname(path))) stop("Metadata parent directory missing")
   tmp <- tempfile(".metadata-", tmpdir = dirname(path))
   on.exit(unlink(tmp), add = TRUE)
@@ -11,8 +11,11 @@ atomic_json <- function(value, path, before_rename = NULL) {
     con <- file(tmp, open = "wb")
     # The writer checks each JSON leaf and emits the container punctuation.
     # Re-parsing the whole file here can exceed both parser and memory limits.
-    tryCatch({json_write_chunks(value, con, verify = TRUE); writeBin(as.raw(10L), con); flush(con)},
-      finally = close(con))
+    tryCatch({
+      json_write_chunks(value, con, verify = TRUE, fast = fast && json_pretty_compatible())
+      writeBin(as.raw(10L), con)
+      flush(con)
+    }, finally = close(con))
   } else {
     json <- jsonlite::toJSON(value, auto_unbox = TRUE, null = "null", digits = NA, pretty = TRUE)
     con <- file(tmp, open = "wb")

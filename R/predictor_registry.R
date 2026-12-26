@@ -130,7 +130,8 @@ predictor_allele <- function(candidate, provider) {
   paste0("HLA-", compact(alpha), "-", compact(beta))
 }
 
-predictor_candidate_status <- function(candidate, capability, provider, task) {
+predictor_candidate_status <- function(candidate, capability, provider, task,
+  allowed = strsplit(capability$alphabet, "", fixed = TRUE)[[1L]]) {
   if (!task %in% capability$tasks) return(list(status = "unsupported", reason = "unsupported_task"))
   if (!candidate$hla_class %in% capability$hla_class)
     return(list(status = "unsupported", reason = "unsupported_presenter"))
@@ -140,10 +141,9 @@ predictor_candidate_status <- function(candidate, capability, provider, task) {
   n <- nchar(candidate$ligand_sequence)
   if (!n %in% capability$lengths) return(list(status = "unsupported", reason = "unsupported_length"))
   residues <- strsplit(candidate$ligand_sequence, "", fixed = TRUE)[[1L]]
-  bad <- sort(unique(residues[!residues %in% strsplit(capability$alphabet, "", fixed = TRUE)[[1L]]]),
-    method = "radix")
+  bad <- residues[!residues %in% allowed]
   if (length(bad)) return(list(status = "unsupported", reason = "unsupported_residue",
-    residue = paste(bad, collapse = "")))
+    residue = paste(sort(unique(bad), method = "radix"), collapse = "")))
   external <- predictor_allele(candidate, provider)
   if (is.null(external)) return(list(status = "unsupported", reason = "unsupported_allele_format"))
   if (!capability$available) return(list(status = "unavailable",
