@@ -53,7 +53,7 @@ verify_report_recovery <- function(project, expected_versions) {
   list(manifest = manifest, run_ids = ids)
 }
 
-resume_report_pipeline <- function(project, expected_versions, finish) {
+resume_report_pipeline <- function(project, expected_versions, finish, project_run = identity) {
   with_pipeline_writer(project, function() {
     verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
       verify_report_recovery(project, expected_versions))
@@ -62,7 +62,7 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
     load_runs <- function() {
       if (!length(verified$run_ids)) return(list())
       stats::setNames(lapply(verified$run_ids, function(id)
-        predictor_read_run(predictor_artifact_root(project), id)), verified$run_ids)
+        project_run(predictor_read_run(predictor_artifact_root(project), id))), verified$run_ids)
     }
     manifest <- verified$manifest
     cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]

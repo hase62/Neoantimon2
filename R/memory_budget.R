@@ -43,5 +43,6 @@ wgs_memory_budget <- function() {
       requested != floor(requested))) stop("NEO_WGS_MEMORY_MIB must be an integer >= 256")
   budget <- min(c(if (is.null(requested) && is.null(cgroup)) 8192 else requested, cgroup / 1024^2))
   list(planning_mib = budget, requested_mib = requested, cgroup_limit_bytes = cgroup,
-    record_batch = as.integer(max(256, min(4096, floor(budget / 2)))))
+    record_batch = as.integer(max(256, min(4096, floor(budget / 2)))),
+    byte_batch = max(8, min(64, floor(budget / 128))) * 1024^2)
 }

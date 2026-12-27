@@ -81,15 +81,23 @@ peptide_write_parts <- function(project, value, budget = wgs_memory_budget()) {
     split <- is.list(field) && length(field) > budget$record_batch &&
       (is.null(attributes(field)) || identical(names(attributes(field)), "names"))
     starts <- if (split) seq.int(1L, length(field), by = budget$record_batch) else 1L
-    parts <- lapply(seq_along(starts), function(j) {
-      relative <- sprintf("%s/%04d-%06d.rds", prefix, i, j)
-      payload <- if (split) field[seq.int(starts[[j]],
-        min(length(field), starts[[j]] + budget$record_batch - 1L))] else field
+    ordinal <- 0L
+    write_part <- function(start, end) {
+      payload <- if (split) field[seq.int(start, end)] else field
+      if (split && identical(names(value)[[i]], "peptides") && start < end &&
+          !is.null(budget$byte_batch) && as.numeric(utils::object.size(payload)) > budget$byte_batch) {
+        mid <- start + (end - start) %/% 2L
+        return(c(write_part(start, mid), write_part(mid + 1L, end)))
+      }
+      ordinal <<- ordinal + 1L
+      relative <- sprintf("%s/%04d-%06d.rds", prefix, i, ordinal)
       event_atomic_rds(payload, file.path(project$path, relative))
       record <- event_checkpoint_record(project, relative)
       outputs[[length(outputs) + 1L]] <<- record
       relative
-    })
+    }
+    parts <- lapply(starts, function(start) write_part(start,
+      min(length(field), start + budget$record_batch - 1L)))
     list(name = names(value)[[i]], split = split, length = length(field), parts = unlist(parts))
   })
   event_atomic_rds(structure(list(fields = fields, records = outputs, policy = budget),
@@ -105,7 +113,7 @@ peptide_read <- function(project, fields = NULL, manifest = read_manifest(projec
     checkpoint[[1L]]$output_records, fields)
 }
 
-peptide_read_artifact <- function(root, relative, records, fields = NULL) {
+peptide_open_artifact <- function(root, relative, records) {
   index <- external_value_index(vapply(records, `[[`, "", "path"), records)
   checked <- function(path) {
     record <- index[[path]]
@@ -115,19 +123,27 @@ peptide_read_artifact <- function(root, relative, records, fields = NULL) {
   }
   value <- checked(relative)
   if (!inherits(value, "neo_peptide_parts_v1"))
-    return(if (is.null(fields)) value else value[fields])
-  names <- vapply(value$fields, `[[`, "", "name")
+    return(list(legacy = value))
+  keys <- vapply(value$fields, `[[`, "", "name")
   parts <- unlist(lapply(value$fields, `[[`, "parts"), use.names = FALSE)
-  if (!identical(value$records, records[-1L]) || anyDuplicated(names) || anyDuplicated(parts) ||
+  if (!identical(value$records, records[-1L]) || anyDuplicated(keys) || anyDuplicated(parts) ||
       !identical(parts, setdiff(vapply(records, `[[`, "", "path"), relative)) ||
       any(!grepl("^intermediate/peptide-parts-v1/[0-9]{4}-[0-9]{6}[.]rds$", parts)))
     stop("Invalid peptide parts inventory")
-  wanted <- if (is.null(fields)) seq_along(names) else match(fields, names)
+  list(fields = stats::setNames(value$fields, keys), read_part = checked)
+}
+
+peptide_read_artifact <- function(root, relative, records, fields = NULL) {
+  store <- peptide_open_artifact(root, relative, records)
+  if (is.null(store$fields))
+    return(if (is.null(fields)) store$legacy else store$legacy[fields])
+  keys <- names(store$fields)
+  wanted <- if (is.null(fields)) seq_along(keys) else match(fields, keys)
   if (anyNA(wanted)) stop("Unknown peptide field")
-  stats::setNames(lapply(value$fields[wanted], function(field) {
-    parts <- lapply(field$parts, checked)
+  lapply(store$fields[wanted], function(field) {
+    parts <- lapply(field$parts, store$read_part)
     if (!length(parts) || (!isTRUE(field$split) && length(parts) != 1L) ||
         sum(lengths(parts)) != field$length) stop("Invalid peptide part length")
     if (isTRUE(field$split)) do.call(c, parts) else parts[[1L]]
-  }), names[wanted])
+  })
 }

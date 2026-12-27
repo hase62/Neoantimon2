@@ -262,9 +262,19 @@ predictor_prepare_request <- function(request, peptide_result, events,
   prepared <- progress("prediction_prepare_queries",
     predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap),
     function(x) list(provider = x$provider, task = x$task, candidate_requests = length(x$candidates),
-      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses)))
+      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses),
+      plan_object_bytes = as.numeric(utils::object.size(x))))
   if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
   prepared
+}
+
+predictor_report_view <- function(project, run) {
+  # Full RDS integrity and provider identity are checked before projection.
+  # Reporting requires original measurements and statuses, including raw values.
+  keys <- c("run_id", "provider", "task", "predictor_version", "model_version", "model_identity",
+    "capability", "evidence", "statuses", "snv_pairs",
+    if (!is.null(project$config$somatic_evidence)) "core_evidence")
+  run[intersect(names(run), keys)]
 }
 
 prediction_stage_run <- function(project, peptide_result, events = list(), retain = TRUE) {

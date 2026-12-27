@@ -82,7 +82,7 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
   })
   extension <- source_read(project)
   if (!is.null(extension)) {
-    source_rows <- filter_records(source_candidates_with_prediction(project, extension),
+    source_rows <- filter_records(source_candidates_with_prediction(project, extension, runs),
       list(candidate_id = candidate_id, peptide_sequence = peptide,
         sample_id = sample_id), reason)
     for (result in source_rows) {
@@ -90,7 +90,7 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
         extension$origins)
       meta <- source_result_metadata(extension, result)
       meta$prediction_evidence <- source_prediction_evidence(project,
-        result$candidate_id)
+        result$candidate_id, runs)
       existing <- which(vapply(candidates, function(x)
         identical(x$result$candidate_id, result$candidate_id), TRUE))
       if (length(existing)) {
@@ -104,7 +104,7 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
     }
   }
   candidates <- long_read_explain_append(candidates, project,
-    list(candidate_id = candidate_id, peptide_sequence = peptide, sample_id = sample_id), reason)
+    list(candidate_id = candidate_id, peptide_sequence = peptide, sample_id = sample_id), reason, runs)
   candidates <- recognition_explain_append(candidates, project, snapshot)
   candidates <- presentation_explain_append(candidates, project, snapshot)
   candidates <- longitudinal_explain_append(candidates, project)

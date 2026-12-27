@@ -21,7 +21,7 @@ def cgroup_location():
 
 def cgroup_values(root):
     fields = ("memory.max", "memory.current", "memory.peak", "memory.events", "memory.swap.max",
-              "memory.swap.current", "memory.swap.peak", "io.stat", "cpu.stat")
+              "memory.swap.current", "memory.swap.peak", "memory.stat", "io.stat", "cpu.stat")
     result = {}
     for key in fields:
         path = root / key
@@ -32,6 +32,7 @@ def cgroup_values(root):
 
 def process_tree_rss(pid):
     total = 0
+    processes = {}
     seen = set()
     pending = [pid]
     while pending:
@@ -43,7 +44,8 @@ def process_tree_rss(pid):
         try:
             for line in (process / "status").read_text().splitlines():
                 if line.startswith("VmRSS:"):
-                    total += int(line.split()[1]) * 1024
+                    processes[child] = int(line.split()[1]) * 1024
+                    total += processes[child]
                     break
             for task in (process / "task").iterdir():
                 try:
@@ -52,7 +54,15 @@ def process_tree_rss(pid):
                     continue
         except (FileNotFoundError, ProcessLookupError):
             continue
-    return total
+    return total, processes
+
+
+def memory_sample(root):
+    fields = {"anon", "file", "kernel", "shmem", "file_dirty", "file_writeback"}
+    breakdown = {key: int(value) for key, value in
+                 (line.split() for line in (root / "memory.stat").read_text().splitlines())
+                 if key in fields}
+    return {"current": int((root / "memory.current").read_text()), **breakdown}
 
 
 def directory_bytes(root):
@@ -83,7 +93,8 @@ def main():
         parser.error("a command is required")
     args.evidence.mkdir(parents=True, exist_ok=False)
     args.temp.mkdir(parents=True, exist_ok=True)
-    before = cgroup_values(cgroup_location())
+    group = cgroup_location()
+    before = cgroup_values(group)
     if before.get("memory.max") != str(args.expect_limit_mib * 1024**2) or before.get("memory.swap.max") != "0":
         parser.error("expected dedicated cgroup limit and disabled cgroup swap")
     env = dict(os.environ, TMPDIR=str(args.temp), NEO_WORKFLOW_PROGRESS="1",
@@ -91,14 +102,18 @@ def main():
     started = time.monotonic()
     rss = work_peak = temp_peak = 0
     polls = 0
-    with (args.evidence / "command.log").open("wb") as log:
+    with (args.evidence / "command.log").open("wb") as log, \
+            (args.evidence / "samples.jsonl").open("w", buffering=1) as samples:
         child = subprocess.Popen(
             ["/usr/bin/time", "-v", "-o", str(args.evidence / "time.txt"), *command],
             stdout=log, stderr=subprocess.STDOUT, env=env)
         while child.poll() is None:
-            rss = max(rss, process_tree_rss(child.pid))
+            current_rss, processes = process_tree_rss(child.pid)
+            rss = max(rss, current_rss)
             work_peak = max(work_peak, directory_bytes(args.work))
             temp_peak = max(temp_peak, directory_bytes(args.temp))
+            samples.write(json.dumps({"unix_seconds": time.time(), "tree_rss_bytes": current_rss,
+                "rss_by_pid": processes, "cgroup_bytes": memory_sample(group)}) + "\n")
             polls += 1
             time.sleep(1)
     final_work = directory_bytes(args.work)
@@ -111,7 +126,7 @@ def main():
         "temp_allocated_peak_bytes_sampled": max(temp_peak, directory_bytes(args.temp)),
         "work_allocated_final_bytes": final_work,
         "cgroup_before": before,
-        "cgroup_after": cgroup_values(cgroup_location()),
+        "cgroup_after": cgroup_values(group),
     }
     (args.evidence / "memory.json").write_text(json.dumps(stats, indent=2) + "\n")
     return child.returncode

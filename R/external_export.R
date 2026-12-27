@@ -98,6 +98,55 @@ external_plain_peptides <- function(rows) {
   result
 }
 
+# The split artifact and every consumed part are bound by the checkpoint.
+# Prove the legacy large-envelope threshold with a subset before electing to
+# stream. Small artifacts retain jsonlite's exact small-envelope formatting.
+external_peptide_fragment <- function(project) {
+  relative <- "intermediate/peptide_candidates.rds"
+  if (!file.exists(file.path(project$path, relative)) ||
+      !dir.exists(file.path(project$path, "intermediate", "peptide-parts-v1"))) return(NULL)
+  checkpoint <- Filter(function(cp) identical(cp$step_id, "peptide_candidates"),
+    read_manifest(project$path)$checkpoints)
+  if (length(checkpoint) != 1L || checkpoint[[1L]]$status != "COMPLETED")
+    stop("Peptide candidate checkpoint integrity failure")
+  store <- peptide_open_artifact(project$path, relative, checkpoint[[1L]]$output_records)
+  field <- store$fields$peptides
+  if (!isTRUE(field$split) || field$length <= 16L) return(NULL)
+  read_part <- function(path) external_measure(project, "export_peptide_part_read", store$read_part(path))
+  normalize <- function(rows) external_measure(project, "export_peptide_normalize",
+    external_plain_peptides(rows), list(records = length(rows)))
+  batches <- function(accept, paths = field$parts) {
+    count <- 0L
+    for (path in paths) {
+      part <- read_part(path)
+      if (!is.list(part) || !is.null(attributes(part))) return(FALSE)
+      if (!length(part)) stop("Invalid empty peptide part")
+      for (start in seq.int(1L, length(part), by = 512L)) {
+        rows <- part[seq.int(start, min(start + 511L, length(part)))]
+        if (isTRUE(accept(normalize(rows)))) return(TRUE)
+      }
+      count <- count + length(part)
+    }
+    if (count != field$length) stop("Invalid peptide part length")
+    FALSE
+  }
+  size <- 0
+  large <- external_measure(project, "export_peptide_stream_plan", batches(function(rows) {
+    size <<- size + as.numeric(utils::object.size(rows) - utils::object.size(vector("list", length(rows))))
+    size > 64 * 1024^2
+  }))
+  if (!large) return(NULL)
+  function(emit, encode, leaf_bytes) json_write_array_batches(function(accept) {
+    done <- 0L
+    batches(function(rows) {
+      accept(rows)
+      done <<- done + length(rows)
+      FALSE
+    })
+    if (done != field$length) stop("Invalid peptide part sequence")
+  }, emit, encode, leaf_bytes)
+}
+
 external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide) {
   core <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   extended <- !is.null(source) || !is.null(lr)
@@ -274,7 +323,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     return(structure(list(path = dir, manifest = meta, graph = saved), class = "neo_export_bundle"))
   }
   if (file.exists(dir)) external_error("EXPORT_EXISTS", "Refusing an existing incomplete export target")
-  graph <- external_graph(project, snapshot)
+  peptide_fragment <- if (!return_graph) external_peptide_fragment(project)
+  graph <- external_graph(project, snapshot, include_core_peptides = is.null(peptide_fragment))
   dir.create(dirname(dir), recursive = TRUE, showWarnings = FALSE)
   tmp <- tempfile(".export-", tmpdir = dirname(dir))
   if (!dir.create(tmp)) stop("Could not create export staging directory")
@@ -316,8 +366,9 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   long_read_events <- external_annotation_records(graph, "long_read", "events")
   write_tsv(source_events, external_fields(source_events, "source_event_id"), "source_events.tsv")
   write_tsv(long_read_events, external_fields(long_read_events, "long_read_source_event_id"), "long_read_events.tsv")
+  fragments <- if (!is.null(peptide_fragment)) list(annotations = list(core_peptides = peptide_fragment))
   external_measure(project, "export_annotations_json",
-    atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE))
+    atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE, fragments = fragments))
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",
     package_version = as.character(utils::packageVersion("Neoantimon2")),
     run_id = project$run_id, analysis_id = project$analysis_id,

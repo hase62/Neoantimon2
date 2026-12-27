@@ -387,9 +387,17 @@ cli_progress <- if (internal("run_progress_enabled")())
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
 options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress)
+workflow_report_run <- function(project, run) {
+  size <- function(value) list(run_id = value$run_id, run_object_bytes = as.numeric(utils::object.size(value)))
+  run <- internal("run_progress_stage")(NULL, "cli_report_prediction_read", run,
+    path = cli_progress, detail = size)
+  internal("run_progress_stage")(NULL, "cli_report_prediction_projection",
+    internal("predictor_report_view")(project, run), path = cli_progress, detail = size)
+}
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
-                              internal("somatic_prediction_runs")(project)), compact = FALSE) {
+                              internal("somatic_prediction_runs")(project,
+                                function(run) workflow_report_run(project, run))), compact = FALSE) {
   generate <- action %in% c("run", "resume-report")
   large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
@@ -555,7 +563,8 @@ tryCatch({
     project <- workflow_stage("cli_recovery_project_binding", declare_project(config, project_path))
     check_hla(project, providers)
     exit_code <- internal("resume_report_pipeline")(project,
-      lapply(providers, `[[`, "version"), finish_workflow)
+      lapply(providers, `[[`, "version"), finish_workflow,
+      project_run = function(run) workflow_report_run(project, run))
     quit(status = exit_code)
   } else {
     phase <- "EXECUTION_FAILED"

@@ -23,7 +23,7 @@ json_pretty_compatible <- function() {
 # Retain the legacy streaming layout and cap the size of each encoded string.
 # Plain ASCII leaves can use the specialized encoder, with jsonlite fallback.
 json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALSE,
-                              fast = FALSE) {
+                              fast = FALSE, fragments = NULL) {
   emit <- function(text) {
     text <- enc2utf8(text)
     # writeChar does not have portable length semantics for multibyte text.
@@ -39,32 +39,17 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
     if (verify && !jsonlite::validate(text)) stop("Invalid JSON serialization")
     text
   }
+  if (is.function(fragments)) return(fragments(emit, encode, leaf_bytes))
   plain <- is.list(value) && !is.object(value) && is.null(dim(value))
-  if (!plain || !length(value) || as.numeric(utils::object.size(value)) <= leaf_bytes) {
+  if (is.null(fragments) &&
+      (!plain || !length(value) || as.numeric(utils::object.size(value)) <= leaf_bytes)) {
     emit(encode(value))
     return(invisible(NULL))
   }
   labels <- names(value)
   object <- !is.null(labels)
   if (!object && length(value) > 16L) {
-    emit("[\n")
-    first <- TRUE
-    write_slice <- function(rows) {
-      if (length(rows) > 1L && as.numeric(utils::object.size(rows)) > leaf_bytes) {
-        mid <- length(rows) %/% 2L
-        write_slice(rows[seq_len(mid)])
-        write_slice(rows[seq.int(mid + 1L, length(rows))])
-      } else {
-        if (!first) emit(",\n")
-        first <<- FALSE
-        text <- encode(rows)
-        emit(substr(text, 2L, nchar(text) - 1L))
-      }
-    }
-    for (start in seq.int(1L, length(value), by = 512L))
-      write_slice(value[seq.int(start, min(start + 511L, length(value)))])
-    emit("\n]")
-    return(invisible(NULL))
+    return(json_write_array_batches(function(accept) accept(value), emit, encode, leaf_bytes))
   }
   emit(if (object) "{\n" else "[\n")
   for (i in seq_along(value)) {
@@ -76,9 +61,44 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
       emit(as.character(jsonlite::toJSON(label, auto_unbox = TRUE)))
       emit(": ")
     }
-    json_write_chunks(value[[i]], con, leaf_bytes, verify, fast)
+    fragment <- if (!is.null(fragments)) fragments[[labels[[i]]]]
+    json_write_chunks(value[[i]], con, leaf_bytes, verify, fast, fragment)
   }
   emit(if (object) "\n}" else "\n]")
+  invisible(NULL)
+}
+
+# Keep the original 512-row boundaries across incoming checkpoint parts, then
+# apply the original size-based split to each group for byte-compatible JSON.
+json_write_array_batches <- function(visit, emit, encode, leaf_bytes) {
+  emit("[\n")
+  first <- TRUE
+  write_slice <- function(rows) {
+    if (length(rows) > 1L && as.numeric(utils::object.size(rows)) > leaf_bytes) {
+      mid <- length(rows) %/% 2L
+      write_slice(rows[seq_len(mid)])
+      write_slice(rows[seq.int(mid + 1L, length(rows))])
+    } else {
+      if (!first) emit(",\n")
+      first <<- FALSE
+      text <- encode(rows)
+      emit(substr(text, 2L, nchar(text) - 1L))
+    }
+  }
+  tail_rows <- list()
+  visit(function(rows) {
+    if (!length(rows)) return(invisible(NULL))
+    for (start in seq.int(1L, length(rows), by = 512L)) {
+      end <- min(start + 511L, length(rows))
+      group <- c(tail_rows, rows[seq.int(start, end)])
+      if (length(group) >= 512L) {
+        write_slice(group[seq_len(512L)])
+        tail_rows <<- group[-seq_len(512L)]
+      } else tail_rows <<- group
+    }
+  })
+  if (length(tail_rows)) write_slice(tail_rows)
+  emit("\n]")
   invisible(NULL)
 }
 

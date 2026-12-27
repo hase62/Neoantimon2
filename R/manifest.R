@@ -1,18 +1,19 @@
 utc_now <- function() format(Sys.time(), "%Y-%m-%dT%H:%M:%OS6Z", tz = "UTC")
 
-atomic_json <- function(value, path, before_rename = NULL, fast = FALSE) {
+atomic_json <- function(value, path, before_rename = NULL, fast = FALSE, fragments = NULL) {
   if (!dir.exists(dirname(path))) stop("Metadata parent directory missing")
   tmp <- tempfile(".metadata-", tmpdir = dirname(path))
   on.exit(unlink(tmp), add = TRUE)
   # Small metadata keeps its existing byte representation. Large nested result
   # graphs must not be assembled into one R string (limited to 2^31-1 bytes).
   # Both routes write only a sibling temporary file and validate before commit.
-  if (as.numeric(utils::object.size(value)) > 64 * 1024^2) {
+  if (!is.null(fragments) || as.numeric(utils::object.size(value)) > 64 * 1024^2) {
     con <- file(tmp, open = "wb")
     # The writer checks each JSON leaf and emits the container punctuation.
     # Re-parsing the whole file here can exceed both parser and memory limits.
     tryCatch({
-      json_write_chunks(value, con, verify = TRUE, fast = fast && json_pretty_compatible())
+      json_write_chunks(value, con, verify = TRUE, fast = fast && json_pretty_compatible(),
+        fragments = fragments)
       writeBin(as.raw(10L), con)
       flush(con)
     }, finally = close(con))

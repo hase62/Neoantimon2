@@ -56,21 +56,30 @@ report_rows <- function(x) {
   lapply(seq_len(nrow(x)), function(i) lapply(x, function(col)
     if (is.list(col)) col[[i]] else col[i]))
 }
+report_column_kind <- function(values, field) {
+  present <- Filter(Negate(is.null), values)
+  if (field == "source_record_json" && length(present) &&
+      all(vapply(present, inherits, TRUE, "neo_report_raw"))) return("raw")
+  if (any(vapply(present, is.list, TRUE)) || any(lengths(present) != 1L)) return("list")
+  if (length(present) && all(vapply(present, is.numeric, TRUE))) return("numeric")
+  if (length(present) && all(vapply(present, is.logical, TRUE))) return("logical")
+  "character"
+}
+
+report_column <- function(values, kind) {
+  if (kind == "raw") return(I(structure(values, class = "neo_report_raw_column")))
+  if (kind == "list") return(I(values))
+  if (kind == "numeric") return(vapply(values, function(v) if (is.null(v)) NA_real_ else as.numeric(v), 0))
+  if (kind == "logical") return(vapply(values, function(v) if (is.null(v)) NA else v, TRUE))
+  vapply(values, function(v) if (is.null(v)) NA_character_ else as.character(v), "")
+}
+
 report_frame <- function(rows, required = character()) {
-  fields <- sort(unique(c(required, unlist(lapply(rows, names), use.names = FALSE))), method = "radix")
-  cols <- lapply(fields, function(f) {
-    values <- lapply(rows, `[[`, f); present <- Filter(Negate(is.null), values)
-    if (f == "source_record_json" && length(present) &&
-        all(vapply(present, inherits, TRUE, "neo_report_raw")))
-      return(I(structure(values, class = "neo_report_raw_column")))
-    if (any(vapply(present, is.list, TRUE)) || any(lengths(present) != 1L)) return(I(values))
-    numeric <- length(present) && all(vapply(present, is.numeric, TRUE))
-    logical <- length(present) && all(vapply(present, is.logical, TRUE))
-    vapply(values, function(v) if (is.null(v)) {
-      if (numeric) NA_real_ else if (logical) NA else NA_character_
-    } else if (numeric) as.numeric(v) else if (logical) v else as.character(v),
-      if (numeric) 0 else if (logical) TRUE else "")
-  }); names(cols) <- fields
+  fields <- external_fields(rows, required)
+  cols <- stats::setNames(lapply(fields, function(field) {
+    values <- lapply(rows, `[[`, field)
+    report_column(values, report_column_kind(values, field))
+  }), fields)
   as.data.frame(cols, check.names = FALSE, stringsAsFactors = FALSE)
 }
 report_with_raw <- function(r, raw = r, defer = FALSE) {
@@ -374,7 +383,7 @@ report_best <- function(events, event_links, graph, native, predictions, selecto
 report_construct <- function(graph, native, runs = list(), external = list(), raw_evidence = NULL,
     yield_plan = NULL, candidate_id = NULL, external_channels = NULL, reference = NULL,
     endpoint = NULL, assay = NULL, defer_raw = FALSE,
-    emit_table = function(name, table) table) {
+    emit_table = function(name, table) table, emit_origins = NULL) {
   with_raw <- function(row, raw = row) report_with_raw(row, raw, defer_raw)
   original_counts <- list(events = length(graph$events), origins = length(graph$origins),
     candidates = length(graph$candidates), candidate_origin_links = length(graph$links))
@@ -510,19 +519,21 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       status=if(e$record_status!="PRESERVED_SOURCE_RECORD")"SOURCE_RECORD_UNAVAILABLE" else if(length(cs))"ASSOCIATED_CANDIDATES_RETAINED" else if(length(lc))"CONTEXT_ONLY_NOT_CAUSATIVE" else "NO_CANDIDATE_IN_EXPORT_SCOPE",
       source_association_policy="declared joint generation source set; not independent per-Event causation"))
   })
-  origin_rows<-lapply(origins,function(o) {
+  origin_refs <- function(links, source) as.list(vapply(
+    Filter(function(l) identical(isTRUE(l$is_source), source), links), `[[`, "", "event_ref"))
+  origin_row <- function(o) {
     r<-o;ol<-origin_event_index[[o$origin_id]]
     r$peptide_unit_id<-report_peptide_ref(o$sample_id,o$peptide_sequence)
-    r$report_source_event_refs<-as.list(vapply(Filter(function(l)isTRUE(l$is_source),ol),`[[`,"","event_ref"))
-    r$report_context_event_refs<-as.list(vapply(Filter(function(l)!isTRUE(l$is_source),ol),`[[`,"","event_ref"))
+    r$report_source_event_refs<-origin_refs(ol, TRUE)
+    r$report_context_event_refs<-origin_refs(ol, FALSE)
     r$source_event_mapping_status<-if(length(ol))"DECLARED_LINKS_RETAINED" else "NO_DECLARED_SOURCE_EVENT"
     r$compound_source_context<-length(r$report_source_event_refs)>1L
     r$report_candidate_ids<-as.list(vapply(origin_link_index[[o$origin_id]],`[[`,"","candidate_id"))
     r$molecular_evidence_join<-"source_event_ids -> molecular_event_evidence.event_id; measurements are not collapsed across a compound Origin"
     with_raw(r,o)
-  })
+  }
   peptide_key <- function(row) report_key(row$sample_id, row$peptide_sequence)
-  groups <- split(origin_rows, vapply(origin_rows, peptide_key, ""))
+  groups <- split(origins, vapply(origins, peptide_key, ""))
   keys <- vapply(candidates, peptide_key, "")
   candidate_groups <- split(candidates, keys)
   peptide_candidates <- external_value_index(names(candidate_groups), candidate_groups)
@@ -530,16 +541,15 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   peptide_rows<-lapply(c(names(groups), setdiff(unique(keys), names(groups))),function(key) {
     oo <- peptide_origins[[key]]
     cs <- peptide_candidates[[key]]
-    first<-if(length(oo))oo[[1L]] else {
-      c<-cs[[1L]]
-      list(sample_id=c$sample_id,peptide_sequence=c$peptide_sequence,peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence))
-    };oids<-vapply(oo,`[[`,"","origin_id")
-    r<-list(peptide_unit_id=first$peptide_unit_id,sample_id=first$sample_id,peptide_sequence=first$peptide_sequence,
+    first <- if (length(oo)) oo[[1L]] else cs[[1L]]
+    oids <- vapply(oo, `[[`, "", "origin_id")
+    links <- report_gather(origin_event_index, oids)
+    r<-list(peptide_unit_id=report_peptide_ref(first$sample_id,first$peptide_sequence),sample_id=first$sample_id,peptide_sequence=first$peptide_sequence,
       peptide_length=nchar(first$peptide_sequence),synthesized_peptide_unit="unique_sequence_per_sample",
       candidate_ids=as.list(sort(vapply(cs,`[[`,"","candidate_id"),method="radix")),origin_ids=as.list(sort(oids,method="radix")),
       alternative_HLAs=as.list(sort(unique(vapply(cs,`[[`,"","mhc_key")),method="radix")),
-      source_event_refs=as.list(sort(unique(report_chars(lapply(oo,`[[`,"report_source_event_refs"))),method="radix")),
-      context_event_refs=as.list(sort(unique(report_chars(lapply(oo,`[[`,"report_context_event_refs"))),method="radix")),
+      source_event_refs=as.list(sort(report_chars(origin_refs(links, TRUE)),method="radix")),
+      context_event_refs=as.list(sort(report_chars(origin_refs(links, FALSE)),method="radix")),
       gene_symbols=as.list(sort(unique(report_chars(lapply(oo,`[[`,"gene_symbol"))),method="radix")),
       transcript_associations=lapply(oo,function(o)o[intersect(c("origin_id","transcript_id","transcript_version","protein_id","genes_json"),names(o))]),
       planning_status="NOT_REQUESTED_FOR_THIS_PEPTIDE",primary_HLA_proxy=NA_character_,assumed_or_empirical_rate=NA_real_)
@@ -585,7 +595,9 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   add_table("peptide_summary", report_frame(peptide_rows, c("peptide_unit_id","sample_id","peptide_sequence")))
   add_table("pmhc_candidates", report_frame(candidate_rows, c("candidate_id","sample_id","peptide_sequence","mhc_key")))
   add_table("pmhc_predictions", report_frame(predictions, c("prediction_record_id","candidate_id","source","analysis_id","raw_score","prediction_status")))
-  add_table("origins", report_frame(origin_rows, c("origin_id","sample_id","peptide_sequence")))
+  required_origins <- c("origin_id", "sample_id", "peptide_sequence")
+  if (is.null(emit_origins)) add_table("origins", report_frame(lapply(origins, origin_row), required_origins))
+  else tables$origins <- emit_origins(origins, origin_row, required_origins)
   add_table("candidate_origin_links", report_frame(graph$links, c("candidate_id","origin_id","sample_id")))
   add_table("origin_event_links", report_frame(event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source")))
   add_table("candidate_peptide_links", report_frame(lapply(candidates,function(c)list(candidate_id=c$candidate_id,sample_id=c$sample_id,
@@ -604,7 +616,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       c("candidate_id","prediction_record_id","analysis_id","status")))
   }
   selection <- list(candidates = cids, origins = names(origins),
-    source_refs = if (!is.null(candidate_id)) report_chars(lapply(origin_rows, `[[`, "report_source_event_refs")))
+    source_refs = if (!is.null(candidate_id)) report_chars(origin_refs(event_links, TRUE)))
   list(tables=tables, selection=selection, metadata=list(original_project_graph_counts=original_counts,
     scope=list(candidate_ids=if(is.null(candidate_id))"ALL" else as.list(sort(unique(candidate_id),method="radix")),
       Event_policy="all original Event nodes retained, with export-scope counts",Origin_policy=if(is.null(candidate_id))"all Origins including orphans" else "all Origins linked to selected candidates"),
@@ -626,10 +638,12 @@ report_measure <- function(stage, code, detail = list()) {
     path = getOption("Neoantimon2.report_progress"), detail = detail)
 }
 
+report_sort_fields <- function(fields) intersect(c("sample_id", "event_domain", "event_id", "scope_id",
+  "peptide_sequence", "candidate_id", "origin_id", "analysis_id", "prediction_record_id"), fields)
+
 report_sort_table <- function(name, data) {
   if (!nrow(data) || !ncol(data) || startsWith(name, "experimental_yield_")) return(data)
-  fields <- intersect(c("sample_id", "event_domain", "event_id", "scope_id", "peptide_sequence",
-    "candidate_id", "origin_id", "analysis_id", "prediction_record_id"), names(data))
+  fields <- report_sort_fields(names(data))
   if (!length(fields) || any(vapply(data[fields], is.list, TRUE))) return(data)
   ord <- do.call(order, c(lapply(data[fields], as.character), list(method = "radix", na.last = TRUE)))
   lazy <- inherits(data$source_record_json, "neo_report_raw_column")
@@ -638,7 +652,38 @@ report_sort_table <- function(name, data) {
   data
 }
 
+report_frame_kinds <- function(frame) vapply(frame, function(col) {
+  if (inherits(col, "neo_report_raw_column")) "raw" else if (is.list(col)) "list"
+  else if (is.numeric(col)) "numeric" else if (is.logical(col)) "logical" else "character"
+}, "")
+
 report_write_table <- function(x, path, format = "tsv") {
+  kinds <- report_frame_kinds(x)
+  report_write_batches(nrow(x), kinds, function(rows) lapply(x, `[`, rows), path, format)
+}
+
+report_write_origins <- function(origins, project_row, required, path, format) {
+  projected <- c(peptide_unit_id = "character", report_source_event_refs = "list",
+    report_context_event_refs = "list", source_event_mapping_status = "character",
+    compound_source_context = "logical", report_candidate_ids = "list",
+    molecular_evidence_join = "character", source_record_json = "raw")
+  fields <- external_fields(origins, c(required, names(projected)))
+  kinds <- stats::setNames(vapply(fields, function(field) {
+    if (field %in% names(projected)) return(projected[[field]])
+    report_column_kind(lapply(origins, `[[`, field), field)
+  }, ""), fields)
+  sort_fields <- report_sort_fields(fields)
+  order <- if (any(kinds[sort_fields] %in% c("list", "raw"))) seq_along(origins) else
+    do.call(base::order, c(lapply(sort_fields, function(field) as.character(
+      report_column(lapply(origins, `[[`, field), kinds[[field]]))), list(method = "radix", na.last = TRUE)))
+  report_write_batches(length(origins), kinds, function(indices) {
+    rows <- lapply(origins[order[indices]], project_row)
+    stats::setNames(lapply(fields, function(field)
+      report_column(lapply(rows, `[[`, field), kinds[[field]])), fields)
+  }, path, format)
+}
+
+report_write_batches <- function(n, kinds, get_columns, path, format) {
   encode <- function(col) {
     if (inherits(col, "neo_report_raw_column")) return(vapply(col, function(v)
       if (is.null(v)) NA_character_ else report_json(v[[1L]]), ""))
@@ -660,16 +705,15 @@ report_write_table <- function(x, path, format = "tsv") {
     on.exit(if (inherits(output, "connection")) try(close(output), silent = TRUE))
   }
   # Subset each column without dropping the lazy JSON representation.
-  starts <- seq.int(1L, max(1L, nrow(x)), by = size)
+  starts <- seq.int(1L, max(1L, n), by = size)
   for (start in starts) {
-    end <- min(nrow(x), start + size - 1L)
+    end <- min(n, start + size - 1L)
     rows <- if (end >= start) seq.int(start, end) else integer()
     detail <- list(table = basename(path), rows = length(rows), row_end = end)
-    enc <- report_measure("report_tsv_encode", lapply(x, function(col) {
-      part <- col[rows]
-      if (inherits(col, "neo_report_raw_column")) class(part) <- "neo_report_raw_column"
+    enc <- report_measure("report_tsv_encode", Map(function(part, kind) {
+      if (kind == "raw") class(part) <- "neo_report_raw_column"
       encode(part)
-    }), detail)
+    }, get_columns(rows), kinds), detail)
     report_measure("report_tsv_write", {
       flat <- as.data.frame(enc,check.names=FALSE,stringsAsFactors=FALSE)
       utils::write.table(flat,output,sep="\t",quote=TRUE,qmethod="double",row.names=FALSE,na="",
@@ -681,14 +725,14 @@ report_write_table <- function(x, path, format = "tsv") {
   if (format == "tsv-gzip") {
     report_measure("report_tsv_close",
       withCallingHandlers(close(output), warning = function(w) stop(conditionMessage(w))),
-      list(table = basename(path), rows = nrow(x)))
+      list(table = basename(path), rows = n))
     output <- path
   }
-  detail <- list(table = basename(path), rows = nrow(x))
+  detail <- list(table = basename(path), rows = n)
   sha <- report_measure("report_table_hash", external_sha(path), detail)
-  list(file=basename(path),rows=nrow(x),sha256=sha,bytes=unname(file.info(path)$size),
-    columns=lapply(names(x),function(f)list(name=f,encoding=if(inherits(x[[f]],"neo_report_raw_column"))"string" else if(is.list(x[[f]]))"JSON" else
-      if(is.numeric(x[[f]]))"JSON_number" else if(is.logical(x[[f]]))"boolean" else "string")))
+  encodings <- c(raw = "string", list = "JSON", numeric = "JSON_number", logical = "boolean", character = "string")
+  list(file=basename(path),rows=n,sha256=sha,bytes=unname(file.info(path)$size),
+    columns=lapply(names(kinds),function(f)list(name=f,encoding=unname(encodings[kinds[[f]]]))))
 }
 
 #' Complete read-only Event/peptide/pMHC/Origin reporting
@@ -759,7 +803,10 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   out<-report_measure("report_construct", report_construct(graph,native,runs,external,
     if (is.null(raw)) somatic_read_sidecar(project)$raw else raw,
     yield_plan,candidate_id,external_channels,reference,endpoint,assay,
-    defer_raw = !return_tables, emit_table = emit_table))
+    defer_raw = !return_tables, emit_table = emit_table,
+    emit_origins = if (!return_tables && length(graph$origins) >= 10000L)
+      function(origins, project_row, required) report_measure("report_origin_batches",
+        report_write_origins(origins, project_row, required, report_table_path(tmp, "origins", format), format))))
   out$tables <- report_measure("report_construct_additional_tables", {
     tables <- out$tables
     selection <- out$selection
