@@ -476,7 +476,8 @@ the candidate IDs and HLA classes needed by status, plus Origin counts.
 The full-object public API and configurations for priority, HLA loss,
 vaccine selection, recognition, presentation, allo and longitudinal
 analysis still materialize results. Report and export
-generation still holds the relationship graph, and a legacy compressed
+generation still holds the relationship graph. Large runtime snapshots use the same bounded
+JSON serializer as the interoperability export. A legacy compressed
 RDS or a single large field can have a substantial transient peak.
 
 The CLI reads the enforced Linux cgroup memory limit when present and

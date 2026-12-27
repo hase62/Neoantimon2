@@ -267,7 +267,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
           validate_runtime_manifest(snapshot, project)
         })
         run_progress_stage(project, "result_serialization",
-          atomic_json(snapshot, runtime_snapshot_path(project)))
+          atomic_json(snapshot, runtime_snapshot_path(project), fast = TRUE))
         rm(snapshot)
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
