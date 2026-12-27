@@ -386,12 +386,7 @@ cli_progress <- if (internal("run_progress_enabled")())
   file.path(work, paste0("cli-progress-", Sys.getpid(), ".jsonl"))
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
-memory_budget <- internal("wgs_memory_budget")()
-options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress,
-  Neoantimon2.record_batch = memory_budget$record_batch)
-workflow_stage("cli_memory_budget", {
-  internal("run_progress")(cli_progress, "memory_budget", "SELECTED", proc.time(), memory_budget)
-})
+options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress)
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
                               internal("somatic_prediction_runs")(project)), compact = FALSE) {
@@ -487,6 +482,9 @@ finish_workflow <- function(project, snapshot,
   if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L
 }
 tryCatch({
+  memory_budget <- internal("wgs_memory_budget")()
+  options(Neoantimon2.record_batch = memory_budget$record_batch)
+  internal("run_progress")(cli_progress, "memory_budget", "SELECTED", proc.time(), memory_budget)
   if (!action %in% c("reopen", "resume-report", "retry-predictions")) {
     refs <- workflow_stage("cli_reference_configuration", reference_configuration(download))
     providers <- provider_requests()

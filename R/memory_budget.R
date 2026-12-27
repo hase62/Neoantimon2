@@ -1,24 +1,25 @@
 # A planning limit, separate from measured RSS and from scheduler enforcement.
 wgs_memory_budget <- function() {
+  proc_lines <- function(path, n = -1L)
+    suppressWarnings(tryCatch(readLines(path, n = n, warn = FALSE), error = function(e) character()))
   read_number <- function(path) {
-    if (!file.exists(path)) return(NA_real_)
-    value <- suppressWarnings(as.numeric(readLines(path, n = 1L, warn = FALSE)))
+    value <- suppressWarnings(as.numeric(proc_lines(path, n = 1L)))
     if (length(value) != 1L || !is.finite(value) || value <= 0 || value >= 2^60)
       return(NA_real_)
     value
   }
   limits <- numeric()
   if (identical(Sys.info()[["sysname"]], "Linux")) {
-    membership <- readLines("/proc/self/cgroup", warn = FALSE)
-    mounts <- strsplit(readLines("/proc/self/mountinfo", warn = FALSE), " ", fixed = TRUE)
+    membership <- proc_lines("/proc/self/cgroup")
+    mounts <- strsplit(proc_lines("/proc/self/mountinfo"), " ", fixed = TRUE)
     for (entry in strsplit(membership, ":", fixed = TRUE)) {
       if (length(entry) != 3L) next
       unified <- identical(entry[[2L]], "")
       if (!unified && !"memory" %in% strsplit(entry[[2L]], ",", fixed = TRUE)[[1L]]) next
       for (mount in mounts) {
         sep <- match("-", mount)
-        if (is.na(sep) || length(mount) < sep + 3L ||
-            mount[[sep + 1L]] != if (unified) "cgroup2" else "cgroup") next
+        if (is.na(sep) || length(mount) < sep + 3L || sep < 6L ||
+            mount[[sep + 1L]] != (if (unified) "cgroup2" else "cgroup")) next
         if (!unified && !"memory" %in% strsplit(mount[[sep + 3L]], ",", fixed = TRUE)[[1L]]) next
         prefix <- mount[[4L]]
         point <- mount[[5L]]
