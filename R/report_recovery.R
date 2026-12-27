@@ -59,8 +59,11 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
       verify_report_recovery(project, expected_versions))
     # Recover the snapshot before loading full prediction data for report
     # generation. The earlier pass retained only verified run identities.
-    load_runs <- function() stats::setNames(lapply(verified$run_ids,
-      function(id) predictor_read_run(predictor_artifact_root(project), id)), verified$run_ids)
+    load_runs <- function() {
+      if (!length(verified$run_ids)) return(list())
+      stats::setNames(lapply(verified$run_ids, function(id)
+        predictor_read_run(predictor_artifact_root(project), id)), verified$run_ids)
+    }
     manifest <- verified$manifest
     cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
