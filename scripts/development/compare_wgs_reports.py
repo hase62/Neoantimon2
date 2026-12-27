@@ -17,6 +17,8 @@ METRICS = {
     "BA_nM": ("mhc1_binding", "nM"), "BA_rank": ("mhc1_binding", "percent"),
     "EL_score": ("mhc1_presentation", "unitless"), "EL_rank": ("mhc1_presentation", "percent"),
 }
+PAIR_SCORES = {f"{side}_{metric}" for side in ("mutant", "wild_type") for metric in METRICS}
+PAIR_EVALUATION = {"mutant_status", "wild_type_status", "mutant_reasons", "wild_type_reasons"}
 CORE_TABLES = {
     "pmhc_candidates", "origins", "events", "candidate_origin_links",
     "origin_event_links", "pmhc_predictions", "snv_prediction_pairs",
@@ -239,6 +241,12 @@ def accept_row(db, side, table, r, summary, bnd_only=False):
     opt = OPTIONAL_FIELDS.get(table, set())
     if bnd_only and table in CORE_PHASE and not CORE_PHASE[table].intersection(r):
         opt = opt | CORE_PHASE[table]
+    if table == "snv_prediction_pairs" and r.get("status") != "SUCCESS":
+        # Columns are inferred from the report's records. A wholly held set
+        # has no evaluation columns, and a partial set can lack a score column.
+        opt = opt | PAIR_SCORES
+        if r.get("status") == "NOT_EVALUABLE":
+            opt = opt | PAIR_EVALUATION
     if bnd_only and table == "origins":
         require(r.get("origin_type") == "fusion", "Unexpected non-fusion Origin in BND-only project")
     require(all(k in r for k in key_fields + value_fields if k not in opt)
@@ -283,11 +291,13 @@ def accept_row(db, side, table, r, summary, bnd_only=False):
                     and r["mutant_sequence"] == sequence and db.execute(
                 "SELECT 1 FROM item WHERE side=? AND family='candidate_origin_links' AND key=?",
                 (side, token([r["candidate_id"], r["origin_id"]]))).fetchone(), "SNV pair linked to the wrong Origin")
-            for kind in ("mutant", "wild_type"):
-                for metric in METRICS:
-                    value = r[f"{kind}_{metric}"]
-                    if value or r["status"] == "SUCCESS":
-                        require(finite(value), "Invalid or missing SNV score")
+            if r["status"] == "NOT_EVALUABLE":
+                require(r["reason"] and not any(r.get(k) for k in PAIR_SCORES | PAIR_EVALUATION),
+                        "Held SNV pair must have a reason and no evaluation")
+            for key in PAIR_SCORES:
+                score = r.get(key, "")
+                if score or r["status"] == "SUCCESS":
+                    require(finite(score), "Invalid or missing SNV score")
             if r["status"] == "SUCCESS":
                 require(r["wild_type_sequence"], "SNV WT sequence missing")
             summary["snv_pairs:" + r["status"]] += 1

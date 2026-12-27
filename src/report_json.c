@@ -38,7 +38,7 @@ static int append(json_buffer *b, const char *text, size_t length)
 #define APPEND(b, literal) append(b, literal, sizeof(literal) - 1)
 
 /* jsonlite handles non-ASCII and marked byte strings on the fallback path. */
-static int string_json(json_buffer *b, SEXP value)
+static int string_json(json_buffer *b, SEXP value, int jsonlite)
 {
     if (value == NA_STRING)
         return APPEND(b, "null");
@@ -53,12 +53,14 @@ static int string_json(json_buffer *b, SEXP value)
         unsigned char c = text[i];
         if (c >= 128)
             return 0;
-        if (c >= 32 && c != '"' && c != '\\')
+        int script_slash = jsonlite && c == '/' && i && text[i - 1] == '<';
+        if (c >= 32 && c != '"' && c != '\\' && !script_slash)
             continue;
         if (!append(b, (const char *) text + start, i - start))
             return 0;
         const char *escape = NULL;
         switch (c) {
+        case '/': escape = "\\/"; break;
         case '"': escape = "\\\""; break;
         case '\\': escape = "\\\\"; break;
         case '\b': escape = "\\b"; break;
@@ -87,7 +89,7 @@ static int scalar_json(json_buffer *b, SEXP x, R_xlen_t i)
     int length;
     switch (TYPEOF(x)) {
     case STRSXP:
-        return string_json(b, STRING_ELT(x, i));
+        return string_json(b, STRING_ELT(x, i), 0);
     case LGLSXP: {
         int value = LOGICAL_ELT(x, i);
         if (value == NA_LOGICAL)
@@ -142,7 +144,7 @@ static int encode(json_buffer *b, SEXP x, int depth)
             return 0;
         if (object) {
             SEXP key = STRING_ELT(names, i);
-            if (key == NA_STRING || !LENGTH(key) || !string_json(b, key) || !APPEND(b, ":"))
+            if (key == NA_STRING || !LENGTH(key) || !string_json(b, key, 0) || !APPEND(b, ":"))
                 return 0;
         }
         if (!(list ? encode(b, VECTOR_ELT(x, i), depth + 1) : scalar_json(b, x, i)))
@@ -159,4 +161,151 @@ SEXP neo_report_json(SEXP x)
     if (!encode(&buffer, x, 0))
         return R_NilValue;
     return Rf_ScalarString(Rf_mkCharLenCE(buffer.data, (int) buffer.length, CE_UTF8));
+}
+
+/* jsonlite pretty layout for plain values. The compact report writer above
+ * has a different numerical and missing-value contract. Reuse its buffer
+ * and ASCII escaping, and delegate doubles to jsonlite's public encoder. */
+static int plain_json_sizes(SEXP x, int depth, R_xlen_t *numbers)
+{
+    if (x == R_NilValue)
+        return 1;
+    if (depth >= MAX_DEPTH || Rf_isObject(x))
+        return 0;
+    SEXP attrs = ATTRIB(x);
+    if (attrs != R_NilValue && (TYPEOF(x) != VECSXP ||
+        TAG(attrs) != R_NamesSymbol || CDR(attrs) != R_NilValue))
+        return 0;
+    switch (TYPEOF(x)) {
+    case VECSXP: {
+        SEXP names = Rf_getAttrib(x, R_NamesSymbol);
+        if (names != R_NilValue) {
+            if (Rf_any_duplicated(names, FALSE))
+                return 0;
+            for (R_xlen_t i = 0; i < XLENGTH(names); ++i) {
+                SEXP key = STRING_ELT(names, i);
+                if (key == NA_STRING || !LENGTH(key))
+                    return 0;
+            }
+        }
+        for (R_xlen_t i = 0; i < XLENGTH(x); ++i)
+            if (!plain_json_sizes(VECTOR_ELT(x, i), depth + 1, numbers))
+                return 0;
+        return 1;
+    }
+    case REALSXP:
+        if (XLENGTH(x) > MAX_CAPACITY - *numbers)
+            return 0;
+        *numbers += XLENGTH(x);
+        return 1;
+    case STRSXP: case LGLSXP: case INTSXP:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void collect_doubles(SEXP x, double **out)
+{
+    if (TYPEOF(x) == VECSXP) {
+        for (R_xlen_t i = 0; i < XLENGTH(x); ++i)
+            collect_doubles(VECTOR_ELT(x, i), out);
+    } else if (TYPEOF(x) == REALSXP) {
+        R_xlen_t n = XLENGTH(x);
+        R_xlen_t copied = REAL_GET_REGION(x, 0, n, *out);
+        for (; copied < n; ++copied)
+            (*out)[copied] = REAL_ELT(x, copied);
+        *out += n;
+    }
+}
+
+static int indent_json(json_buffer *b, int depth)
+{
+    const char spaces[] = "                                ";
+    if (!APPEND(b, "\n"))
+        return 0;
+    int count = 2 * depth;
+    while (count > (int) sizeof(spaces) - 1) {
+        if (!append(b, spaces, sizeof(spaces) - 1))
+            return 0;
+        count -= sizeof(spaces) - 1;
+    }
+    return append(b, spaces, count);
+}
+
+static int pretty_json(json_buffer *b, SEXP x, int depth, SEXP number_tokens,
+                       R_xlen_t *number_at)
+{
+    if (x == R_NilValue)
+        return APPEND(b, "null");
+
+    R_xlen_t n = XLENGTH(x);
+    int list = TYPEOF(x) == VECSXP;
+    SEXP names = list ? Rf_getAttrib(x, R_NamesSymbol) : R_NilValue;
+    int object = names != R_NilValue;
+    int container = list || n != 1;
+    if (container && !(object ? APPEND(b, "{") : APPEND(b, "[")))
+        return 0;
+    for (R_xlen_t i = 0; i < n; ++i) {
+        if (i && !(list ? APPEND(b, ",") : APPEND(b, ", ")))
+            return 0;
+        if (list && !indent_json(b, depth + 1))
+            return 0;
+        if (object && (!string_json(b, STRING_ELT(names, i), 1) || !APPEND(b, ": ")))
+            return 0;
+        int ok;
+        switch (TYPEOF(x)) {
+        case VECSXP:
+            ok = pretty_json(b, VECTOR_ELT(x, i), depth + 1, number_tokens, number_at);
+            break;
+        case STRSXP:
+            ok = string_json(b, STRING_ELT(x, i), 1);
+            break;
+        case REALSXP: {
+            SEXP tok = STRING_ELT(number_tokens, (*number_at)++);
+            ok = append(b, CHAR(tok), LENGTH(tok));
+            break;
+        }
+        case INTSXP:
+            ok = INTEGER_ELT(x, i) == NA_INTEGER ? APPEND(b, "\"NA\"") : scalar_json(b, x, i);
+            break;
+        default:
+            ok = scalar_json(b, x, i);
+            break;
+        }
+        if (!ok)
+            return 0;
+    }
+    if (list && n && !indent_json(b, depth))
+        return 0;
+    return !container || (object ? APPEND(b, "}") : APPEND(b, "]"));
+}
+
+/* A bounded leaf is emitted as a single string for the existing validation
+ * and publication path. NULL means use the original jsonlite leaf encoder. */
+SEXP neo_pretty_json(SEXP value, SEXP encode_numbers)
+{
+    R_xlen_t count = 0;
+    if (!plain_json_sizes(value, 0, &count))
+        return R_NilValue;
+    SEXP tokens = R_NilValue;
+    int protected = 0;
+    if (count) {
+        SEXP values = PROTECT(Rf_allocVector(REALSXP, count));
+        double *out = REAL(values);
+        collect_doubles(value, &out);
+        SEXP call = PROTECT(Rf_lang2(encode_numbers, values));
+        tokens = PROTECT(Rf_eval(call, R_BaseEnv));
+        protected = 3;
+        if (TYPEOF(tokens) != STRSXP || XLENGTH(tokens) != count)
+            Rf_error("JSON number encoder returned an invalid token vector");
+    }
+    char initial[INITIAL_CAPACITY];
+    json_buffer buffer = {initial, 0, sizeof(initial)};
+    R_xlen_t at = 0;
+    SEXP result = pretty_json(&buffer, value, 0, tokens, &at)
+        ? Rf_ScalarString(Rf_mkCharLenCE(buffer.data, (int) buffer.length, CE_UTF8))
+        : R_NilValue;
+    UNPROTECT(protected);
+    return result;
 }

@@ -1,4 +1,4 @@
-"""Exercise phase-column handling without a model or patient records."""
+"""Exercise phase and SNV evaluation columns without a model or patient records."""
 import sqlite3
 import unittest
 from collections import Counter
@@ -50,6 +50,33 @@ class TestBndReportScope(unittest.TestCase):
             row = {"candidate_id": "c", "origin_id": "wrong", "sample_id": "sample"}
             with self.assertRaisesRegex(ValueError, "Candidate and Origin do not belong together"):
                 compare.accept_row(db, 0, "candidate_origin_links", row, Counter(), bnd_only=True)
+
+
+class TestSnvPairReportScope(unittest.TestCase):
+    def test_all_held_pairs_have_no_evaluation_columns(self):
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE item(side, family, key, digest, extra)")
+            for table, key, extra in (
+                ("pmhc_candidates", ["c"], ["s", "ACDEFGHIK", "HLA-A*02:01"]),
+                ("origins", ["o"], ["s", "ACDEFGHIK"]),
+                ("candidate_origin_links", ["c", "o"], []),
+            ):
+                db.execute("INSERT INTO item VALUES(?,?,?,?,?)",
+                           (0, table, compare.token(key), None, compare.token(extra)))
+            fields = " ".join(compare.SPECS["snv_prediction_pairs"]).split()
+            held = {field: "" for field in fields if field not in compare.PAIR_SCORES | compare.PAIR_EVALUATION}
+            held.update(candidate_id="c", origin_id="o", sample_id="s", mhc_key="HLA-A*02:01",
+                        mutant_sequence="ACDEFGHIK", status="NOT_EVALUABLE",
+                        reason="PEPTIDE_PHASE_UNRESOLVED")
+            summary = Counter()
+            compare.accept_row(db, 0, "snv_prediction_pairs", held, summary)
+            self.assertEqual(summary["snv_pairs:NOT_EVALUABLE"], 1)
+            with self.assertRaisesRegex(ValueError, "Held SNV pair"):
+                compare.accept_row(db, 0, "snv_prediction_pairs", dict(held, mutant_BA_nM="0"), summary)
+            with self.assertRaisesRegex(ValueError, "Missing key or required column"):
+                compare.accept_row(db, 0, "snv_prediction_pairs", dict(held, status="SUCCESS"), summary)
+            with self.assertRaisesRegex(ValueError, "Held SNV pair"):
+                compare.accept_row(db, 0, "snv_prediction_pairs", dict(held, reason=""), summary)
 
 
 if __name__ == "__main__":

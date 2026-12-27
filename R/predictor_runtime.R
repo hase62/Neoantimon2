@@ -232,7 +232,10 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     for (field in c("evidence", "core_evidence", "statuses"))
       result[[field]] <- Filter(function(row) native(row$candidate_id), result[[field]])
   }
-  progress("prediction_validate_result", predictor_validate_result(result))
+  progress("prediction_validate_result", predictor_validate_result(result),
+    list(evidence = length(result$evidence), core_evidence = length(result$core_evidence),
+      statuses = length(result$statuses), candidates = length(result$candidate_ids),
+      wild_type_pairs = length(result$snv_pairs)))
   progress("prediction_store_result", {
     saveRDS(result,file.path(temp,"result.rds"),version=3L)
     writeLines(digest::digest(file=file.path(temp,"result.rds"),algo="sha256",

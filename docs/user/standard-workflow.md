@@ -376,6 +376,89 @@ the four CLI phases with separate GNU `time` records and exit codes. When
 `run` returns partial success (4), the shell attempts `reopen` and returns
 4 after a successful reopen.
 
+#### Variant phase and structural-source scale
+
+Neoantimon2 indexes retained-fragment germline edits by sample and contig.
+The query uses the exact retained exonic coordinates, including split and
+reverse-strand fragments. Hypothesis evaluation uses the original variant
+order and the same callability, edit boundary and unresolved-haplotype rules.
+Transcript eligibility and source provenance retain their original order.
+A source junction can still generate many compatible transcript hypotheses.
+
+Phase groups assertions by exact marker and input, then enumerates only
+eligible cross-input and same-record, cross-mechanism pairs. Every eligible
+anchor record is retained, so the number of anchors can grow quadratically
+when the inputs actually support that many pairs. Orientation conflicts
+continue to disable cross-input reconciliation in the affected components.
+
+With `NEO_WORKFLOW_PROGRESS=1`, the existing `phase` and `source_extension`
+stages have additional records for assertion generation, marker and edge
+grouping, conflict resolution, edge ownership, validation and checkpoint I/O.
+Source records also count the transcript index, junctions, hypotheses, query
+intervals, fragment hits and unique edit hits, along with elapsed time for
+background edits, ORFs, peptide windows and Origin assembly. A progress
+sample is emitted during long R loops at roughly 45-second intervals when
+the loop reaches its next sampling point. Single native calls and checkpoint
+writes report their start and finish. Substage intervals are included in the
+parent stage. Compare time from the same level of the stage tree.
+
+Use the [source and phase benchmark](../../scripts/development/benchmark_source_phase.R)
+and the [prediction and export benchmark](../../scripts/development/benchmark_prediction_export.R)
+with independent libraries for the two revisions. The
+[peptide normalization benchmark](../../scripts/development/benchmark_export_peptides.R)
+compares typed annotations on a bounded slice of a saved synthetic run.
+Interoperability export keeps the previous normalized JSON shape and TSV
+values. For ordinary peptide annotation types it builds those same values
+directly and uses the JSON round trip for records containing other types.
+The [synthetic workflow generator](../../scripts/development/generate_source_phase_workflow.py)
+builds a phased CLI replay with SAVANA and Severus and a mock predictor;
+it requires no patient data or licensed executable. Compare independent
+projects with the [typed checkpoint comparison](../../scripts/development/compare_wgs_checkpoints.R)
+and the [saved report comparator](../../scripts/development/compare_wgs_reports.py).
+The latter verifies the report manifest and predictor identity before
+comparing scientific records. Time the comparison separately from analysis.
+
+For a fixed revision on a Linux cluster, use
+[the performance reacceptance script](../../scripts/development/reaccept_wgs_performance.sh).
+Its header documents the install receipt, required configuration, new output
+directory and post-run comparison. It runs prepare, preflight, run and an
+independent reopen with one CPU slot, records GNU time and end states,
+and preserves exit 4 for a partial prediction run. Use one specimen at a
+time and leave running baseline jobs and outputs in place. Pass the original
+input checksum ledger with the old completed project to verify provenance.
+Synthetic results and timings establish regression and scaling only within
+the measured fixtures. Site timings and scientific acceptance require a
+fixed-input comparison on that filesystem with the licensed predictor.
+
+#### Measure interoperability export from a saved run
+
+The large `annotations.json` writer keeps the existing pretty-printed layout and
+field and array order. It encodes bounded plain-list chunks directly and uses
+jsonlite's numeric rendering for double-precision values. Chunks with other
+types or encodings use the general jsonlite writer. Each chunk is validated
+before writing, and the full file hashes are checked again in staging before
+the 11-file export can be published. An interrupted export without a published
+manifest has no complete bundle. Start another export at a new destination.
+
+Use the [saved-project export benchmark](../../scripts/development/benchmark_prediction_export.R)
+with one installed Core revision per R library. Supply new output paths outside
+the saved project. Keep the same input project, host and thread settings for
+each measurement, and run one measurement at a time.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+R_LIBS="$CORE_R_LIB" Rscript scripts/development/benchmark_prediction_export.R \
+  --saved-project "$SAVED_PROJECT" "$NEW_EXPORT"
+```
+
+The progress ledger alongside the export separates the verified snapshot read
+from export. Compare `benchmark_export`, `export_annotations_json`,
+`export_file_hashes` and `export_staging_verify` at the same level. The first
+includes the other three. Compare all 11 files with the saved-project baseline
+to check that peptide, Origin, predictor and caller provenance remain intact.
+Times from a local synthetic project describe that fixture and host. Record
+cluster timings separately with the performance reacceptance script.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public
