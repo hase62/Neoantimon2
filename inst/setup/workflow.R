@@ -312,32 +312,50 @@ check_predictors <- function(config, providers, smoke) {
   })
 }
 
-prediction_summary <- function(project, results, stored = NULL) {
+prediction_coverage_run <- function(run) {
+  list(provider = run$provider, task = run$task,
+    ids = vapply(run$evidence, `[[`, "", "candidate_id"),
+    metrics = vapply(run$evidence, `[[`, "", "metric"),
+    statuses = vapply(run$statuses, `[[`, "", "status"),
+    status_ids = vapply(run$statuses, function(row) if (is.null(row$candidate_id)) "" else row$candidate_id, ""),
+    reasons = vapply(run$statuses, `[[`, "", "reason"),
+    pairs = vapply(run$snv_pairs, `[[`, "", "status"), pairs_recorded = !is.null(run$snv_pairs))
+}
+
+prediction_coverage_saved <- function(project) {
+  root <- internal("predictor_artifact_root")(project)
+  ids <- if (dir.exists(root)) sort(list.dirs(root, recursive = FALSE, full.names = FALSE), method = "radix")
+    else character()
+  stats::setNames(lapply(ids, function(id)
+    prediction_coverage_run(internal("predictor_read_run")(root, id))), ids)
+}
+
+prediction_summary <- function(project, results, stored = NULL, compact = FALSE) {
   requests <- project$config$predictors
   if (!length(requests)) return(list(status = "NOT_REQUESTED", requests = list(),
     snv_pairs = list(status = "NOT_REQUESTED")))
   if (!nrow(results)) return(list(status = "NO_CANDIDATES", requests = list(),
     snv_pairs = list(status = "NO_CANDIDATES")))
-  if (is.null(stored)) stored <- internal("somatic_prediction_runs")(project)
+  if (is.null(stored)) stored <- prediction_coverage_saved(project)
+  else if (!compact) stored <- lapply(stored, prediction_coverage_run)
   detail <- lapply(requests, function(request) {
     ii <- startsWith(request$task, "mhc2_")
     ids <- results$candidate_id[results$hla_class == if (ii) "II" else "I"]
     matching <- Filter(function(run) run$provider == request$provider &&
       run$task == request$task, stored)
     expected <- expected_metrics(request$provider, request$task)
-    evidence <- unlist(lapply(matching, `[[`, "evidence"), recursive = FALSE)
-    metrics <- split(vapply(evidence, `[[`, "", "metric"),
-      vapply(evidence, `[[`, "", "candidate_id"))
-    metrics <- internal("external_value_index")(names(metrics), metrics)
-    full <- ids[vapply(ids, function(id) all(expected %in% metrics[[id]]), TRUE)]
-    statuses <- unlist(lapply(matching, `[[`, "statuses"), recursive = FALSE)
-    status_ids <- vapply(statuses, function(s) if (is.null(s$candidate_id)) "" else s$candidate_id, "")
-    statuses <- statuses[!nzchar(status_ids) | status_ids %in% ids]
-    reasons <- table(vapply(statuses, `[[`, "", "reason"))
-    states <- vapply(statuses, `[[`, "", "status")
+    field <- function(name) unlist(lapply(matching, `[[`, name), use.names = FALSE)
+    evidence_ids <- field("ids")
+    metrics <- field("metrics")
+    full <- Reduce(function(eligible, metric) intersect(eligible, evidence_ids[metrics == metric]),
+      expected, init = ids)
+    status_ids <- field("status_ids")
+    selected <- !nzchar(status_ids) | status_ids %in% ids
+    reasons <- table(field("reasons")[selected])
+    states <- field("statuses")[selected]
     state <- if (!length(ids)) "NO_CANDIDATES" else if (length(full) == length(ids) &&
       !any(states %in% c("failed", "unsupported", "unavailable"))) "SUCCESS" else
-      if (length(full) || length(evidence)) "PARTIAL_SUCCESS" else
+      if (length(full) || length(evidence_ids)) "PARTIAL_SUCCESS" else
       if (length(states) && all(states == "unsupported")) "UNSUPPORTED" else "FAILED"
     list(provider = request$provider, task = request$task, status = state, candidates = length(ids),
       with_all_required_metrics = length(full), required_metrics = as.list(expected),
@@ -348,12 +366,12 @@ prediction_summary <- function(project, results, stored = NULL) {
   overall <- if (!length(evaluated)) "NO_CANDIDATES" else if (length(evaluated) == 1L)
     evaluated[[1L]] else if (any(evaluated %in% c("SUCCESS", "PARTIAL_SUCCESS")))
       "PARTIAL_SUCCESS" else "FAILED"
-  pairs <- unlist(lapply(stored, `[[`, "snv_pairs"), recursive = FALSE)
-  pair_states <- table(vapply(pairs, `[[`, "", "status"))
+  pairs <- unlist(lapply(stored, `[[`, "pairs"), use.names = FALSE)
+  pair_states <- table(pairs)
   pairs_disabled <- all(vapply(requests, function(request)
     identical(request$options$snv_pairs, FALSE), TRUE))
   pair_status <- if (pairs_disabled) "NOT_REQUESTED" else
-    if (!any(vapply(stored, function(run) !is.null(run$snv_pairs), TRUE)))
+    if (!any(vapply(stored, function(run) run$pairs_recorded, TRUE)))
     "NOT_RECORDED" else if (!length(pairs)) "NO_SNV_ORIGINS" else
     if (any(names(pair_states) %in% c("FAILED", "UNSUPPORTED", "PARTIAL_SUCCESS")))
       "INCOMPLETE" else if ("SUCCESS" %in% names(pair_states)) "SUCCESS" else "NOT_EVALUABLE"
@@ -368,10 +386,15 @@ cli_progress <- if (internal("run_progress_enabled")())
   file.path(work, paste0("cli-progress-", Sys.getpid(), ".jsonl"))
 workflow_stage <- function(stage, code)
   internal("run_progress_stage")(NULL, stage, code, path = cli_progress)
-options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress)
+memory_budget <- internal("wgs_memory_budget")()
+options(Neoantimon2.report_progress = cli_progress, Neoantimon2.predictor_progress = cli_progress,
+  Neoantimon2.record_batch = memory_budget$record_batch)
+workflow_stage("cli_memory_budget", {
+  internal("run_progress")(cli_progress, "memory_budget", "SELECTED", proc.time(), memory_budget)
+})
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
-                              internal("somatic_prediction_runs")(project))) {
+                              internal("somatic_prediction_runs")(project)), compact = FALSE) {
   generate <- action %in% c("run", "resume-report")
   large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
@@ -382,7 +405,7 @@ finish_workflow <- function(project, snapshot,
   if (generate && !dir.exists(report_path)) {
     if (large) gc()
     native <- workflow_stage("cli_report_native_projection",
-      internal("results_from_snapshot")(project, snapshot, raw = raw))
+      internal("results_from_snapshot")(project, snapshot, raw = raw, runs = stored))
     if (large) gc()
     generated <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
       snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE,
@@ -410,14 +433,26 @@ finish_workflow <- function(project, snapshot,
     extensions <- length(internal("source_inputs")(project)) ||
       length(internal("long_read_inputs")(project)) ||
       !is.null(internal("longitudinal_settings")(project))
-    if (is.null(native) && extensions) native <- internal("results_from_snapshot")(project, snapshot)
-    candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
-      data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
-        hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
-    origins <- length(snapshot$peptide_origins)
-    if (extensions) origins <- origins + length(internal("source_read")(project)$origins) +
-      length(internal("long_read_read")(project)$origins)
-    list(candidates = candidates, origins = origins)
+    if (compact) {
+      source <- internal("source_read")(project)
+      long_read <- internal("long_read_read")(project)
+      rows <- c(snapshot$neoantigen_results, source$candidates, long_read$candidates)
+      ids <- vapply(rows, `[[`, "", "candidate_id")
+      keep <- !duplicated(ids)
+      candidates <- data.frame(candidate_id = ids[keep],
+        hla_class = vapply(rows[keep], `[[`, "", "hla_class"))
+      list(candidates = candidates, origins = sum(unlist(snapshot$peptide_origins)) +
+        length(source$origins) + length(long_read$origins))
+    } else {
+      if (is.null(native) && extensions) native <- internal("results_from_snapshot")(project, snapshot, runs = stored)
+      candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
+        data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
+          hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
+      origins <- length(snapshot$peptide_origins)
+      if (extensions) origins <- origins + length(internal("source_read")(project)$origins) +
+        length(internal("long_read_read")(project)$origins)
+      list(candidates = candidates, origins = origins)
+    }
   })
   count <- nrow(counts$candidates)
   if (generate && count) {
@@ -434,7 +469,7 @@ finish_workflow <- function(project, snapshot,
   retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
     if (length(args) == 4L) args[[4L]]) else NULL
   prediction <- workflow_stage("cli_prediction_coverage",
-    prediction_summary(project, counts$candidates, if (retry) retried else stored))
+    prediction_summary(project, counts$candidates, if (retry) retried else stored, compact = compact))
   retry_receipt <- if (retry) list(attempt = args[[3L]],
     path = file.path(project_path, "intermediate", "prediction-retries", args[[3L]]),
     batches_reused = sum(vapply(retried, function(r) sum(vapply(r$commands,
@@ -543,8 +578,14 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
+  compact <- identical(action, "reopen") && is.null(project$config$somatic_evidence) &&
+    is.null(internal("longitudinal_settings")(project)) && !internal("allo_enabled")(project)
   snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
-    progress_path = internal("run_progress_path")(project)))
+    progress_path = internal("run_progress_path")(project), compact = compact))
+  if (compact) {
+    stored <- workflow_stage("cli_saved_prediction_projection", prediction_coverage_saved(project))
+    quit(status = finish_workflow(project, snapshot, stored, compact = TRUE))
+  }
   quit(status = finish_workflow(project, snapshot))
 }, error = function(e) {
   status(phase, error = conditionMessage(e), germline_import = germline_import)

@@ -23,7 +23,7 @@
 set -eu
 umask 077
 
-base_sha=63fb0519ea88ea95d874f1afff4b6e8f8479e0a0
+base_sha=${NEO_ACCEPT_BASELINE_SHA:-63fb0519ea88ea95d874f1afff4b6e8f8479e0a0}
 fixed_sha=${NEO_FIXED_HEAD:-}
 fail() { printf '%s\n' "$*" >&2; exit 64; }
 absolute() { case "$1" in /*) ;; *) fail "Expected an absolute path: $1";; esac; }
@@ -38,6 +38,8 @@ for path in "$NEO_CORE" "$NEO_WORKFLOW_R_LIB" "$NEO_R" "$NEO_RSCRIPT" "$NEO_RECE
 done
 test "${#fixed_sha}" = 40 || fail "Set the 40-character reviewed commit in NEO_FIXED_HEAD"
 case "$fixed_sha" in *[!0-9a-f]*) fail "Invalid reviewed SHA";; esac
+test "${#base_sha}" = 40 || fail "Invalid baseline SHA length"
+case "$base_sha" in *[!0-9a-f]*) fail "Invalid baseline SHA";; esac
 if [ -n "${NEO_ENV_SH:-}" ]; then
     absolute "$NEO_ENV_SH"
     . "$NEO_ENV_SH"

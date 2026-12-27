@@ -32,30 +32,35 @@ verify_report_recovery <- function(project, expected_versions) {
   pred <- cps[startsWith(names(cps), "prediction_")]
   if (length(pred) != length(requests)) stop("Incomplete or ambiguous prediction checkpoints")
   ids <- sub("^prediction_", "predictor-run-", names(pred))
-  runs <- lapply(ids, function(id) predictor_read_run(predictor_artifact_root(project), id))
-  if (length(runs)) names(runs) <- ids
-  for (i in seq_along(requests)) {
-    request <- requests[[i]]
-    matched <- which(vapply(runs, function(run) identical(run$provider, request$provider) &&
+  observed <- integer()
+  for (id in ids) {
+    run <- predictor_read_run(predictor_artifact_root(project), id)
+    matched <- which(vapply(requests, function(request) identical(run$provider, request$provider) &&
       identical(run$task, request$task) && identical(infra_hash(run$options), infra_hash(request$options)), TRUE))
-    if (length(matched) != 1L) stop("Saved prediction request mismatch")
-    run <- runs[[matched]]
+    if (length(matched) != 1L || matched %in% observed) stop("Saved prediction request mismatch")
+    observed <- c(observed, matched)
+    request <- requests[[matched]]
     cap <- run$capability
     executable <- request$executable
-    if (!identical(run$predictor_version, expected_versions[[i]]) ||
+    if (!identical(run$predictor_version, expected_versions[[matched]]) ||
         is.null(executable) || !file.exists(executable) ||
         !identical(resolve_path(executable), cap$executable_path) ||
         !identical(external_sha(executable), cap$executable_checksum) ||
         !identical(predictor_model_identity(request$model_path), cap$model_identity))
       stop("Saved prediction executable, version or model mismatch")
+    rm(run)
   }
-  list(manifest = manifest, runs = runs)
+  list(manifest = manifest, run_ids = ids)
 }
 
 resume_report_pipeline <- function(project, expected_versions, finish) {
   with_pipeline_writer(project, function() {
     verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
       verify_report_recovery(project, expected_versions))
+    # Recover the snapshot before loading full prediction data for report
+    # generation. The earlier pass retained only verified run identities.
+    load_runs <- function() stats::setNames(lapply(verified$run_ids,
+      function(id) predictor_read_run(predictor_artifact_root(project), id)), verified$run_ids)
     manifest <- verified$manifest
     cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
@@ -69,7 +74,7 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
         snapshot$events <- run_progress_stage(project, "report_recovery_phase_load",
           json_read_records(phase_stage_path(project)))
         peptide <- run_progress_stage(project, "report_recovery_peptide_load",
-          readRDS(peptide_stage_path(project)))
+          peptide_read(project, c("origins", "candidates")))
         snapshot$peptide_origins <- peptide$origins
         snapshot$neoantigen_results <- peptide$candidates
         mutate_manifest(project, function(m) {
@@ -80,10 +85,10 @@ resume_report_pipeline <- function(project, expected_versions, finish) {
         snapshot
       }
       return(run_locked_pipeline(project, adapter,
-        function(project, snapshot) finish(project, snapshot, verified$runs),
+        function(project, snapshot) finish(project, snapshot, load_runs()),
         export = FALSE))
     }
     runtime_postrun(project, snapshot, check_priority = TRUE)
-    finish(project, snapshot, verified$runs)
+    finish(project, snapshot, load_runs())
   })
 }

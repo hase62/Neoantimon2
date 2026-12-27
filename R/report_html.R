@@ -133,7 +133,7 @@ html_report_write <- function(project, file, analyses=list(), candidate_id=NULL,
   if(nrow(native)>max_candidates)stop("Candidate count exceeds explicit HTML limit; select exact candidate_id values or raise max_candidates deliberately. No candidate was silently truncated.")
   b<-do.call(neo_report_bundle,c(list(project=project,analyses=analyses,candidate_id=candidate_id),report_options))
   if (privacy == "private" && length(peptide_fasta_inputs(project))) {
-    peptides <- readRDS(peptide_stage_path(project))$peptides
+    peptides <- peptide_read(project, "peptides")$peptides
     b$tables$origins$html_supplied_peptide <- I(lapply(b$tables$origins$origin_id,
       function(id) {
         own <- Filter(function(p) identical(p$peptide_id, id), peptides)

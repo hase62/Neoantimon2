@@ -507,22 +507,26 @@ source_prediction_evidence <- function(project, candidate_id, runs = NULL) {
       identical(x$candidate_id, candidate_id), run$statuses)), recursive = FALSE))
 }
 
-source_candidates_with_prediction <- function(project, extension) {
-  runs <- somatic_prediction_runs(project)
-  lapply(extension$candidates, function(candidate) {
-    prediction <- source_prediction_evidence(project, candidate$candidate_id, runs)
-    if (length(prediction$evidence)) candidate$prediction_status <- "SUCCESS"
-    else if (length(prediction$statuses) && any(vapply(prediction$statuses,
-        function(x) identical(x$status, "failed"), TRUE)))
-      candidate$prediction_status <- "FAILED"
-    candidate
-  })
+source_candidates_with_prediction <- function(project, extension, runs = somatic_prediction_runs(project)) {
+  if (!length(extension$candidates)) return(extension$candidates)
+  ids <- vapply(extension$candidates, `[[`, "", "candidate_id")
+  completed <- failed <- rep(FALSE, length(ids))
+  for (run in runs) {
+    completed <- completed | ids %in% vapply(run$evidence, `[[`, "", "candidate_id")
+    bad <- vapply(run$statuses, function(row)
+      if (identical(row$status, "failed") && !is.null(row$candidate_id)) row$candidate_id else "", "")
+    failed <- failed | ids %in% bad
+  }
+  state <- ifelse(completed, "SUCCESS", ifelse(failed, "FAILED", NA_character_))
+  rows <- extension$candidates
+  for (i in which(!is.na(state))) rows[[i]]$prediction_status <- state[[i]]
+  rows
 }
 
-source_results_append <- function(out, project, filters) {
+source_results_append <- function(out, project, filters, runs = somatic_prediction_runs(project)) {
   extension <- source_read(project)
   if (is.null(extension)) return(out)
-  all_source <- filter_records(source_candidates_with_prediction(project, extension),
+  all_source <- filter_records(source_candidates_with_prediction(project, extension, runs),
     filters$values, filters$reason)
   rows <- Filter(function(x) !x$candidate_id %in% out$candidate_id, all_source)
   added <- schema_table_frame(rows, "neoantigen_results", peptide_contract())

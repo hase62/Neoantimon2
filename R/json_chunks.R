@@ -80,7 +80,8 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
 # plus one indivisible record. Keep decoded rows, not the input character
 # strings or one parser tree for the complete file.
 json_read_records <- function(path, array_fields = NULL, progress = function(...) NULL,
-                              validate_manifest = function(...) NULL) {
+                              validate_manifest = function(...) NULL,
+                              project_records = NULL) {
   reader <- .Call(neo_json_open, path)
   on.exit(.Call(neo_json_close, reader))
   next_token <- function(value = FALSE) .Call(neo_json_next, reader, value)
@@ -91,7 +92,7 @@ json_read_records <- function(path, array_fields = NULL, progress = function(...
   read_array <- function(field) {
     batches <- list()
     rows <- character(512L)
-    n <- bytes <- total <- 0
+    n <- bytes <- total <- batch <- 0
     record <- next_token(TRUE)
     if (identical(record, "]")) return(list())
     repeat {
@@ -102,10 +103,12 @@ json_read_records <- function(path, array_fields = NULL, progress = function(...
       bytes <- bytes + nchar(record, type = "bytes")
       end <- identical(delimiter <- next_token(), "]")
       if (end || n == length(rows) || bytes >= 4 * 1024^2) {
-        batches[[length(batches) + 1L]] <- parse(paste0("[", paste(rows[seq_len(n)],
-          collapse = ","), "]"))
+        decoded <- parse(paste0("[", paste(rows[seq_len(n)], collapse = ","), "]"))
+        part <- if (is.null(project_records)) decoded else project_records(field, decoded)
+        if (length(part)) batches[[length(batches) + 1L]] <- part
+        batch <- batch + 1L
         total <- total + n
-        if (end || length(batches) %% 64L == 0L) progress(field, total)
+        if (end || batch %% 64L == 0L) progress(field, total)
         n <- bytes <- 0
       }
       if (end) break

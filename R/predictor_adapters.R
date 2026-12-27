@@ -161,7 +161,7 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
   metrics_by_class <- lapply(c(I = "I", II = "II"), function(class)
     predictor_metric_specs(provider, class))
   for (allele in names(prepared$batches)) {
-    raw <- raw_by_allele[[allele]]
+    raw <- if (is.function(raw_by_allele)) raw_by_allele(allele) else raw_by_allele[[allele]]
     if (is.null(raw)) {
       for (q in prepared$batches[[allele]]) for (c in reverse[[q$pair_key]])
         statuses[[length(statuses)+1L]] <- list(candidate_id=c$candidate_id, status="failed",

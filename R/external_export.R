@@ -153,7 +153,7 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
       list(source = source_read(project), long_read = long_read_read(project),
         priority = somatic_priority_original_read(project, snapshot)))
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
-      external_measure(project, "export_peptide_read", readRDS(peptide_stage_path(project))$peptides) else NULL
+      external_measure(project, "export_peptide_read", peptide_read(project, "peptides")$peptides) else NULL
     graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read, parts$priority, peptide)
   }
   graph$candidates <- external_measure(project, "export_display_evidence",

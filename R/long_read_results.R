@@ -30,10 +30,10 @@ long_read_result_metadata <- function(extension, candidate) {
     grade_reason = "LONG_READ_PRIORITY_POLICY_NOT_IMPLEMENTED")
 }
 
-long_read_results_append <- function(out, project, filters) {
+long_read_results_append <- function(out, project, filters, runs = somatic_prediction_runs(project)) {
   extension <- long_read_read(project)
   if (is.null(extension)) return(out)
-  all <- filter_records(source_candidates_with_prediction(project, extension), filters$values, filters$reason)
+  all <- filter_records(source_candidates_with_prediction(project, extension, runs), filters$values, filters$reason)
   rows <- Filter(function(r) !r$candidate_id %in% out$candidate_id, all)
   added <- schema_table_frame(rows, "neoantigen_results", peptide_contract())
   for (name in setdiff(names(out), names(added))) added[[name]] <- out[[name]][rep(NA_integer_, nrow(added))]

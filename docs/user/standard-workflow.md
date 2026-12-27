@@ -459,6 +459,51 @@ to check that peptide, Origin, predictor and caller provenance remain intact.
 Times from a local synthetic project describe that fixture and host. Record
 cluster timings separately with the performance reacceptance script.
 
+#### WGS memory and storage
+
+For large runs the peptide checkpoint stores each field in separately
+checksummed typed RDS parts. The index and every part belong to the same
+checkpoint. Export reads the peptide annotation field. Report recovery
+reads the Origin and candidate fields and loads verified predictions only
+when the report needs them. Existing monolithic checkpoints are read in
+place. For a new layout with an existing configuration, use a fresh
+output directory. Move a split checkpoint only as part of its complete
+saved project, including the index, parts and manifest.
+
+Standard CLI reopen of a completed somatic project checks the saved
+snapshot, registered checkpoints, predictions and report. It retains
+the candidate IDs and HLA classes needed by status, plus Origin counts.
+The full-object public API and specialized priority, allo and
+longitudinal configurations still materialize results. Report and export
+generation still holds the relationship graph, and a legacy compressed
+RDS or a single large field can have a substantial transient peak.
+
+The CLI reads the enforced Linux cgroup memory limit when present and
+accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
+controls record batches in large peptide checkpoints and standard report
+writing. With neither, the planning default is 8192 MiB. Request memory
+separately from the scheduler or container runtime. The planning value
+is recorded in progress logs and the peptide index and is a batching
+hint. It does not set a process or job memory limit. Candidate and
+Origin selection are independent of the planning cap.
+
+Use enough local or shared scratch for the complete original project, a
+fresh output directory, and atomic report/export staging. A scientific
+checkpoint comparison of different RDS layouts uses temporary typed
+slices outside the two projects. Keep the filesystem quota under review
+as cohort size and annotation depth grow. Use the memory benchmark and
+site-specific limits before selecting a budget for an unfamiliar cohort.
+
+On Linux with cgroup v2, use the [memory measurement wrapper](../../scripts/development/measure_wgs_memory.py)
+inside a fresh container per CLI phase with `--cpus 1 --memory 12g --memory-swap 12g`
+for a 12 GiB example. Supply `--expect-limit-mib 12288` and separate
+work, temporary and evidence directories. The wrapper records GNU time,
+cgroup memory counters and sampled descendant RSS. Cgroup memory includes
+charged file cache. Share the same input and installation conditions for
+each revision, keep sufficient host reserve, and use fresh output paths.
+Synthetic measurements describe the tested fixtures. Remeasure high-load
+real cases at the site before choosing a production memory request.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public

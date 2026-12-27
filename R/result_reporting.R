@@ -651,7 +651,7 @@ report_write_table <- function(x, path, format = "tsv") {
     if(is.logical(col))return(ifelse(is.na(col),NA_character_,ifelse(col,"true","false")))
     as.character(col)
   }
-  size <- 4096L
+  size <- getOption("Neoantimon2.record_batch", 4096L)
   started <- proc.time()
   progress <- getOption("Neoantimon2.report_progress")
   output <- path
@@ -723,7 +723,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     yield_plan = NULL, external_channels = NULL, reference = NULL, endpoint = NULL, assay = NULL,
     snapshot = report_measure("report_read_snapshot", read_runtime_snapshot(project)),
     raw = report_measure("report_read_evidence", input_evidence_read(project)),
-    native = report_measure("report_read_native", results_from_snapshot(project, snapshot, raw = raw)),
+    native = report_measure("report_read_native", results_from_snapshot(project, snapshot, raw = raw, runs = runs)),
     runs = report_measure("report_read_predictions", somatic_prediction_runs(project)),
     return_tables = TRUE, format = "tsv") {
   format <- report_format(format)
@@ -783,7 +783,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
         c("source_event_id", "transcript_structure_id", "status")))
     }
     if (length(peptide_fasta_inputs(project))) {
-      supplied <- readRDS(peptide_stage_path(project))
+      supplied <- peptide_read(project, c("statuses", "origins"))
       status <- Filter(function(s) !is.null(s$input_id) &&
         (is.null(candidate_id) || s$origin_id %in% selection$origins), supplied$statuses)
       origin_index <- external_value_index(vapply(supplied$origins, `[[`, "", "origin_id"), supplied$origins)

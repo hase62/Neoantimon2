@@ -54,7 +54,8 @@ neo_results <- function(project, grade = NULL, prediction_status = NULL,
 
 results_from_snapshot <- function(project, snapshot, grade = NULL, prediction_status = NULL,
                                   grading_status = NULL, reason = NULL, sample_id = NULL,
-                                  candidate_id = NULL, raw = input_evidence_read(project)) {
+                                  candidate_id = NULL, raw = input_evidence_read(project),
+                                  runs = somatic_prediction_runs(project)) {
   priority <- somatic_priority_read(project,snapshot)
   rows <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   rows <- filter_records(rows, list(final_grade = grade,
@@ -106,7 +107,7 @@ results_from_snapshot <- function(project, snapshot, grade = NULL, prediction_st
     prediction_status = prediction_status, grading_status = grading_status,
     sample_id = sample_id, candidate_id = candidate_id), reason = reason)
   out <- presentation_results_append(recognition_results_append(
-    long_read_results_append(source_results_append(out, project, filters), project, filters),
+    long_read_results_append(source_results_append(out, project, filters, runs), project, filters, runs),
     project, snapshot), project, snapshot)
   allo_results_append(vaccine_results_append(longitudinal_results_append(out, project, filters), project), project)
 }
