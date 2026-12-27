@@ -463,7 +463,11 @@ cluster timings separately with the performance reacceptance script.
 
 For large runs the peptide checkpoint stores each field in separately
 checksummed typed RDS parts. The index and every part belong to the same
-checkpoint. Export reads the peptide annotation field. Report recovery
+checkpoint. The interoperability writer verifies, normalizes and writes large
+peptide annotation parts in order. It preserves the JSON chunk boundaries even
+when an RDS part ends partway through a JSON batch. The standard report sorts
+Origins by projected keys and constructs the wide Origin rows as it writes them.
+Report recovery
 reads the Origin and candidate fields and loads verified predictions only
 when the report needs them. Existing monolithic checkpoints are read in
 place. For a new layout with an existing configuration, use a fresh
@@ -475,15 +479,18 @@ snapshot, registered checkpoints, predictions and report. It retains
 the candidate IDs and HLA classes needed by status, plus Origin counts.
 The full-object public API and configurations for priority, HLA loss,
 vaccine selection, recognition, presentation, allo and longitudinal
-analysis still materialize results. Report and export generation still
-hold the relationship graph. Large runtime snapshots use the same bounded
-JSON serializer as the interoperability export. A legacy compressed RDS
-or a single large field can have a substantial transient peak.
+analysis still materialize results. Report and export keep candidate, Origin,
+Event, and linkage indexes for joins. The report reads one verified predictor
+RDS at a time and retains the fields needed for reporting and explanation.
+Large runtime snapshots use the same bounded JSON serializer as the
+interoperability export. A legacy compressed RDS, a single large predictor
+result, or one large record can have a substantial transient peak.
 
 The CLI reads the enforced Linux cgroup memory limit when present and
 accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
 controls record batches in large peptide checkpoints and standard report
-writing. With neither, the planning default is 8192 MiB. Request memory
+writing. New Peptide annotation parts also split by estimated in-memory
+bytes within each record batch. With neither, the planning default is 8192 MiB. Request memory
 separately from the scheduler or container runtime. The planning value
 is recorded in progress logs and the peptide index and is a batching
 hint. It does not set a process or job memory limit. Candidate and
@@ -508,8 +515,9 @@ python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
   "$MEASUREMENT_ROOT/run" -- scripts/neoantimon2 run "$CONFIG"
 ```
 
-The wrapper records GNU time,
-cgroup memory counters and sampled descendant RSS. Cgroup memory includes
+The wrapper records GNU time, sampled per-process and descendant RSS,
+and cgroup memory counters including anonymous memory and charged file cache.
+Cgroup memory includes
 charged file cache. Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
@@ -530,7 +538,9 @@ SHA-specific installation receipt and the fixed PR #31 comparison.
 Set `NEO_JOB_MEMORY_CGROUP` to the scheduler's absolute job cgroup path
 when it is visible, and record the enforced limit and swap policy with the
 job accounting. The acceptance wrapper records peak and event counters
-from that path when they are readable.
+from that path when they are readable. It also captures stage-boundary
+memory statistics so the charged file cache and anonymous memory can be
+reviewed separately.
 
 #### Downstream benchmark scope
 

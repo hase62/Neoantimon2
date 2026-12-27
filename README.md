@@ -137,7 +137,8 @@ Both callers use the [same export and reporting path](docs/user/standard-workflo
 for single-project runs. Shared junctions retain observations from each caller.
 For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).
 For constrained memory, see [WGS memory and storage](docs/user/standard-workflow.md#wgs-memory-and-storage)
-for the CLI reopen path, planning budget, and disk requirements.
+for streamed export annotations and Origin reports, the projected CLI reopen,
+the planning budget, and disk requirements.
 For large runs, the [compressed TSV report](docs/user/standard-workflow.md#store-the-standard-report-as-compressed-tsv) is available through the YAML.
 The original VCF stays bound to the run and the source ledger records each decision.
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)

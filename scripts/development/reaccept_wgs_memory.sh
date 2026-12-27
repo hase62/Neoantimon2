@@ -27,7 +27,9 @@
 # Set NEO_BASELINE_INPUT_SHA256 and the scheduler job/task identifiers
 # before comparison. Keep both progress streams, GNU time, checkpoint
 # and report comparisons, job accounting, and cgroup peak/events where
-# available. The scheduler enforces memory; the R hint sizes record batches.
+# available. Set NEO_JOB_MEMORY_CGROUP to the absolute job cgroup path
+# to capture anonymous memory, file cache and swap at stage boundaries.
+# The scheduler enforces memory; the R hint sizes record batches.
 set -eu
 case "${NEO_MEMORY_GIB:-}" in
   16) default_mib=12288 ;;
