@@ -139,7 +139,8 @@ def main():
         archive_ii = root / "synthetic-netmhciipan.tar.gz"
         mock_archive(archive_ii, "netMHCIIpan", "4.3k", True)
         predictors["netmhciipan"] = {"archive": str(archive_ii)}
-        hla.append("HLA-DRA*01:01~HLA-DRB1*01:01")
+        hla.extend(("HLA-B*07:02", "HLA-DRA*01:01~HLA-DRB1*01:01",
+                    "HLA-DQA1*05:01~HLA-DQB1*02:01"))
     for name in ("baseline", "candidate"):
         config = synthetic_config(repo, root / name, inputs, predictors, hla)
         for resource in config["core"]["resources"].values():

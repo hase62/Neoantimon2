@@ -519,8 +519,7 @@ python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
 
 The wrapper records GNU time, sampled per-process and descendant RSS,
 and cgroup memory counters including anonymous memory and charged file cache.
-Cgroup memory includes
-charged file cache. Share the same input and installation conditions for
+Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
 and `reopen` at 8, 12 and 16 GiB, with one CPU and cgroup swap disabled.
@@ -534,7 +533,13 @@ The follow-up reused this saved project at a 12 GiB cgroup limit.
 The initial implementation was killed during JSON serialization. The
 streamed export completed with 3.34 GiB peak process RSS and 7.41 GiB
 peak cgroup memory, and preserved all eleven files byte for byte.
-These measurements cover the synthetic project and its saved re-export.
+A fresh run from the same 650 synthetic loci then completed all four CLI
+phases at 12 GiB, with a `run` peak RSS of 6.10 GiB, cgroup peak of 9.23 GiB,
+zero OOM kills and swap, and 4.51 GiB of allocated output space. In a new
+process `reopen` verified 32,578 candidates, 124,885 Origins and the report.
+The [report record comparator](../../scripts/development/compare_wgs_report_records.py)
+compares standard report fields across independently identified runs, including
+mixed Class I/II projects.
 Independent 32 and 64 GiB constraints and high-load real cases still
 need site acceptance before setting production memory requirements.
 Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)
