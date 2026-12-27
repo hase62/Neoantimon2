@@ -514,12 +514,14 @@ charged file cache. Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
 and `reopen` at 8, 12 and 16 GiB, with one CPU and cgroup swap disabled.
-The 8 and 12 GiB controls preceded the final change to reuse the fast
-snapshot writer. The final 16 GiB run produced 32,578 candidates and
-124,885 Origins. Run peak RSS was 10.70 GiB, with a 14.16 GiB cgroup
-peak including file cache. In a fresh cgroup, `reopen` peaked at
-0.83 GiB RSS and 1.71 GiB of cgroup memory. The 16 GiB project used
+The 16 GiB run produced 32,578 candidates and 124,885 Origins. Its
+maximum RSS was 11.52 GiB, compared with 12.43 GiB for the baseline.
+The cgroup peak, which includes file cache, was 15.29 GiB, compared
+with 14.94 GiB for the baseline. In a fresh cgroup, `reopen` peaked
+at 0.83 GiB RSS and 0.86 GiB of cgroup memory. The 16 GiB project used
 4.46 GiB of allocated output space after `run`, including the report.
+The final multibyte write adjustment has separate regression coverage
+and an export replay from the saved 16 GiB run.
 Independent 32 and 64 GiB constraints and high-load real cases still
 need site acceptance before setting production memory requirements.
 Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)
