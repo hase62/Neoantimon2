@@ -503,6 +503,9 @@ charged file cache. Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Synthetic measurements describe the tested fixtures. Remeasure high-load
 real cases at the site before choosing a production memory request.
+Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)
+to select a 16, 32 or 64 GiB request with an independent output directory,
+SHA-specific installation receipt and the fixed PR #31 comparison.
 
 #### Downstream benchmark scope
 

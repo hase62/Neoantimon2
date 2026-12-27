@@ -184,6 +184,7 @@ cp -- "$NEO_RECEIPT" "$root/installed-identity.txt"
     date -u '+%Y-%m-%dT%H:%M:%SZ'
     printf 'job_id=%s\nslots=%s\n' "${JOB_ID:-interactive}" "${NSLOTS:-1}"
     uname -mrs
+    printf 'requested_tier_gib=%s\nplanning_mib=%s\n' "${NEO_MEMORY_GIB:-}" "${NEO_WGS_MEMORY_MIB:-}"
     df -Pk "$parent" "${TMPDIR:-/tmp}" /tmp
 } >"$root/environment.log"
 sha256sum -- "$original" >"$root/original-config.sha256"
