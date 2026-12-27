@@ -577,6 +577,8 @@ tryCatch({
     }
   }
   compact <- identical(action, "reopen") && is.null(project$config$somatic_evidence) &&
+    is.null(project$config$hla_loh) && !internal("vaccine_enabled")(project) &&
+    !length(internal("recognition_inputs")(project)) && !length(internal("presentation_inputs")(project)) &&
     is.null(internal("longitudinal_settings")(project)) && !internal("allo_enabled")(project)
   snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
     progress_path = internal("run_progress_path")(project), compact = compact))

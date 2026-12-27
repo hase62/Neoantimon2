@@ -473,8 +473,9 @@ saved project, including the index, parts and manifest.
 Standard CLI reopen of a completed somatic project checks the saved
 snapshot, registered checkpoints, predictions and report. It retains
 the candidate IDs and HLA classes needed by status, plus Origin counts.
-The full-object public API and specialized priority, allo and
-longitudinal configurations still materialize results. Report and export
+The full-object public API and configurations for priority, HLA loss,
+vaccine selection, recognition, presentation, allo and longitudinal
+analysis still materialize results. Report and export
 generation still holds the relationship graph, and a legacy compressed
 RDS or a single large field can have a substantial transient peak.
 
