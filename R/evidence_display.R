@@ -1,8 +1,7 @@
 # Read-only measurement projection. Never used for grading or native ranking.
-input_display_candidates <- function(rows, origins, event_evidence) {
+input_display_projector <- function(origins, event_evidence) {
   oi <- external_group_index(vapply(origins, `[[`, "", "origin_id"))
   ei <- external_group_index(vapply(event_evidence, `[[`, "", "event_id"))
-  paths_by_origin <- new.env(hash = TRUE, parent = emptyenv())
   origin_path <- function(id) {
     at <- external_index_get(oi, id)
     if (length(at) != 1L)
@@ -20,33 +19,39 @@ input_display_candidates <- function(rows, origins, event_evidence) {
       status = if (length(ids) > 1L) "multiple_events" else if (is.null(value)) "unavailable" else "observed"),
       samples = unique(lapply(Filter(Negate(is.null), evidence), `[[`, "sample_id")))
   }
-  lapply(rows, function(row) {
-    paths <- lapply(unlist(row$origin_ids), function(id) {
-      entry <- paths_by_origin[[id]]
-      if (is.null(entry)) {
-        entry <- origin_path(id)
-        paths_by_origin[[id]] <- entry
-      }
-      if (length(entry$samples) && !all(vapply(entry$samples, identical, TRUE, row$sample_id)))
-        stop("Display evidence sample mismatch")
-      entry$path
+  function(rows) {
+    paths_by_origin <- new.env(hash = TRUE, parent = emptyenv())
+    lapply(rows, function(row) {
+      paths <- lapply(unlist(row$origin_ids), function(id) {
+        entry <- paths_by_origin[[id]]
+        if (is.null(entry)) {
+          entry <- origin_path(id)
+          paths_by_origin[[id]] <- entry
+        }
+        if (length(entry$samples) && !all(vapply(entry$samples, identical, TRUE, row$sample_id)))
+          stop("Display evidence sample mismatch")
+        entry$path
+      })
+      selected <- row$priority_origin_id
+      at <- if(is.null(selected)) integer() else which(vapply(paths,function(x)identical(x$origin_id,selected),TRUE))
+      chosen <- if(length(at)==1L) paths[at] else paths
+      values <- lapply(chosen,`[[`,"vaf")
+      valid <- length(values)>0L && all(vapply(values,function(x)
+        is.numeric(x) && length(x)==1L && is.finite(x) && x>=0 && x<=1,TRUE))
+      same <- valid && length(unique(unlist(values)))==1L
+      # No max/mean or missing-as-zero. A frozen selected Origin may define the
+      # scalar; otherwise every linked Origin must have a single agreeing value.
+      row["tumor_vaf"] <- list(if(same) values[[1L]] else NULL)
+      row$dna_vaf_display <- list(status=if(same) "observed" else if(valid) "conflicting_origins" else "unavailable_or_ambiguous",
+        policy=if(length(at)==1L) "frozen_selected_origin" else "all_origins_require_agreement",
+        selected_origin_id=selected,origin_observations=paths)
+      row
     })
-    selected <- row$priority_origin_id
-    at <- if(is.null(selected)) integer() else which(vapply(paths,function(x)identical(x$origin_id,selected),TRUE))
-    chosen <- if(length(at)==1L) paths[at] else paths
-    values <- lapply(chosen,`[[`,"vaf")
-    valid <- length(values)>0L && all(vapply(values,function(x)
-      is.numeric(x) && length(x)==1L && is.finite(x) && x>=0 && x<=1,TRUE))
-    same <- valid && length(unique(unlist(values)))==1L
-    # No max/mean or missing-as-zero. A frozen selected Origin may define the
-    # scalar; otherwise every linked Origin must have a single agreeing value.
-    row["tumor_vaf"] <- list(if(same) values[[1L]] else NULL)
-    row$dna_vaf_display <- list(status=if(same) "observed" else if(valid) "conflicting_origins" else "unavailable_or_ambiguous",
-      policy=if(length(at)==1L) "frozen_selected_origin" else "all_origins_require_agreement",
-      selected_origin_id=selected,origin_observations=paths)
-    row
-  })
+  }
 }
+
+input_display_candidates <- function(rows, origins, event_evidence)
+  input_display_projector(origins, event_evidence)(rows)
 
 input_display_rows <- function(project, rows, origins, raw = input_evidence_read(project)) {
   if(is.null(raw)) return(rows) # Preserve compatible older persisted projects.

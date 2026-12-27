@@ -52,13 +52,13 @@ external_tsv_flat <- function(rows, fields) {
   as.data.frame(columns, check.names = FALSE, stringsAsFactors = FALSE)
 }
 
-external_write_tsv <- function(rows, fields, path, project = NULL) {
+external_write_tsv <- function(rows, fields, path, project = NULL, project_batch = identity) {
   size <- 4096L
   for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
     end <- min(length(rows), start + size - 1L)
     batch <- if (start > end) list() else rows[seq.int(start, end)]
     detail <- list(table = basename(path), rows = length(batch), row_end = end)
-    flat <- external_measure(project, "export_tsv_encode", external_tsv_flat(batch, fields), detail)
+    flat <- external_measure(project, "export_tsv_encode", external_tsv_flat(project_batch(batch), fields), detail)
     external_measure(project, "export_tsv_write",
       utils::write.table(flat, path, sep = "\t", row.names = FALSE,
         col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = ""), detail)
@@ -98,6 +98,9 @@ external_plain_peptides <- function(rows) {
   result
 }
 
+external_array_payload_bytes <- function(rows)
+  as.numeric(utils::object.size(rows) - utils::object.size(vector("list", length(rows))))
+
 # The split artifact and every consumed part are bound by the checkpoint.
 # Prove the legacy large-envelope threshold with a subset before electing to
 # stream. Small artifacts retain jsonlite's exact small-envelope formatting.
@@ -132,7 +135,7 @@ external_peptide_fragment <- function(project) {
   }
   size <- 0
   large <- external_measure(project, "export_peptide_stream_plan", batches(function(rows) {
-    size <<- size + as.numeric(utils::object.size(rows) - utils::object.size(vector("list", length(rows))))
+    size <<- size + external_array_payload_bytes(rows)
     size > 64 * 1024^2
   }))
   if (!large) return(NULL)
@@ -145,6 +148,24 @@ external_peptide_fragment <- function(project) {
     })
     if (done != field$length) stop("Invalid peptide part sequence")
   }, emit, encode, leaf_bytes)
+}
+
+external_candidate_fragment <- function(candidates, project_batch) {
+  if (length(candidates) <= 16L) return(NULL)
+  visit <- function(accept) {
+    for (start in seq.int(1L, length(candidates), by = 512L)) {
+      end <- min(start + 511L, length(candidates))
+      if (isTRUE(accept(project_batch(candidates[seq.int(start, end)])))) return(TRUE)
+    }
+    FALSE
+  }
+  size <- 0
+  large <- visit(function(rows) {
+    size <<- size + external_array_payload_bytes(rows)
+    size > 8 * 1024^2
+  })
+  if (!large) return(NULL)
+  function(emit, encode, leaf_bytes) json_write_array_batches(visit, emit, encode, leaf_bytes)
 }
 
 external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide) {
@@ -323,8 +344,25 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     return(structure(list(path = dir, manifest = meta, graph = saved), class = "neo_export_bundle"))
   }
   if (file.exists(dir)) external_error("EXPORT_EXISTS", "Refusing an existing incomplete export target")
-  peptide_fragment <- if (!return_graph) external_peptide_fragment(project)
-  graph <- external_graph(project, snapshot, include_core_peptides = is.null(peptide_fragment))
+  peptide_fragment <- if (!return_graph && !longitudinal_aggregate(project)) external_peptide_fragment(project)
+  candidate_fragment <- NULL
+  project_candidates <- identity
+  if (is.null(peptide_fragment)) {
+    graph <- external_graph(project, snapshot)
+  } else {
+    raw <- external_measure(project, "export_input_evidence_read", input_evidence_read(project, "event_evidence"))
+    graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = FALSE)
+    if (!is.null(raw)) {
+      project_display <- input_display_projector(graph$origins, raw$event_evidence)
+      project_candidates <- function(rows) external_measure(project, "export_display_evidence_batch",
+        project_display(rows), list(records = length(rows)))
+      candidate_fragment <- external_candidate_fragment(graph$candidates, project_candidates)
+      if (is.null(candidate_fragment)) {
+        graph$candidates <- project_candidates(graph$candidates)
+        project_candidates <- identity
+      }
+    }
+  }
   dir.create(dirname(dir), recursive = TRUE, showWarnings = FALSE)
   tmp <- tempfile(".export-", tmpdir = dirname(dir))
   if (!dir.create(tmp)) stop("Could not create export staging directory")
@@ -349,7 +387,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
       queries = queries[first][order(keys[first], method = "radix")], status = query_status,
       unsupported = sum(!eligible))
   })
-  write_tsv <- function(rows, fields, name) external_write_tsv(rows, fields, file.path(tmp, name), project)
+  write_tsv <- function(rows, fields, name, project_batch = identity)
+    external_write_tsv(rows, fields, file.path(tmp, name), project, project_batch)
   write_tsv(query$peptides, "peptide_sequence", "peptides.tsv")
   write_tsv(query$queries, c("peptide_sequence", "mhc_key", "hla_class", "hla_alpha",
     "hla_beta", "hla_allele"), "pmhc_queries.tsv")
@@ -357,7 +396,10 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     required <- switch(table, candidates = c("candidate_id", "sample_id", "peptide_sequence",
       "mhc_key", "hla_class", "origin_ids"), origins = c("origin_id", "sample_id", "peptide_sequence"),
       events = c("event_id", "sample_id"))
-    write_tsv(graph[[table]], external_fields(graph[[table]], required), paste0(table, ".tsv"))
+    streamed <- table == "candidates" && !is.null(candidate_fragment)
+    if (streamed) required <- c(required, "tumor_vaf", "dna_vaf_display")
+    write_tsv(graph[[table]], external_fields(graph[[table]], required), paste0(table, ".tsv"),
+      if (streamed) project_candidates else identity)
   }
   write_tsv(graph$links, c("candidate_id", "origin_id", "sample_id"), "candidate_origin_links.tsv")
   write_tsv(query$status, c("candidate_id", "pmhc_query_status"), "query_coverage.tsv")
@@ -366,7 +408,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   long_read_events <- external_annotation_records(graph, "long_read", "events")
   write_tsv(source_events, external_fields(source_events, "source_event_id"), "source_events.tsv")
   write_tsv(long_read_events, external_fields(long_read_events, "long_read_source_event_id"), "long_read_events.tsv")
-  fragments <- if (!is.null(peptide_fragment)) list(annotations = list(core_peptides = peptide_fragment))
+  fragments <- if (!is.null(peptide_fragment)) list(candidates = candidate_fragment,
+    annotations = list(core_peptides = peptide_fragment))
   external_measure(project, "export_annotations_json",
     atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE, fragments = fragments))
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",

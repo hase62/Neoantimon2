@@ -83,3 +83,30 @@ test_that("streamed Origin rows keep global types, order and report file bytes",
     expect_identical(stream, full)
   }
 })
+
+test_that("batch display projection preserves candidate JSON and TSV bytes", {
+  ns <- asNamespace("Neoantimon2")
+  origins <- list(list(origin_id = "origin", source_event_ids = list("event")))
+  evidence <- list(list(event_id = "event", evidence_id = "observation", sample_id = "s",
+    tumor = list(vaf = .41)))
+  rows <- lapply(seq_len(1900L), function(i) list(candidate_id = as.character(i), sample_id = "s",
+    origin_ids = list("origin"), note = strrep("a", 4550L)))
+  project <- ns$input_display_projector(origins, evidence)
+  fragment <- ns$external_candidate_fragment(rows, project)
+  expect_type(fragment, "closure")
+  expected <- project(rows)
+  paths <- c(tempfile(), tempfile())
+  on.exit(unlink(paths), add = TRUE)
+  verify <- function(path, value, fragments = NULL) {
+    out <- file(path, "wb")
+    tryCatch(ns$json_write_chunks(value, out, verify = TRUE, fast = TRUE, fragments = fragments),
+      finally = close(out))
+  }
+  verify(paths[1L], list(candidates = expected))
+  verify(paths[2L], list(candidates = rows), list(candidates = fragment))
+  expect_identical(ns$external_sha(paths[2L]), ns$external_sha(paths[1L]))
+  fields <- ns$external_fields(expected, character())
+  ns$external_write_tsv(expected, fields, paths[1L])
+  ns$external_write_tsv(rows, fields, paths[2L], project_batch = project)
+  expect_identical(ns$external_sha(paths[2L]), ns$external_sha(paths[1L]))
+})
