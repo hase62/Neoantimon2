@@ -24,8 +24,11 @@ json_pretty_compatible <- function() {
 # Plain ASCII leaves can use the specialized encoder, with jsonlite fallback.
 json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALSE,
                               fast = FALSE) {
-  emit <- if (fast) function(text) writeChar(enc2utf8(text), con, eos = NULL, useBytes = TRUE)
-    else function(text) writeBin(charToRaw(enc2utf8(text)), con)
+  emit <- if (fast) function(text) {
+    text <- enc2utf8(text)
+    # writeChar's default length counts characters, even in byte mode.
+    writeChar(text, con, nchars = nchar(text, type = "bytes"), eos = NULL, useBytes = TRUE)
+  } else function(text) writeBin(charToRaw(enc2utf8(text)), con)
   encode <- function(x) {
     text <- if (fast) json_pretty_leaf(x)
     if (is.null(text)) text <- json_pretty_legacy(x)
