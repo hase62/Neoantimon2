@@ -25,12 +25,15 @@ def main():
     parser.add_argument("--loci", type=int, default=650)
     parser.add_argument("--seed", type=int, default=291201)
     parser.add_argument("--isoforms", type=int, default=3)
-    parser.add_argument("--phase-block-size", type=int, default=1)
+    parser.add_argument("--phase-block-size", type=int, default=1,
+                        help="records per tumor and normal-a phase block")
+    parser.add_argument("--normal-b-phase-block-size", type=int, default=1,
+                        help="records per normal-b block; different widths form cross-input orientation edges")
     parser.add_argument("--germline-per-locus", type=int, default=0)
     parser.add_argument("--fusions", type=int, default=0)
     parser.add_argument("--class-ii", action="store_true")
     args = parser.parse_args()
-    if args.loci < 0 or args.isoforms < 1 or args.phase_block_size < 1:
+    if args.loci < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
         parser.error("loci must be nonnegative and isoforms and phase block size must be positive")
     if not 0 <= args.germline_per_locus <= 24 or not 0 <= args.fusions <= max(0, args.loci - 1):
         parser.error("specify 0–24 germline variants per locus and fewer fusions than loci")
@@ -89,7 +92,8 @@ def main():
             for i, (normal, tumor) in enumerate(records, 1):
                 pos, ref, alt = (tumor, "A", "T") if name == "tumor" else (normal, "T", "C")
                 genotype = "1|0" if name == "normal-b" else "0|1"
-                phase = 1 + (i - 1) // args.phase_block_size
+                width = args.normal_b_phase_block_size if name == "normal-b" else args.phase_block_size
+                phase = 1 + (i - 1) // width
                 extra = []
                 if name != "tumor":
                     for coordinate in range(normal + 1, normal + 3 + args.germline_per_locus):
@@ -111,7 +115,9 @@ def main():
         if caller == "SAVANA" and args.fusions:
             with target.open("a") as f:
                 for i in range(args.fusions):
-                    left, right = records[i][0] + 6, records[i + 1][0] + 2
+                    # Retain the region before the left germline marker and
+                    # after the right marker to isolate structural load.
+                    left, right = records[i][0] - 2, records[i + 1][0] + 2
                     a, b = sequence[left - 1], sequence[right - 1]
                     event = f"stress-fusion-{i}"
                     for pos, rid, ref, alt, mate in (

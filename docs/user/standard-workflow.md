@@ -465,7 +465,9 @@ For large runs the peptide checkpoint stores each field in separately
 checksummed typed RDS parts. The index and every part belong to the same
 checkpoint. The interoperability writer verifies, normalizes and writes large
 peptide annotation parts in order. It preserves the JSON chunk boundaries even
-when an RDS part ends partway through a JSON batch. The standard report sorts
+when an RDS part ends partway through a JSON batch. For that export path,
+candidate display evidence is projected in bounded batches for TSV and JSON.
+The standard report sorts
 Origins by projected keys and constructs the wide Origin rows as it writes them.
 Report recovery
 reads the Origin and candidate fields and loads verified predictions only
@@ -522,14 +524,17 @@ charged file cache. Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
 and `reopen` at 8, 12 and 16 GiB, with one CPU and cgroup swap disabled.
-The 16 GiB run produced 32,578 candidates and 124,885 Origins. Its
+The initial 16 GiB run on PR #32 produced 32,578 candidates and 124,885 Origins. Its
 maximum RSS was 11.52 GiB, compared with 12.43 GiB for the baseline.
 The cgroup peak, which includes file cache, was 15.29 GiB, compared
 with 14.94 GiB for the baseline. In a fresh cgroup, `reopen` peaked
 at 0.83 GiB RSS and 0.86 GiB of cgroup memory. The 16 GiB project used
 4.46 GiB of allocated output space after `run`, including the report.
-The final multibyte write adjustment has separate regression coverage
-and an export replay from the saved 16 GiB run.
+The follow-up reused this saved project at a 12 GiB cgroup limit.
+The initial implementation was killed during JSON serialization. The
+streamed export completed with 3.34 GiB peak process RSS and 7.41 GiB
+peak cgroup memory, and preserved all eleven files byte for byte.
+These measurements cover the synthetic project and its saved re-export.
 Independent 32 and 64 GiB constraints and high-load real cases still
 need site acceptance before setting production memory requirements.
 Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)

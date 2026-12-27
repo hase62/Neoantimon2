@@ -62,7 +62,9 @@ def memory_sample(root):
     breakdown = {key: int(value) for key, value in
                  (line.split() for line in (root / "memory.stat").read_text().splitlines())
                  if key in fields}
-    return {"current": int((root / "memory.current").read_text()), **breakdown}
+    peak = root / "memory.peak"
+    return {"current": int((root / "memory.current").read_text()),
+            "kernel_peak": int(peak.read_text()) if peak.is_file() else None, **breakdown}
 
 
 def directory_bytes(root):
@@ -97,6 +99,8 @@ def main():
     before = cgroup_values(group)
     if before.get("memory.max") != str(args.expect_limit_mib * 1024**2) or before.get("memory.swap.max") != "0":
         parser.error("expected dedicated cgroup limit and disabled cgroup swap")
+    # Preserve the enforced limits even if the kernel kills the entire group.
+    (args.evidence / "cgroup-before.json").write_text(json.dumps(before, indent=2) + "\n")
     env = dict(os.environ, TMPDIR=str(args.temp), NEO_WORKFLOW_PROGRESS="1",
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     started = time.monotonic()
