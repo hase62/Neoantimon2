@@ -475,10 +475,10 @@ snapshot, registered checkpoints, predictions and report. It retains
 the candidate IDs and HLA classes needed by status, plus Origin counts.
 The full-object public API and configurations for priority, HLA loss,
 vaccine selection, recognition, presentation, allo and longitudinal
-analysis still materialize results. Report and export
-generation still holds the relationship graph. Large runtime snapshots use the same bounded
-JSON serializer as the interoperability export. A legacy compressed
-RDS or a single large field can have a substantial transient peak.
+analysis still materialize results. Report and export generation still
+hold the relationship graph. Large runtime snapshots use the same bounded
+JSON serializer as the interoperability export. A legacy compressed RDS
+or a single large field can have a substantial transient peak.
 
 The CLI reads the enforced Linux cgroup memory limit when present and
 accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
@@ -499,15 +499,36 @@ site-specific limits before selecting a budget for an unfamiliar cohort.
 On Linux with cgroup v2, use the [memory measurement wrapper](../../scripts/development/measure_wgs_memory.py)
 inside a fresh container per CLI phase with `--cpus 1 --memory 12g --memory-swap 12g`
 for a 12 GiB example. Supply `--expect-limit-mib 12288` and separate
-work, temporary and evidence directories. The wrapper records GNU time,
+work, temporary and evidence directories. Set `RUN_OUTPUT` to the
+project's output directory and use fresh measurement directories per step.
+
+```sh
+python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
+  --work "$RUN_OUTPUT" --temp "$MEASUREMENT_ROOT/run-tmp" \
+  "$MEASUREMENT_ROOT/run" -- scripts/neoantimon2 run "$CONFIG"
+```
+
+The wrapper records GNU time,
 cgroup memory counters and sampled descendant RSS. Cgroup memory includes
 charged file cache. Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
-Synthetic measurements describe the tested fixtures. Remeasure high-load
-real cases at the site before choosing a production memory request.
+Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
+and `reopen` at 8, 12 and 16 GiB, with one CPU and cgroup swap disabled.
+The 8 and 12 GiB controls preceded the final change to reuse the fast
+snapshot writer. The final 16 GiB run produced 32,578 candidates and
+124,885 Origins. Run peak RSS was 10.70 GiB, with a 14.16 GiB cgroup
+peak including file cache. In a fresh cgroup, `reopen` peaked at
+0.83 GiB RSS and 1.71 GiB of cgroup memory. The 16 GiB project used
+4.46 GiB of allocated output space after `run`, including the report.
+Independent 32 and 64 GiB constraints and high-load real cases still
+need site acceptance before setting production memory requirements.
 Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)
 to select a 16, 32 or 64 GiB request with an independent output directory,
 SHA-specific installation receipt and the fixed PR #31 comparison.
+Set `NEO_JOB_MEMORY_CGROUP` to the scheduler's absolute job cgroup path
+when it is visible, and record the enforced limit and swap policy with the
+job accounting. The acceptance wrapper records peak and event counters
+from that path when they are readable.
 
 #### Downstream benchmark scope
 
