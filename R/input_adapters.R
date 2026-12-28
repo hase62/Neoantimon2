@@ -134,14 +134,12 @@ input_ascat <- function(source,project) {
 }
 
 input_source_rows <- function(sources,events,project) {
+  if (!length(sources)) return(list())
   parsed <- list();bams <- list(); coordinate_ref <- NULL; coordinate_bundle <- NULL
   on.exit(if (!is.null(coordinate_ref)) event_reference_close(coordinate_ref), add=TRUE)
   coordinate_key <- function(sample,contig,pos,ref,alt)
     paste(sample,contig,pos,ref,alt,sep="\037")
-  keys <- vapply(events,function(e) if(is.null(e$contig) || is.null(e$ref) || is.null(e$alt))
-    paste0("non-coordinate:",e$event_id) else
-    coordinate_key(e$sample_id,e$contig,e$pos,e$ref,e$alt),"")
-  event_lookup <- external_group_index(keys)
+  event_lookup <- NULL
   for (s in sources) {
     if (s$kind %in% c("dna_bam","normal_dna_bam","rna_bam")) { bams[[length(bams)+1L]] <- s;next }
     if (s$kind=="ascat") s <- input_ascat(s,project) else
@@ -154,6 +152,10 @@ input_source_rows <- function(sources,events,project) {
         if (!identical(s$reference_build,project$config$scientific$genome_assembly))
           stop("Coordinate evidence requires matching reference_build")
         if (is.null(coordinate_ref)) {
+          keys <- vapply(events,function(e) if(is.null(e$contig) || is.null(e$ref) || is.null(e$alt))
+            paste0("non-coordinate:",e$event_id) else
+            coordinate_key(e$sample_id,e$contig,e$pos,e$ref,e$alt),"")
+          event_lookup <- external_group_index(keys)
           coordinate_bundle <- reference_bundle(project)
           coordinate_ref <- event_reference_open(coordinate_bundle)
         }
@@ -172,7 +174,7 @@ input_source_rows <- function(sources,events,project) {
   for (s in bams) {
     query_events <- events
     if (s$kind=="dna_bam" && input_bam_options(s$options)$mode=="fallback") {
-      supplied <- somatic_source_index(parsed,"dna_reads",s$sample_id)
+      supplied <- somatic_source_index(somatic_index_sources(parsed),"dna_reads",s$sample_id)
       query_events <- Filter(function(e) is.null(somatic_assay(e,
         somatic_match_event_row(supplied,e),"tumor",supplied)$vaf),events)
     }
@@ -189,14 +191,22 @@ input_source_rows <- function(sources,events,project) {
   }
   # Resolve gene-only estimates through the reference-derived transcript models,
   # not guessed gene symbols, and retain both original IDs in the evidence.
-  contexts <- if(file.exists(reconstruction_stage_path(project))) readRDS(reconstruction_stage_path(project)) else list()
+  expression_index <- NULL
+  gene_key <- function(sample, gene) paste(sample, sub("\\.[0-9]+$", "", gene), sep="\037")
   for (i in seq_along(parsed)) if(parsed[[i]]$kind=="expression") {
     expanded <- list()
     for (row in parsed[[i]]$rows) {
       if (is.null(row$transcript_id) && !is.null(row$gene_id)) {
-        hits <- Filter(function(x)x$sample_id==parsed[[i]]$sample_id &&
-          sub("\\.[0-9]+$","",x$gene_id)==sub("\\.[0-9]+$","",row$gene_id),contexts)
-        txs <- unique(vapply(hits,`[[`,"","transcript_id"))
+        if (is.null(expression_index)) {
+          path <- reconstruction_stage_path(project)
+          contexts <- if (file.exists(path)) readRDS(path) else list()
+          contexts <- Filter(function(x) !is.null(x$sample_id) && !is.null(x$gene_id), contexts)
+          keys <- vapply(contexts, function(x) gene_key(x$sample_id, x$gene_id), "")
+          tx <- vapply(contexts, `[[`, "", "transcript_id")
+          expression_index <- lapply(split(tx, keys), unique)
+          rm(contexts)
+        }
+        txs <- expression_index[[gene_key(parsed[[i]]$sample_id, row$gene_id)]]
         if (length(txs)) for (tx in txs) {mapped <- row;mapped$transcript_id <- tx;expanded[[length(expanded)+1L]] <- mapped}
         else expanded[[length(expanded)+1L]] <- row
       } else expanded[[length(expanded)+1L]] <- row

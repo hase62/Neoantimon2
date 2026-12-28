@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from compare_wgs_reports import proof, require, token, verified_inventory
+from compare_wgs_reports import allow_large_csv_fields, proof, require, token, verified_inventory
 
 
 def asset_view(rows, key):
@@ -66,13 +66,17 @@ def normalized_value(value, identities):
     return value
 
 
-def read_rows(db, side, table, path, spec, identities):
+def reject_json_constant(value):
+    raise ValueError("Nonfinite JSON literal: " + value)
+
+
+def read_rows(db, side, table, path, spec, identities, store_records=True):
     reader = gzip.open if path.suffix == ".gz" else open
     columns = [field["name"] for field in spec["columns"]]
     encoded = {field["name"] for field in spec["columns"] if field["encoding"] == "JSON"}
     encoded.add("source_record_json")
     n = 0
-    unique_prediction_ids = set()
+    allow_large_csv_fields()
     with reader(path, "rt", encoding="utf-8", newline="") as handle:
         records = csv.DictReader(handle, delimiter="\t", strict=True)
         require(records.fieldnames == columns and len(columns) == len(set(columns)),
@@ -84,13 +88,15 @@ def read_rows(db, side, table, path, spec, identities):
                 # This ID hashes the original run ID and report input ordinal.
                 # Compare every underlying field and preserve multiplicities.
                 identity = row.pop("prediction_record_id")
-                require(re.fullmatch(r"report-prediction:[a-f0-9]{64}", identity) and
-                        identity not in unique_prediction_ids, "Malformed or duplicate prediction report ID")
-                unique_prediction_ids.add(identity)
-            record = {k: normalized_value(json.loads(v) if k in encoded and v else v, identities)
-                      for k, v in row.items()}
-            db.execute("INSERT INTO records VALUES (?,?,1) ON CONFLICT(side,digest) DO UPDATE SET n=n+1",
-                       (side, proof(record)))
+                require(re.fullmatch(r"report-prediction:[a-f0-9]{64}", identity),
+                        "Malformed prediction report ID")
+                inserted = db.execute("INSERT OR IGNORE INTO prediction_ids VALUES (?,?)", (side, identity))
+                require(inserted.rowcount == 1, "Duplicate prediction report ID")
+            decoded = {k: json.loads(v, parse_constant=reject_json_constant) if k in encoded and v else v for k, v in row.items()}
+            if store_records:
+                record = normalized_value(decoded, identities)
+                db.execute("INSERT INTO records VALUES (?,?,1) ON CONFLICT(side,digest) DO UPDATE SET n=n+1",
+                           (side, proof(record)))
     require(n == spec["rows"], "Record count differs from its manifest: " + table)
 
 
@@ -107,11 +113,13 @@ def compare(paths, scratch):
     with tempfile.TemporaryDirectory(prefix="report-records-", dir=scratch) as work:
         with sqlite3.connect(Path(work) / "records.db") as db:
             db.execute("CREATE TABLE records(side INTEGER,digest BLOB,n INTEGER,PRIMARY KEY(side,digest)) WITHOUT ROWID")
+            db.execute("CREATE TABLE prediction_ids(side INTEGER,id TEXT,PRIMARY KEY(side,id)) WITHOUT ROWID")
             for table, (a, a_spec) in left[2].items():
                 b, b_spec = right[2][table]
                 require(a_spec["columns"] == b_spec["columns"] and a_spec["rows"] == b_spec["rows"],
                         "Report schema or row count differs: " + table)
                 if a_spec["sha256"] == b_spec["sha256"]:
+                    read_rows(db, 0, table, a, a_spec, identities[0], store_records=False)
                     summary[table] = "IDENTICAL_BYTES"
                     continue
                 require(table != "pmhc_predictions" or "experimental_yield_prediction_links" not in left[2],

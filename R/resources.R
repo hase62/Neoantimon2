@@ -81,14 +81,17 @@ resolve_resources <- function(config) {
   out[order(vapply(out, `[[`, "", "logical_name"), method = "radix")]
 }
 
-infra_hash <- function(x) {
+infra_canonical_bytes <- function(x) {
   # JSON round trips may choose integer vs double; T003 numbers are binary64.
   normalize <- function(v) {
     if (is.list(v)) return(lapply(v, normalize))
     if (is.integer(v)) return(as.numeric(v))
     v
   }
-  digest::digest(charToRaw(canonical_bytes(normalize(x))), algo = "sha256", serialize = FALSE)
+  canonical_bytes(normalize(x))
+}
+infra_hash <- function(x) {
+  digest::digest(charToRaw(infra_canonical_bytes(x)), algo = "sha256", serialize = FALSE)
 }
 sorted_records <- function(x) {
   if (!length(x)) return(list())

@@ -552,6 +552,51 @@ from that path when they are readable. It also captures stage-boundary
 memory statistics so the charged file cache and anonymous memory can be
 reviewed separately.
 
+#### WGS Evidence recovery and acceptance
+
+Post-Prediction Evidence stores typed Event, metric and Candidate-Origin
+link parts under an immutable, versioned checkpoint. Event ID lookups
+can read an individual record and keep a small display cache.
+Metric rows are generated with their Event and written in original order.
+The batch controller uses both counts and estimated object bytes from
+`NEO_WGS_MEMORY_MIB`. This remains a planning value. A single indivisible
+record, the Event input and compact linkage indexes can exceed the size
+of a single output batch. Eligibility parts reuse the committed source
+Evidence. Standard reports read Event Evidence in sample and Event ID
+order and keep the same TSV/gzip columns and raw JSON. Explicit R
+accessors returning every record require memory for the returned object.
+
+Older completed monolithic Evidence checkpoints remain readable in place.
+`reopen` verifies checkpoint hashes, and `resume-report` requires a
+completed, matching source Evidence checkpoint. If Prediction completed
+but source Evidence did not, preserve the original output and start an
+independent run. The Evidence storage fingerprint changed. Editing a
+checkpoint or reusing predictions by copying them into an unrelated run
+would bypass the required validation.
+
+Use the [Evidence acceptance runner](../../scripts/development/reaccept_wgs_evidence.sh)
+to rerun a representative case under its actual scheduler or cgroup
+limit. Keep the prior outputs and use a fresh work directory. A shell
+termination status and an RSS close to the requested limit do not
+identify an OOM kill. Compare job accounting, cgroup events and recorded
+progress before assigning a cause. Existing report-only checks can run
+through the [Class I comparator](../../scripts/development/compare_wgs_reports.py)
+and [all-record comparator](../../scripts/development/compare_wgs_report_records.py)
+without running Prediction again.
+
+Use [the synthetic Evidence fixture](../../scripts/development/stress_wgs_evidence.R)
+for isolated Evidence tests. It exercises 25 metric rows per Event,
+additional expression rows, explicit read observations, CN intervals,
+compound Origins and typed report/export projection. Run the build and
+verify commands in separate R processes and use the memory wrapper above
+with a fresh dedicated cgroup when comparing independent peaks. A 50,000-Event
+synthetic run with one CPU, a 12 GiB cgroup and swap disabled generated
+1,250,004 metrics and checked 6,250 Candidate-Origin links. Generation and
+the separate verification/report/export-projection processes peaked at
+0.36 and 0.41 GiB RSS, respectively. This fixture tests the Evidence stages
+in isolation. Patient runs retain additional workflow objects and need
+their own end-to-end measurements.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public

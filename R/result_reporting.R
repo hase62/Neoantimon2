@@ -383,7 +383,7 @@ report_best <- function(events, event_links, graph, native, predictions, selecto
 report_construct <- function(graph, native, runs = list(), external = list(), raw_evidence = NULL,
     yield_plan = NULL, candidate_id = NULL, external_channels = NULL, reference = NULL,
     endpoint = NULL, assay = NULL, defer_raw = FALSE,
-    emit_table = function(name, table) table, emit_origins = NULL) {
+    emit_table = function(name, table) table, emit_origins = NULL, emit_evidence = NULL) {
   with_raw <- function(row, raw = row) report_with_raw(row, raw, defer_raw)
   original_counts <- list(events = length(graph$events), origins = length(graph$origins),
     candidates = length(graph$candidates), candidate_origin_links = length(graph$links))
@@ -602,7 +602,12 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   add_table("origin_event_links", report_frame(event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source")))
   add_table("candidate_peptide_links", report_frame(lapply(candidates,function(c)list(candidate_id=c$candidate_id,sample_id=c$sample_id,
     peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence))), c("candidate_id","sample_id","peptide_unit_id")))
-  add_table("molecular_event_evidence", report_frame(lapply(raw_evidence$event_evidence,with_raw),"event_id"))
+  if (evidence_is_index(raw_evidence) && !is.null(emit_evidence)) {
+    tables$molecular_event_evidence <- emit_evidence(raw_evidence)
+  } else {
+    records <- evidence_materialize(raw_evidence, "event_evidence")$event_evidence
+    add_table("molecular_event_evidence", report_frame(lapply(records,with_raw),"event_id"))
+  }
   add_table("expression_evidence", report_frame(lapply(raw_evidence$expression_evidence,with_raw),c("sample_id","transcript_id")))
   add_table("source_observations", report_frame(lapply(external_annotation_records(graph,"source","observations"),with_raw),"source_event_id"))
   add_table("long_read_observations", report_frame(lapply(external_annotation_records(graph,"long_read","observations"),with_raw),"long_read_source_event_id"))
@@ -680,6 +685,42 @@ report_write_origins <- function(origins, project_row, required, path, format) {
     rows <- lapply(origins[order[indices]], project_row)
     stats::setNames(lapply(fields, function(field)
       report_column(lapply(rows, `[[`, field), kinds[[field]])), fields)
+  }, path, format)
+}
+
+report_write_evidence <- function(raw, path, format) {
+  # Infer the same table-wide kinds through one sequential pass. Leading
+  # batches with only NULL measurements cannot determine the column type.
+  kinds <- list()
+  evidence_apply(raw, "event_evidence", function(batch) {
+    fields <- external_fields(batch, character())
+    for (field in fields) {
+      values <- lapply(batch, `[[`, field)
+      if (all(lengths(values) == 0L) && all(vapply(values, is.null, TRUE))) next
+      kind <- report_column_kind(values, field)
+      old <- kinds[[field]]
+      kinds[[field]] <<- if (is.null(old) || identical(old, kind)) kind else
+        if ("list" %in% c(old, kind)) "list" else "character"
+    }
+  })
+  samples <- evidence_keys(raw, "event_evidence", "sample_id")
+  events <- evidence_keys(raw, "event_evidence", "event_id")
+  if (!length(events)) return(report_write_table(report_frame(list(), "event_id"), path, format))
+  # All Event records use the same schema, including explicit NULL fields.
+  # Retain fields whose values were always missing just like report_frame().
+  reader <- evidence_accessor(raw, "event_evidence")
+  on.exit(reader$close(), add = TRUE)
+  fields <- external_fields(list(reader$at(1L)), c(names(kinds), "source_record_json"))
+  kinds$source_record_json <- "raw"
+  kinds <- stats::setNames(vapply(fields, function(field) {
+    value <- kinds[[field]]
+    if (is.null(value)) "character" else value
+  }, ""), fields)
+  order <- order(samples, events, method = "radix", na.last = TRUE)
+  report_write_batches(length(events), kinds, function(indices) {
+    records <- lapply(order[indices], function(i) report_with_raw(reader$at(i), defer = TRUE))
+    stats::setNames(lapply(fields, function(field)
+      report_column(lapply(records, `[[`, field), kinds[[field]])), fields)
   }, path, format)
 }
 
@@ -766,7 +807,7 @@ neo_report_bundle <- function(project, dir = NULL, analyses = list(), candidate_
 report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id = NULL,
     yield_plan = NULL, external_channels = NULL, reference = NULL, endpoint = NULL, assay = NULL,
     snapshot = report_measure("report_read_snapshot", read_runtime_snapshot(project)),
-    raw = report_measure("report_read_evidence", input_evidence_read(project)),
+    raw = report_measure("report_read_evidence", input_evidence_open(project)),
     native = report_measure("report_read_native", results_from_snapshot(project, snapshot, raw = raw, runs = runs)),
     runs = report_measure("report_read_predictions", somatic_prediction_runs(project)),
     return_tables = TRUE, format = "tsv") {
@@ -801,12 +842,15 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   if(anyDuplicated(ids))stop("Select each external analysis once")
   if(length(ids))external<-external[order(ids,method="radix")]
   out<-report_measure("report_construct", report_construct(graph,native,runs,external,
-    if (is.null(raw)) somatic_read_sidecar(project)$raw else raw,
+    if (is.null(raw)) somatic_read_sidecar(project, materialize = FALSE)$raw else raw,
     yield_plan,candidate_id,external_channels,reference,endpoint,assay,
     defer_raw = !return_tables, emit_table = emit_table,
     emit_origins = if (!return_tables && length(graph$origins) >= 10000L)
       function(origins, project_row, required) report_measure("report_origin_batches",
-        report_write_origins(origins, project_row, required, report_table_path(tmp, "origins", format), format))))
+        report_write_origins(origins, project_row, required, report_table_path(tmp, "origins", format), format)),
+    emit_evidence = if (!return_tables) function(raw)
+      report_measure("report_evidence_batches",
+        report_write_evidence(raw, report_table_path(tmp, "molecular_event_evidence", format), format))))
   out$tables <- report_measure("report_construct_additional_tables", {
     tables <- out$tables
     selection <- out$selection

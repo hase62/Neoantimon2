@@ -138,48 +138,98 @@ input_assay <- function(event,row,assay,source) {
 }
 
 input_evidence_path <- function(project) file.path(project$path,"intermediate","input_evidence.rds")
-input_evidence_fingerprints <- function(project, sources) {
+input_evidence_fingerprints <- function(project, sources, legacy = FALSE) {
   checkpoint_fingerprints(inputs=list(events=phase_stage_output(project),
     peptides=peptide_stage_output(project),sources=lapply(sources,function(s)
       s[intersect(names(s),c("kind","sample_id","source_id","sha256","format","options","index_sha256"))])),
-    config=list(version=input_evidence_version()),dependencies=list())
+    config=c(list(version=input_evidence_version()), if (!legacy) list(storage=evidence_storage_version())),
+    dependencies=list())
 }
+
 input_evidence_stage_run <- function(project,events,peptide) {
   sources <- somatic_source_files(project)
   fp <- input_evidence_fingerprints(project, sources)
   step <- "source_input_evidence"
   cp <- Filter(function(x) x$step_id == step, read_manifest(project$path)$checkpoints)
   if (length(cp) && checkpoint_reusable(project,step,fp))
-    return(if (!is.null(project$config$somatic_evidence)) readRDS(input_evidence_path(project)))
+    return(if (!is.null(project$config$somatic_evidence)) input_evidence_open(project))
   if (!length(cp)) checkpoint_update(project,step,fingerprints=fp)
   checkpoint_update(project,step,"RUNNING",fp)
   tryCatch({
     parsed <- input_source_rows(sources,events,project)
-    raw <- somatic_raw_construct(events,peptide,parsed,project$run_id,
-      progress = function(stage, code) run_progress_stage(project, stage, code))
-    # Retain bound file identities without rehashing large BAMs at the next stage.
+    started <- proc.time()
+    path <- run_progress_path(project)
+    totals <- new.env(parent = emptyenv())
+    last <- proc.time()[["elapsed"]]
+    progress <- function(field, detail) {
+      prior <- totals[[field]]
+      totals[[field]] <- list(records = sum(prior$records, detail$rows), batches = detail$batch,
+        maximum_batch_bytes = max(c(prior$maximum_batch_bytes, detail$batch_bytes)))
+      now <- proc.time()[["elapsed"]]
+      if (now - last >= 45) {
+        run_progress(path, "source_evidence_batches", "UPDATE", started, as.list(totals))
+        last <<- now
+      }
+    }
+    writer <- evidence_writer(project$path, "input-evidence-parts-", progress)
+    committed <- FALSE
+    on.exit(if (!committed) unlink(writer$directory, recursive = TRUE), add = TRUE)
+    raw <- evidence_construct(events, peptide, parsed, project$run_id, writer)
     raw$bound_source_files <- sources
     raw$vcf_sources <- lapply(Filter(function(x)x$input_role=="somatic_vcf",project$inputs),
       function(x) list(input_id=x$input_id,sample_id=x$sample_id,path=x$resolved_path,
         sha256=digest::digest(file=x$resolved_path,algo="sha256",serialize=FALSE)))
-    somatic_validate_raw(raw,events,peptide)
-    temp <- tempfile("input-evidence-",tmpdir=dirname(input_evidence_path(project)))
-    on.exit(if(file.exists(temp)) unlink(temp),add=TRUE)
-    saveRDS(raw,temp,version=3L)
-    if (!file.rename(temp,input_evidence_path(project))) stop("Could not store input evidence")
-    checkpoint_update(project,step,"COMPLETED",fp,output_records=list(
-      somatic_stage_output(input_evidence_path(project),"intermediate/input_evidence.rds")))
-    if (!is.null(project$config$somatic_evidence)) raw
+    raw <- writer$finish(raw)
+    validate_evidence_generated(raw, events, peptide)
+    index <- evidence_commit_index(project, input_evidence_path(project), raw)
+    checkpoint_update(project, step, "COMPLETED", fp, output_records=index)
+    committed <- TRUE
+    run_progress(path, "source_evidence_batches", "COMPLETED", started, as.list(totals))
+    if (!is.null(project$config$somatic_evidence))
+      evidence_validate_index(raw, project$path, index)
   },error=function(e) {
-    checkpoint_update(project,step,"FAILED",fp,error=list(code="INPUT_EVIDENCE_FAILED"));stop(e)
+    if (!exists("committed") || !committed)
+      checkpoint_update(project,step,"FAILED",fp,error=list(code="INPUT_EVIDENCE_FAILED"))
+    stop(e)
   })
 }
-input_evidence_read <- function(project, fields = NULL) {
-  cp <- Filter(function(x) x$step_id=="source_input_evidence",read_manifest(project$path)$checkpoints)
+
+evidence_commit_index <- function(project, path, raw) {
+  temp <- tempfile("evidence-index-", tmpdir = dirname(path))
+  on.exit(unlink(temp), add = TRUE)
+  saveRDS(raw, temp, version = 3L)
+  if (!file.rename(temp, path)) stop("Could not publish evidence index")
+  c(list(somatic_stage_output(path, file.path("intermediate", basename(path)))), evidence_output_records(raw))
+}
+
+validate_evidence_generated <- function(raw, events, peptide) {
+  if (!identical(evidence_keys(raw, "event_evidence", "event_id"), vapply(events, `[[`, "", "event_id")) ||
+      !identical(evidence_keys(raw, "event_evidence", "sample_id"), vapply(events, `[[`, "", "sample_id")) ||
+      anyDuplicated(evidence_keys(raw, "event_evidence", "evidence_id")) ||
+      !identical(evidence_keys(raw, "candidate_links", "candidate_id"), vapply(peptide$candidates, `[[`, "", "candidate_id")) ||
+      !identical(evidence_keys(raw, "candidate_links", "sample_id"), vapply(peptide$candidates, `[[`, "", "sample_id")) ||
+      sum(vapply(raw$parts$evidence_rows, `[[`, 0L, "rows")) !=
+        25 * length(events) + 2 * length(raw$expression_evidence))
+    stop("Source evidence count, ID or sample mismatch")
+  invisible(TRUE)
+}
+
+input_evidence_checkpoint <- function(manifest) {
+  cp <- Filter(function(x) x$step_id=="source_input_evidence",manifest$checkpoints)
   if (!length(cp)) return(NULL) # Old completed runs remain readable unchanged.
   if (length(cp)!=1L || cp[[1L]]$status!="COMPLETED") stop("Input evidence incomplete")
-  verify_checkpoint_outputs(cp[[1L]],project$path)
+  cp[[1L]]
+}
+
+input_evidence_open <- function(project, manifest = read_manifest(project$path)) {
+  cp <- input_evidence_checkpoint(manifest)
+  if (is.null(cp)) return(NULL)
+  index <- Filter(function(row) identical(row$path, "intermediate/input_evidence.rds"), cp$output_records)
+  if (length(index) != 1L) stop("Missing or ambiguous source evidence index")
+  verify_checkpoint_outputs(list(output_records = index), project$path)
   raw <- readRDS(input_evidence_path(project))
   if (!identical(raw$run_id,project$run_id)) stop("Input evidence run identity mismatch")
-  if (is.null(fields)) raw else raw[intersect(fields, names(raw))]
+  if (evidence_is_index(raw)) evidence_validate_index(raw, project$path, cp$output_records) else raw
 }
+
+input_evidence_read <- function(project, fields = NULL) evidence_materialize(input_evidence_open(project), fields)

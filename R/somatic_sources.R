@@ -96,17 +96,39 @@ somatic_source_provenance <- function(source) {
 }
 
 somatic_source_index <- function(sources,kind,sample_id) {
+  if (is.environment(sources)) return(sources[[paste(kind, sample_id, sep = "\037")]])
   found <- Filter(function(x) x$kind==kind && x$sample_id==sample_id,sources)
   if (!length(found)) NULL else found[[1L]]
 }
 
 somatic_match_event_row <- function(source,event) {
   if (is.null(source)) return(NULL)
-  rows <- Filter(function(x) identical(x$event_id,event$event_id),source$rows)
-  if (length(rows)>1L) stop("Duplicate evidence event_id")
-  if (!length(rows)) return(NULL)
-  row <- rows[[1L]]
+  row <- if (!is.null(source$rows_by_event)) source$rows_by_event[[event$event_id]] else {
+    rows <- Filter(function(x) identical(x$event_id,event$event_id),source$rows)
+    if (length(rows)>1L) stop("Duplicate evidence event_id")
+    if (length(rows)) rows[[1L]]
+  }
+  if (is.null(row)) return(NULL)
   if (!is.null(row$sample_id) && row$sample_id!=event$sample_id)
     stop("Evidence row sample/event mismatch")
   row
+}
+
+somatic_index_sources <- function(sources) {
+  index <- new.env(hash = TRUE, parent = emptyenv())
+  for (source in sources) {
+    key <- paste(source$kind, source$sample_id, sep = "\037")
+    if (!is.null(index[[key]])) next # Existing first-source precedence.
+    if (source$kind %in% c("dna_reads", "rna_reads", "ccf", "loh")) {
+      ids <- vapply(source$rows, `[[`, "", "event_id")
+      source$rows_by_event <- external_value_index(ids, source$rows)
+    }
+    if (identical(source$kind, "facets_cn"))
+      source$facets_purity_values <- somatic_facets_purity(source)
+    # BAM observations can be present without an explicit evidence table.
+    if (length(source$bam_observations) && !is.environment(source$bam_observations))
+      source$bam_observations <- external_value_index(names(source$bam_observations), source$bam_observations)
+    index[[key]] <- source
+  }
+  index
 }

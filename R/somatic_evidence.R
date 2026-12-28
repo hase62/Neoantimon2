@@ -67,22 +67,28 @@ somatic_assay <- function(event,row,assay,source) {
     provenance=provenance)
 }
 
+somatic_facets_purity <- function(source) {
+  known <- function(field) {
+    values <- unique(vapply(source$rows, function(x)
+      if (is.null(x[[field]])) NA_character_ else x[[field]], ""))
+    values[!is.na(values)]
+  }
+  list(purity = known("purity"), ploidy = known("ploidy"))
+}
+
 somatic_purity <- function(event,source,facets_source=NULL) {
   rows <- if (is.null(source)) list() else source$rows
   if (length(rows)>1L) stop("Multiple purity rows for sample")
   row <- if (length(rows)) rows[[1L]] else NULL
   if (is.null(row) && !is.null(facets_source)) {
-    values <- unique(vapply(facets_source$rows,function(x)
-      if (is.null(x$purity)) NA_character_ else x$purity,""))
-    values <- values[!is.na(values)]
-    if (length(values)>1L) stop("Conflicting FACETS purity metadata")
-    ploidies <- unique(vapply(facets_source$rows,function(x)
-      if (is.null(x$ploidy)) NA_character_ else x$ploidy,""))
-    ploidies <- ploidies[!is.na(ploidies)]
-    if (length(ploidies)>1L) stop("Conflicting FACETS ploidy metadata")
-    if (length(values) || length(ploidies)) {
-      row <- list(sample_id=event$sample_id,purity=if (length(values)) values[[1L]] else NULL,
-        ploidy=if (length(ploidies)) ploidies[[1L]] else NULL,method=if (identical(facets_source$adapter,"ASCAT-segments-v1")) "ASCAT" else "FACETS")
+    meta <- if (is.null(facets_source$facets_purity_values)) somatic_facets_purity(facets_source) else
+      facets_source$facets_purity_values
+    if (length(meta$purity)>1L) stop("Conflicting FACETS purity metadata")
+    if (length(meta$ploidy)>1L) stop("Conflicting FACETS ploidy metadata")
+    if (length(meta$purity) || length(meta$ploidy)) {
+      row <- list(sample_id=event$sample_id,purity=if (length(meta$purity)) meta$purity else NULL,
+        ploidy=if (length(meta$ploidy)) meta$ploidy else NULL,
+        method=if (identical(facets_source$adapter,"ASCAT-segments-v1")) "ASCAT" else "FACETS")
       source <- facets_source
     }
   }
@@ -151,6 +157,31 @@ somatic_facets_segments <- function(source) {
   })
 }
 
+# A prefix keeps the two farthest segment ends. Of segments starting before
+# the event's end, both can reach the event start only for ambiguous overlap.
+somatic_cn_index <- function(segments) {
+  groups <- split(segments, vapply(segments, `[[`, "", "contig"))
+  structure(lapply(groups, function(items) {
+    start <- vapply(items, `[[`, 0, "start")
+    order <- order(start, method = "radix")
+    items <- items[order]
+    ends <- vapply(items, `[[`, 0, "end")
+    first <- integer(length(items))
+    second <- rep(-Inf, length(items))
+    best <- 0L
+    runner_up <- -Inf
+    for (i in seq_along(items)) {
+      if (!best || ends[[i]] > ends[[best]]) {
+        if (best) runner_up <- ends[[best]]
+        best <- i
+      } else runner_up <- max(runner_up, ends[[i]])
+      first[[i]] <- best
+      second[[i]] <- runner_up
+    }
+    list(start = start[order], end = ends, first = first, second = second, items = items)
+  }), class = "neo_cn_intervals")
+}
+
 somatic_cn_map <- function(event,segments,source) {
   empty <- function(status) list(status=status,segment_id=NULL,total_cn=NULL,minor_cn=NULL,
     major_cn=NULL,normal_cn=NULL,segment=NULL,provenance=somatic_source_provenance(source))
@@ -168,13 +199,24 @@ somatic_cn_map <- function(event,segments,source) {
     return(empty("build_unknown"))
   if (event$genome_assembly!=source$reference_build) return(empty("build_incompatible"))
   if (is.null(event$contig) || is.null(event$pos)) return(empty("event_coordinate_unavailable"))
-  same <- Filter(function(x) identical(x$contig,somatic_contig(event$contig)),segments)
-  if (!length(same)) return(empty(if (length(segments)) "contig_mismatch" else "unavailable"))
+  contig <- somatic_contig(event$contig)
   event_end <- if (is.null(event$end)) event$pos else event$end
-  hits <- Filter(function(x) x$start<=event_end && x$end>=event$pos,same)
-  if (!length(hits)) return(empty("no_overlap"))
-  if (length(hits)>1L) return(empty("ambiguous_overlap"))
-  hit <- hits[[1L]]
+  if (inherits(segments, "neo_cn_intervals")) {
+    intervals <- segments[[contig]]
+    if (is.null(intervals)) return(empty(if (length(segments)) "contig_mismatch" else "unavailable"))
+    index <- interval_search(event_end, intervals$start)
+    if (!index || intervals$end[[intervals$first[[index]]]] < event$pos)
+      return(empty("no_overlap"))
+    if (intervals$second[[index]] >= event$pos) return(empty("ambiguous_overlap"))
+    hit <- intervals$items[[intervals$first[[index]]]]
+  } else {
+    same <- Filter(function(x) identical(x$contig,contig),segments)
+    if (!length(same)) return(empty(if (length(segments)) "contig_mismatch" else "unavailable"))
+    hits <- Filter(function(x) x$start<=event_end && x$end>=event$pos,same)
+    if (!length(hits)) return(empty("no_overlap"))
+    if (length(hits)>1L) return(empty("ambiguous_overlap"))
+    hit <- hits[[1L]]
+  }
   if (hit$start>event$pos || hit$end<event_end) return(empty("partial_overlap"))
   list(status="mapped",segment_id=hit$segment_id,total_cn=hit$total_cn,
     minor_cn=hit$minor_cn,major_cn=hit$major_cn,normal_cn=hit$normal_cn,
@@ -318,7 +360,7 @@ somatic_expression_records <- function(sources,origins=list()) {
   out
 }
 
-somatic_evidence_row <- function(event,domain,metric,value,status,unit,provenance) {
+somatic_evidence_row <- function(event,domain,metric,value,status,unit,provenance, identity=infra_hash) {
   if (!is.null(value) && !(is.numeric(value) || is.character(value) || is.logical(value)))
     stop("Unsupported somatic evidence value type")
   row <- list(sample_id=event$sample_id,analysis_context=event$analysis_context,
@@ -330,14 +372,50 @@ somatic_evidence_row <- function(event,domain,metric,value,status,unit,provenanc
     artifact=if (is.null(provenance)) NULL else provenance$artifact,
     checksum=if (is.null(provenance)) NULL else provenance$sha256,
     provenance=provenance,schema_version=somatic_evidence_version())
-  row$evidence_id <- paste0("somatic-evidence:",infra_hash(row))
+  row$evidence_id <- paste0("somatic-evidence:",identity(row))
   row
 }
 
+# Fixed-shape Event metrics reuse canonical encodings within an Event. The
+# object envelope, key order, normalization and SHA-256 match infra_hash().
+somatic_metric_identity <- local({
+  fields <- sort(c("sample_id", "analysis_context", "target_type", "target_id",
+    "evidence_domain", "metric", "value_number", "value_text", "unit", "status", "source",
+    "source_version", "artifact", "checksum", "provenance", "schema_version"), method = "radix")
+  keys <- vapply(fields, canonical_bytes, "", USE.NAMES = FALSE)
+  function(event) {
+    fixed <- list(sample_id = event$sample_id, analysis_context = event$analysis_context,
+      target_type = "event", target_id = event$event_id, schema_version = somatic_evidence_version())
+    static <- vapply(fixed, infra_canonical_bytes, "")
+    positions <- match(names(fixed), fields)
+    variable <- setdiff(seq_along(fields), positions)
+    last_provenance <- NULL
+    last_provenance_bytes <- "N0:"
+    encode <- function(value) {
+      if (is.null(value)) "N0:" else infra_canonical_bytes(value)
+    }
+    function(row) {
+      payload <- character(length(fields))
+      payload[positions] <- static
+      if (!identical(row$provenance, last_provenance)) {
+        last_provenance <<- row$provenance
+        last_provenance_bytes <<- encode(row$provenance)
+      }
+      remaining <- variable[fields[variable] != "provenance"]
+      payload[remaining] <- vapply(row[fields[remaining]], encode, "")
+      payload[fields == "provenance"] <- last_provenance_bytes
+      body <- paste0(keys, payload, collapse = "")
+      digest::digest(charToRaw(paste0("O", nchar(body, type = "bytes"), ":", body)),
+        algo = "sha256", serialize = FALSE)
+    }
+  }
+})
+
 somatic_event_metric_rows <- function(event,record) {
   out <- list()
+  identity <- somatic_metric_identity(event)
   add <- function(domain,metric,value,status,unit,provenance) {
-    out[[length(out)+1L]] <<- somatic_evidence_row(event,domain,metric,value,status,unit,provenance)
+    out[[length(out)+1L]] <<- somatic_evidence_row(event,domain,metric,value,status,unit,provenance,identity)
   }
   for (assay in c("tumor","normal","rna")) {
     x <- record[[assay]]
@@ -357,7 +435,7 @@ somatic_event_metric_rows <- function(event,record) {
 }
 
 somatic_validate_source_targets <- function(sources,events) {
-  by_id <- stats::setNames(events,vapply(events,`[[`,"","event_id"))
+  by_id <- external_value_index(vapply(events,`[[`,"","event_id"), events)
   for (source in sources) if (source$kind %in% c("dna_reads","rna_reads","ccf","loh")) {
     ids <- vapply(source$rows,function(row) {
       id <- somatic_row_value(row,"event_id")
@@ -379,8 +457,9 @@ somatic_event_record <- function(event,sources,segments_by_sample) {
   dna_source <- source("dna_reads"); rna_source <- source("rna_reads")
   cn_source <- source("facets_cn"); ccf_source <- source("ccf")
   loh_source <- source("loh")
-  tumor <- input_assay(event,somatic_match_event_row(dna_source,event),"tumor",dna_source)
-  normal <- input_assay(event,somatic_match_event_row(dna_source,event),"normal",dna_source)
+  dna_row <- somatic_match_event_row(dna_source,event)
+  tumor <- input_assay(event,dna_row,"tumor",dna_source)
+  normal <- input_assay(event,dna_row,"normal",dna_source)
   rna <- input_assay(event,somatic_match_event_row(rna_source,event),"rna",rna_source)
   purity <- somatic_purity(event,source("purity"),cn_source)
   cn <- somatic_cn_map(event,segments_by_sample[[event$sample_id]],cn_source)
@@ -402,13 +481,18 @@ somatic_event_record <- function(event,sources,segments_by_sample) {
   record
 }
 
-somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,expression,sources) {
+somatic_link_projector <- function(origins,peptides,event_index,expression,sources) {
   origin_index <- external_value_index(vapply(origins,`[[`,"","origin_id"), origins)
   peptide_index <- external_value_index(vapply(peptides,`[[`,"","peptide_id"), peptides)
-  event_index <- external_value_index(vapply(event_evidence,`[[`,"","event_id"), event_evidence)
   expression_samples <- vapply(Filter(function(x) x$kind == "expression", sources), `[[`, "", "sample_id")
+  expression_key <- function(sample, transcript) paste(sample, transcript, sep = "\037")
+  by_transcript <- Filter(function(x) !is.null(x$transcript_id), expression)
+  lookup <- split(by_transcript, vapply(by_transcript, function(x)
+    expression_key(x$sample_id, sub("\\.[0-9]+$", "", x$transcript_id)), ""))
   sample_paths <- new.env(hash = TRUE, parent = emptyenv())
-  lapply(candidates,function(candidate) {
+  remaining <- 4 * 1024^2
+  function(candidates) {
+    lapply(candidates,function(candidate) {
     sample <- candidate$sample_id
     cached <- sample_paths[[sample]]
     if (is.null(cached)) {
@@ -425,14 +509,12 @@ somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,e
       somatic_ids <- sort(unique(as.character(unlist(origin$source_event_ids))),method="radix")
       germline_ids <- sort(unique(as.character(unlist(origin$germline_context_ids))),method="radix")
       all_ids <- sort(unique(c(somatic_ids,germline_ids)),method="radix")
-      found <- mget(all_ids, event_index, ifnotfound = list(NULL), inherits = FALSE)
+      found <- stats::setNames(lapply(all_ids, function(id) event_index[[id]]), all_ids)
       if (any(lengths(found) == 0L)) stop("Origin source event evidence missing")
       if (any(vapply(found[somatic_ids],function(x)x$source_event_role!="somatic",TRUE)) ||
           any(vapply(found[germline_ids],function(x)x$source_event_role!="germline",TRUE)))
         stop("Origin source event role mismatch")
-      tx <- Filter(function(x) x$sample_id==sample &&
-        !is.null(x$transcript_id) &&
-        sub("\\.[0-9]+$","",x$transcript_id)==origin$transcript_id,expression)
+      tx <- if (length(origin$transcript_id)) lookup[[expression_key(sample, origin$transcript_id)]]
       path <- list(origin_id=id,peptide_id=origin$sample_peptide_id,
         phase_condition=peptide$provenance$phase_condition,
         peptide_phase=peptide$provenance$peptide_phase,
@@ -445,12 +527,28 @@ somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,e
         expression_status=if (any(vapply(tx,function(x)x$status=="available",TRUE)))
           "available" else if (length(tx)) "unavailable" else
           if (has_expression_source) "not_evaluated" else "unavailable")
-      cached[[id]] <- path
+      bytes <- as.numeric(utils::object.size(path))
+      if (bytes > remaining) {
+        sample_paths <<- new.env(hash = TRUE, parent = emptyenv())
+        cached <- new.env(hash = TRUE, parent = emptyenv())
+        sample_paths[[sample]] <- cached
+        remaining <<- 4 * 1024^2
+      }
+      if (bytes <= remaining) {
+        cached[[id]] <- path
+        remaining <<- remaining - bytes
+      }
       path
     })
     list(candidate_id=candidate$candidate_id,sample_id=candidate$sample_id,
       origin_paths=paths)
-  })
+    })
+  }
+}
+
+somatic_candidate_links <- function(candidates,origins,peptides,event_evidence,expression,sources) {
+  events <- external_value_index(vapply(event_evidence,`[[`,"","event_id"), event_evidence)
+  somatic_link_projector(origins,peptides,events,expression,sources)(candidates)
 }
 
 somatic_raw_construct <- function(events,peptide,sources,run_id=NULL,
@@ -464,19 +562,9 @@ somatic_raw_construct <- function(events,peptide,sources,run_id=NULL,
     lapply(events,somatic_event_record,sources=sources,segments_by_sample=by_sample))
   rows <- progress("source_event_metric_rows",
     unlist(Map(somatic_event_metric_rows,events,event_evidence),recursive=FALSE))
-  for (x in expression) for (metric in c("gene_tpm","transcript_tpm")) {
-    row <- list(sample_id=x$sample_id,analysis_context=NULL,
-      target_type=if (is.null(x$transcript_id)) "gene" else "transcript",
-      target_id=if (is.null(x$transcript_id)) x$gene_id else x$transcript_id,
-      evidence_domain="expression",metric=metric,
-      value_number=x[[metric]],value_text=NULL,unit="TPM",status=x$status,
-      source=x$provenance$source,source_version=x$provenance$source_version,
-      artifact=x$provenance$artifact,checksum=x$provenance$sha256,
-      provenance=x$provenance,schema_version=somatic_evidence_version(),
-      expression_evidence_id=x$evidence_id)
-    row$evidence_id <- paste0("somatic-evidence:",infra_hash(row))
-    rows[[length(rows)+1L]] <- row
-  }
+  for (x in expression) somatic_expression_metrics(x, function(row) {
+    rows[[length(rows)+1L]] <<- row
+  })
   if (!is.null(run_id)) {
     for (i in seq_along(rows)) rows[[i]]$run_id <- run_id
     for (i in seq_along(event_evidence)) event_evidence[[i]]$run_id <- run_id
@@ -488,4 +576,20 @@ somatic_raw_construct <- function(events,peptide,sources,run_id=NULL,
       somatic_candidate_links(peptide$candidates,peptide$origins,peptide$peptides,
         event_evidence,expression,sources)),
     source_provenance=lapply(sources,somatic_source_provenance))
+}
+
+somatic_expression_metrics <- function(x, emit) {
+  for (metric in c("gene_tpm","transcript_tpm")) {
+    row <- list(sample_id=x$sample_id,analysis_context=NULL,
+      target_type=if (is.null(x$transcript_id)) "gene" else "transcript",
+      target_id=if (is.null(x$transcript_id)) x$gene_id else x$transcript_id,
+      evidence_domain="expression",metric=metric,
+      value_number=x[[metric]],value_text=NULL,unit="TPM",status=x$status,
+      source=x$provenance$source,source_version=x$provenance$source_version,
+      artifact=x$provenance$artifact,checksum=x$provenance$sha256,
+      provenance=x$provenance,schema_version=somatic_evidence_version(),
+      expression_evidence_id=x$evidence_id)
+    row$evidence_id <- paste0("somatic-evidence:",infra_hash(row))
+    emit(row)
+  }
 }

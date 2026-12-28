@@ -1,0 +1,94 @@
+test_that("Evidence parts preserve legacy identity, order, sources, links and reports", {
+  event <- somatic_test_event()
+  second <- event
+  second$event_id <- "event:0"
+  second$contig <- "chr2"
+  second$pos <- 2
+  second$end <- 9
+  second$event_role <- "germline"
+  second$expression_json <- list(multiline = "由来\tSomething\nQuoted \"source\"", count = 14L)
+  events <- list(event, second)
+  peptide <- somatic_test_peptide()
+  peptide$origins[[1L]]$germline_context_ids <- list(second$event_id)
+  sources <- list(somatic_test_source("dna_reads", list(somatic_test_row())),
+    somatic_test_source("expression", list(list(sample_id = "sample-1", transcript_id = "TX1.4",
+      gene_id = "GENE1", gene_tpm = "3", transcript_tpm = "1.25"))))
+  old <- somatic_raw_construct(events, peptide, sources, "evidence-fixture")
+  for (row in old$evidence_rows) {
+    prefix <- sub(":.*$", ":", row$evidence_id)
+    expect_identical(row$evidence_id, paste0(prefix,
+      infra_hash(row[setdiff(names(row), c("evidence_id", "run_id"))])))
+  }
+  for (row in old$event_evidence)
+    expect_identical(row$evidence_id, paste0("somatic-event-evidence:",
+      infra_hash(row[setdiff(names(row), c("evidence_id", "run_id"))])))
+
+  root <- normalizePath(withr::local_tempdir(), mustWork = TRUE)
+  dir.create(file.path(root, "intermediate"))
+  writer <- evidence_writer(root, "fixture-", function(...) NULL)
+  index <- writer$finish(evidence_construct(events, peptide, sources, "evidence-fixture", writer,
+    budget = list(record_batch = 1L, byte_batch = 5000L)))
+  validate_evidence_generated(index, events, peptide)
+  outputs <- evidence_output_records(index)
+  verify_checkpoint_outputs(list(output_records = outputs), root)
+  raw <- evidence_validate_index(index, root, outputs)
+  expect_length(raw$parts$event_evidence, 2L)
+  expect_identical(evidence_materialize(raw), old)
+  expect_identical(evidence_subset(raw, "event_evidence", "event_id", second$event_id), old$event_evidence[2])
+  expect_identical(evidence_subset(raw, "evidence_rows", "evidence_id", old$evidence_rows[[49L]]$evidence_id),
+    old$evidence_rows[49])
+  expect_identical(input_display_rows(NULL, peptide$candidates, peptide$origins, raw),
+    input_display_rows(NULL, peptide$candidates, peptide$origins, old))
+  expect_identical(somatic_eligibility_construct(raw, somatic_evidence_policy(list())$eligibility),
+    somatic_eligibility_construct(old, somatic_evidence_policy(list())$eligibility))
+
+  written <- report_sort_table("molecular_event_evidence",
+    report_frame(lapply(old$event_evidence, report_with_raw, defer = TRUE), "event_id"))
+  for (format in c("tsv", "tsv-gzip")) {
+    first <- file.path(root, paste0("legacy.", format))
+    next_path <- file.path(root, paste0("parts.", format))
+    left <- report_write_table(written, first, format)
+    right <- report_write_evidence(raw, next_path, format)
+    expect_identical(left$columns, right$columns)
+    expect_identical(left$sha256, right$sha256)
+  }
+
+  metric <- raw$parts$evidence_rows[[1L]]$record$path
+  writeBin(as.raw(1L), file.path(root, metric))
+  expect_identical(evidence_subset(raw, "event_evidence", "event_id", second$event_id), old$event_evidence[2])
+  expect_error(evidence_apply(raw, "evidence_rows", function(...) NULL), "[Cc]hecksum")
+  expect_error(verify_checkpoint_outputs(list(output_records = outputs), root), "[Cc]hecksum")
+})
+
+test_that("Indexed CN lookup preserves all overlap and build classifications", {
+  source <- somatic_test_source("facets_cn", list())
+  source$reference_build <- "GRCh38"
+  seg <- function(id, start, end, contig = "1") list(segment_id = id, start = start,
+    end = end, contig = contig, total_cn = 2, minor_cn = 1, major_cn = 1, normal_cn = 2,
+    provenance = list(source = "synthetic"))
+  event <- somatic_test_event()
+  event$genome_assembly <- "GRCh38"
+  for (segments in list(list(), list(seg("single", 5L, 80L)), list(seg("x", 1L, 90L),
+      seg("z", 10L, 15L), seg("y", 1L, 20L), seg("other", 1L, 110L, "2")))) {
+    indexed <- somatic_cn_index(segments)
+    for (contig in c("chr1", "chr2", "chr3")) for (pos in c(1L, 10L, 16L, 80L, 100L)) {
+      event$contig <- contig
+      event$pos <- pos
+      event$end <- pos + 6L
+      expect_identical(somatic_cn_map(event, indexed, source), somatic_cn_map(event, segments, source))
+    }
+  }
+})
+
+test_that("ordinary Evidence import does not reopen the Reconstruction checkpoint", {
+  root <- normalizePath(withr::local_tempdir(), mustWork = TRUE)
+  dir.create(file.path(root, "intermediate"))
+  broken <- reconstruction_stage_path(list(path = root))
+  writeLines("deliberately unavailable to this Evidence importer", broken)
+  expect_identical(input_source_rows(list(), list(somatic_test_event()), list(path = root)), list())
+  source <- somatic_test_source("dna_reads")
+  source$resolved_path <- file.path(root, "evidence.tsv")
+  writeLines(c("event_id\ttumor_ref_reads\ttumor_alt_reads", "event:a\t25\t5"), source$resolved_path)
+  parsed <- input_source_rows(list(source), list(somatic_test_event()), list(path = root))
+  expect_identical(parsed[[1L]]$rows[[1L]]$event_id, "event:a")
+})

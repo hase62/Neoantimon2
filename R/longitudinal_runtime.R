@@ -25,7 +25,7 @@ longitudinal_sample_graphs <- function(project, settings) {
     candidates <- recognition_candidates(p, snap)
     candidates <- Filter(function(c) c$sample_id == ct$sample_id, candidates)
     events <- Filter(function(e) e$sample_id == ct$sample_id, snap$events)
-    somatic <- somatic_read_sidecar(p, snap)
+    somatic <- somatic_read_sidecar(p, snap, materialize = FALSE)
     source <- source_read(p); lr <- long_read_read(p)
     for (o in source$observations) if (identical(o$structure$sample_id, ct$sample_id)) {
       o$event_id <- o$source_event_id; o$sample_id <- ct$sample_id
@@ -39,7 +39,7 @@ longitudinal_sample_graphs <- function(project, settings) {
     recognition <- recognition_read(p, snap)
     graphs[[length(graphs) + 1L]] <- list(sample_id = ct$sample_id, subject_id = ct$subject_id,
       project = p, snapshot = snap, results = results, candidates = candidates, events = events,
-      origins = origins, repertoire = recognition$repertoire, quantitative_evidence = somatic$raw$event_evidence,
+      origins = origins, repertoire = recognition$repertoire, quantitative_evidence = evidence_materialize(somatic$raw, "event_evidence")$event_evidence,
       binding = list(analysis_id = p$analysis_id, run_id = p$run_id, path = p$path))
   }
   graphs

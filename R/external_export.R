@@ -200,7 +200,7 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
 
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
                            raw = external_measure(project, "export_input_evidence_read",
-                             input_evidence_read(project, "event_evidence")), include_core_peptides = TRUE) {
+                             input_evidence_open(project)), include_core_peptides = TRUE) {
   snapshot <- external_completed(project, snapshot)
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
@@ -350,10 +350,12 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   if (is.null(peptide_fragment)) {
     graph <- external_graph(project, snapshot)
   } else {
-    raw <- external_measure(project, "export_input_evidence_read", input_evidence_read(project, "event_evidence"))
+    raw <- external_measure(project, "export_input_evidence_read", input_evidence_open(project))
     graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = FALSE)
     if (!is.null(raw)) {
-      project_display <- input_display_projector(graph$origins, raw$event_evidence)
+      evidence <- input_display_reader(raw)
+      on.exit(evidence$close(), add = TRUE)
+      project_display <- input_display_projector(graph$origins, evidence$get)
       project_candidates <- function(rows) external_measure(project, "export_display_evidence_batch",
         project_display(rows), list(records = length(rows)))
       candidate_fragment <- external_candidate_fragment(graph$candidates, project_candidates)

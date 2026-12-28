@@ -54,7 +54,7 @@ neo_results <- function(project, grade = NULL, prediction_status = NULL,
 
 results_from_snapshot <- function(project, snapshot, grade = NULL, prediction_status = NULL,
                                   grading_status = NULL, reason = NULL, sample_id = NULL,
-                                  candidate_id = NULL, raw = input_evidence_read(project),
+                                  candidate_id = NULL, raw = input_evidence_open(project),
                                   runs = somatic_prediction_runs(project)) {
   priority <- somatic_priority_read(project,snapshot)
   rows <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows

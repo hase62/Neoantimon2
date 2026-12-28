@@ -27,7 +27,7 @@ somatic_origin_eligibility <- function(path,candidate_id,event_index,policy) {
       "no_somatic_source_event","source_event_ids",NULL,NULL,NULL,FALSE)
   }
   for (id in ids) {
-    event <- event_index[[id]]
+    event <- if (is.function(event_index)) event_index(id) else event_index[[id]]
     if (is.null(event)) stop("Somatic origin event evidence missing")
     for (assay in c("tumor","normal")) {
       x <- event[[assay]]
@@ -73,18 +73,23 @@ somatic_origin_eligibility <- function(path,candidate_id,event_index,policy) {
     dna_criteria=dna_criteria,rna_criteria=criteria)
 }
 
+somatic_candidate_eligibility <- function(link, event_index, policy) {
+  paths <- lapply(link$origin_paths,somatic_origin_eligibility,
+    candidate_id=link$candidate_id,event_index=event_index,policy=policy)
+  statuses <- vapply(paths,`[[`,"","status")
+  status <- if ("eligible" %in% statuses) "eligible" else
+    if (length(statuses) && all(statuses=="ineligible")) "ineligible" else "not_evaluated"
+  list(candidate_id=link$candidate_id,eligibility_status=status,
+    reason_records=unlist(lapply(paths,`[[`,"reasons"),recursive=FALSE),
+    origin_results=paths,policy_version=somatic_eligibility_version())
+}
+
 somatic_eligibility_construct <- function(raw,policy) {
-  event_index <- stats::setNames(raw$event_evidence,
-    vapply(raw$event_evidence,`[[`,"","event_id"))
-  records <- lapply(raw$candidate_links,function(link) {
-    paths <- lapply(link$origin_paths,somatic_origin_eligibility,
-      candidate_id=link$candidate_id,event_index=event_index,policy=policy)
-    statuses <- vapply(paths,`[[`,"","status")
-    status <- if ("eligible" %in% statuses) "eligible" else
-      if (length(statuses) && all(statuses=="ineligible")) "ineligible" else "not_evaluated"
-    list(candidate_id=link$candidate_id,eligibility_status=status,
-      reason_records=unlist(lapply(paths,`[[`,"reasons"),recursive=FALSE),
-      origin_results=paths,policy_version=somatic_eligibility_version())
+  events <- evidence_getter(raw, "event_evidence", "event_id", c("tumor", "normal", "rna"))
+  on.exit(events$close(), add = TRUE)
+  records <- list()
+  evidence_apply(raw, "candidate_links", function(batch) {
+    records <<- c(records, lapply(batch, somatic_candidate_eligibility, event_index=events$get, policy=policy))
   })
   list(schema_version=somatic_evidence_version(),policy_version=somatic_eligibility_version(),
     policy=policy,candidate_eligibility=records)
@@ -100,9 +105,11 @@ somatic_validate_raw <- function(raw,events,peptide) {
   if (!setequal(vapply(raw$candidate_links,`[[`,"","candidate_id"),candidates))
     stop("Somatic candidate evidence identity mismatch")
   event_evidence_ids <- vapply(raw$event_evidence,`[[`,"","evidence_id")
-  linked <- unlist(lapply(raw$candidate_links, function(link)
-    lapply(link$origin_paths, `[[`, "event_evidence_ids")), use.names = FALSE)
-  if (any(!linked %in% event_evidence_ids)) stop("Candidate source evidence link missing")
+  if (anyDuplicated(event_evidence_ids)) stop("Duplicate Event evidence ID")
+  index <- external_value_index(event_evidence_ids, as.list(rep(TRUE, length(event_evidence_ids))))
+  for (link in raw$candidate_links) for (path in link$origin_paths)
+    for (id in path$event_evidence_ids)
+      if (!isTRUE(index[[id]])) stop("Candidate source evidence link missing")
   invisible(TRUE)
 }
 
@@ -110,17 +117,21 @@ somatic_validate_eligibility <- function(result,raw, policy_version = somatic_el
   if (!identical(result$schema_version,somatic_evidence_version()) ||
       !identical(result$policy_version,policy_version))
     stop("Unsupported somatic eligibility version")
-  if (!setequal(vapply(result$candidate_eligibility,`[[`,"","candidate_id"),
-      vapply(raw$candidate_links,`[[`,"","candidate_id")))
+  if (!setequal(evidence_keys(result, "candidate_eligibility", "candidate_id"),
+      evidence_keys(raw, "candidate_links", "candidate_id")))
     stop("Somatic eligibility candidate identity mismatch")
-  for (record in result$candidate_eligibility) {
-    if (!record$eligibility_status %in% c("eligible","ineligible","not_evaluated"))
-      stop("Invalid somatic eligibility status")
-    for (reason in record$reason_records) {
-      if (!identical(reason$candidate_id,record$candidate_id) ||
-          !identical(reason$policy_version,result$policy_version))
-        stop("Somatic eligibility reason identity mismatch")
-    }
+  evidence_apply(result, "candidate_eligibility", function(batch)
+    for (record in batch) somatic_validate_eligibility_record(record, policy_version))
+  invisible(TRUE)
+}
+
+somatic_validate_eligibility_record <- function(record, policy_version) {
+  if (!record$eligibility_status %in% c("eligible","ineligible","not_evaluated"))
+    stop("Invalid somatic eligibility status")
+  for (reason in record$reason_records) {
+    if (!identical(reason$candidate_id,record$candidate_id) ||
+        !identical(reason$policy_version,policy_version))
+      stop("Somatic eligibility reason identity mismatch")
   }
   invisible(TRUE)
 }

@@ -98,7 +98,7 @@ external_derive <- function(project, graph, matched, selection) {
   }
   if (policy$mode == "somatic_grade") {
     snapshot <- external_completed(project)
-    somatic <- somatic_read_sidecar(project, snapshot)
+    somatic <- somatic_read_sidecar(project, snapshot, materialize = FALSE)
     if (is.null(somatic) || !file.exists(peptide_stage_path(project)))
       external_error("GRADING_PREREQUISITES", "Original somatic technical/evidence sidecars are required")
     candidates <- Filter(function(c) c$hla_class == policy$hla_class,
