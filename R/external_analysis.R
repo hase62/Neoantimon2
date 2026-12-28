@@ -102,7 +102,7 @@ external_derive <- function(project, graph, matched, selection) {
     if (is.null(somatic) || !file.exists(peptide_stage_path(project)))
       external_error("GRADING_PREREQUISITES", "Original somatic technical/evidence sidecars are required")
     candidates <- Filter(function(c) c$hla_class == policy$hla_class,
-      readRDS(peptide_stage_path(project))$candidates)
+      peptide_read(project, "candidates")$candidates)
     # A separately versioned selection policy reuses the frozen constructor.
     # The native validator and its registry/primary metric constraints are intact.
     grading <- somatic_priority_original_read(project, snapshot)$policy

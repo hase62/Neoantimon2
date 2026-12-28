@@ -48,7 +48,7 @@ prediction_retry <- function(project, token, from = NULL) {
     snapshot <- read_runtime_snapshot(project)
     requests <- predictor_policy(project$config$predictors)
     if (!length(requests)) stop("No saved prediction requests")
-    inputs <- prediction_inputs(readRDS(peptide_stage_path(project)), source_read(project),
+    inputs <- prediction_inputs(peptide_read(project, c("candidates", "origins")), source_read(project),
       long_read_read(project))
     relative_root <- function(attempt) file.path("intermediate", "prediction-retries",
       attempt, "prediction_runs")

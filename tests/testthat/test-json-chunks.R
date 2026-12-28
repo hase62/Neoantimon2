@@ -55,7 +55,7 @@ test_that("specialized and fallback leaves share the legacy chunk layout", {
   ns <- asNamespace("Neoantimon2")
   rows <- lapply(seq_len(530L), function(i)
     list(id = i, seq = "ACDEF", score = i / 31L, pairs = list(c(1L, 2L), NULL)))
-  rows[[410]]$note <- "日本語 </tag>"
+  rows[[410]]$note <- paste0(intToUtf8(c(26085L, 26412L, 35486L)), " </tag>")
   value <- list(candidates = rows, events = list(list(event = "record")), extra = NULL)
   encode <- function(fast) {
     path <- tempfile()
@@ -63,7 +63,9 @@ test_that("specialized and fallback leaves share the legacy chunk layout", {
     con <- file(path, "wb")
     tryCatch(ns$json_write_chunks(value, con, leaf_bytes = 30000L, verify = TRUE, fast = fast),
       finally = close(con))
-    readBin(path, "raw", file.info(path)$size)
+    bytes <- readBin(path, "raw", file.info(path)$size)
+    expect_true(jsonlite::validate(rawToChar(bytes)))
+    bytes
   }
   expect_identical(encode(TRUE), encode(FALSE))
 })

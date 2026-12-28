@@ -26,7 +26,7 @@ stage <- function(name) {
   path <- file.path(project, "intermediate", name)
   if (file.exists(path)) readRDS(path)
 }
-peptide <- stage("peptide_candidates.rds")
+peptide <- internal("peptide_read")(Neoantimon2::neo_project(path = project), "candidates")
 extension <- stage("source_event_extension.rds")
 long_read <- stage("long_read_extension.rds")
 candidates <- internal("prediction_inputs")(peptide, extension, long_read)$candidates

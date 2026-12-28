@@ -31,7 +31,7 @@ peptide_stage_run <- function(project, contexts, events) {
   fp <- peptide_stage_fingerprints(project)
   cp <- Filter(function(x) x$step_id == "peptide_candidates", read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
-      checkpoint_reusable(project, "peptide_candidates", fp)) return(readRDS(peptide_stage_path(project)))
+      checkpoint_reusable(project, "peptide_candidates", fp)) return(peptide_read(project))
   if (!length(cp)) checkpoint_update(project, "peptide_candidates", fingerprints = fp)
   checkpoint_update(project, "peptide_candidates", "RUNNING", fp)
   tryCatch({
@@ -53,20 +53,97 @@ peptide_stage_run <- function(project, contexts, events) {
       germline_audit = germline_stage_read(project))
     result$translation_artifact <- translation_stage_output(project)
     result$self_proteome_checksum <- peptide_reference_checksum(project)
-    target <- peptide_stage_path(project)
-    tmp <- tempfile("peptide-", tmpdir = dirname(target))
-    on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
-    run_progress_stage(project, "peptide_serialize", {
-      saveRDS(result, tmp, version = 3L)
-      if (!file.rename(tmp, target)) stop("Could not atomically store peptide output")
-    })
-    output <- run_progress_stage(project, "peptide_output_checksum", peptide_stage_output(project))
+    budget <- wgs_memory_budget()
+    outputs <- run_progress_stage(project, "peptide_serialize",
+      peptide_write_parts(project, result, budget), detail = budget)
     checkpoint_update(project, "peptide_candidates", "COMPLETED", fp,
-      output_records = list(output))
+      output_records = outputs)
     result
   }, error = function(e) {
     checkpoint_update(project, "peptide_candidates", "FAILED", fp,
       error = list(code = runtime_error_code(e)))
     stop(e)
+  })
+}
+
+peptide_write_parts <- function(project, value, budget = wgs_memory_budget()) {
+  target <- peptide_stage_path(project)
+  # Small runs retain the previous single-file format.
+  if (length(value$origins) < 10000L) {
+    event_atomic_rds(value, target)
+    return(list(peptide_stage_output(project)))
+  }
+  prefix <- "intermediate/peptide-parts-v1"
+  dir.create(file.path(project$path, prefix), showWarnings = FALSE)
+  outputs <- list()
+  fields <- lapply(seq_along(value), function(i) {
+    field <- value[[i]]
+    split <- is.list(field) && length(field) > budget$record_batch &&
+      (is.null(attributes(field)) || identical(names(attributes(field)), "names"))
+    starts <- if (split) seq.int(1L, length(field), by = budget$record_batch) else 1L
+    ordinal <- 0L
+    write_part <- function(start, end) {
+      payload <- if (split) field[seq.int(start, end)] else field
+      if (split && identical(names(value)[[i]], "peptides") && start < end &&
+          !is.null(budget$byte_batch) && as.numeric(utils::object.size(payload)) > budget$byte_batch) {
+        mid <- start + (end - start) %/% 2L
+        return(c(write_part(start, mid), write_part(mid + 1L, end)))
+      }
+      ordinal <<- ordinal + 1L
+      relative <- sprintf("%s/%04d-%06d.rds", prefix, i, ordinal)
+      event_atomic_rds(payload, file.path(project$path, relative))
+      record <- event_checkpoint_record(project, relative)
+      outputs[[length(outputs) + 1L]] <<- record
+      relative
+    }
+    parts <- lapply(starts, function(start) write_part(start,
+      min(length(field), start + budget$record_batch - 1L)))
+    list(name = names(value)[[i]], split = split, length = length(field), parts = unlist(parts))
+  })
+  event_atomic_rds(structure(list(fields = fields, records = outputs, policy = budget),
+    class = "neo_peptide_parts_v1"), target)
+  c(list(peptide_stage_output(project)), outputs)
+}
+
+peptide_read <- function(project, fields = NULL, manifest = read_manifest(project$path)) {
+  checkpoint <- Filter(function(x) identical(x$step_id, "peptide_candidates"), manifest$checkpoints)
+  if (length(checkpoint) != 1L || checkpoint[[1L]]$status != "COMPLETED")
+    stop("Peptide candidate checkpoint integrity failure")
+  peptide_read_artifact(project$path, file.path("intermediate", "peptide_candidates.rds"),
+    checkpoint[[1L]]$output_records, fields)
+}
+
+peptide_open_artifact <- function(root, relative, records) {
+  index <- external_value_index(vapply(records, `[[`, "", "path"), records)
+  checked <- function(path) {
+    record <- index[[path]]
+    if (is.null(record)) stop("Unregistered peptide artifact: ", path)
+    verify_checkpoint_outputs(list(output_records = list(record)), root)
+    readRDS(file.path(root, path))
+  }
+  value <- checked(relative)
+  if (!inherits(value, "neo_peptide_parts_v1"))
+    return(list(legacy = value))
+  keys <- vapply(value$fields, `[[`, "", "name")
+  parts <- unlist(lapply(value$fields, `[[`, "parts"), use.names = FALSE)
+  if (!identical(value$records, records[-1L]) || anyDuplicated(keys) || anyDuplicated(parts) ||
+      !identical(parts, setdiff(vapply(records, `[[`, "", "path"), relative)) ||
+      any(!grepl("^intermediate/peptide-parts-v1/[0-9]{4}-[0-9]{6}[.]rds$", parts)))
+    stop("Invalid peptide parts inventory")
+  list(fields = stats::setNames(value$fields, keys), read_part = checked)
+}
+
+peptide_read_artifact <- function(root, relative, records, fields = NULL) {
+  store <- peptide_open_artifact(root, relative, records)
+  if (is.null(store$fields))
+    return(if (is.null(fields)) store$legacy else store$legacy[fields])
+  keys <- names(store$fields)
+  wanted <- if (is.null(fields)) seq_along(keys) else match(fields, keys)
+  if (anyNA(wanted)) stop("Unknown peptide field")
+  lapply(store$fields[wanted], function(field) {
+    parts <- lapply(field$parts, store$read_part)
+    if (!length(parts) || (!isTRUE(field$split) && length(parts) != 1L) ||
+        sum(lengths(parts)) != field$length) stop("Invalid peptide part length")
+    if (isTRUE(field$split)) do.call(c, parts) else parts[[1L]]
   })
 }

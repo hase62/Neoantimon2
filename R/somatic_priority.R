@@ -77,11 +77,11 @@ somatic_pmhc_band <- function(rank, hla_class, policy) {
     comparisons=comparisons,status="evaluated")
 }
 
-somatic_prediction_runs <- function(project) {
+somatic_prediction_runs <- function(project, project_run = identity) {
   root <- predictor_artifact_root(project)
   if (!dir.exists(root)) return(list())
   ids <- sort(list.dirs(root, recursive=FALSE, full.names=FALSE),method="radix")
-  out <- lapply(ids,function(id) predictor_read_run(root,id))
+  out <- lapply(ids, function(id) project_run(predictor_read_run(root, id)))
   names(out) <- ids
   out
 }

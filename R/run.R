@@ -32,29 +32,37 @@ default_runtime_adapter <- function(project) {
   if (longitudinal_aggregate(project)) return(snapshot)
   if (project$fixture_kind == "real") {
     reference <- run_reference_bundle(project)
-    imported <- run_progress_stage(project, "event_import",
-      event_stage_run(project, reference(TRUE)))
-    snapshot$events <- run_progress_stage(project, "phase",
-      phase_stage_run(project, imported))
-    contexts <- run_progress_stage(project, "reconstruction",
-      reconstruction_stage_run(project, snapshot$events, reference()))
-    translated <- run_progress_stage(project, "translation",
-      translation_stage_run(project, snapshot$events, contexts, reference()))
-    peptide <- run_progress_stage(project, "peptide",
-      peptide_stage_run(project, translated, snapshot$events))
-    extension <- run_progress_stage(project, "source_extension",
-      source_stage_run(project, snapshot$events, peptide$self_matches, reference(TRUE)))
-    long_read <- run_progress_stage(project, "long_read",
-      long_read_stage_run(project, c(extension$self_matches,
-        peptide$self_matches[setdiff(names(peptide$self_matches), names(extension$self_matches))]),
-        reference(TRUE)))
-    prediction_input <- prediction_inputs(peptide, extension, long_read)
-    if (isTRUE(project$config$patient_snp_self))
-      run_progress_stage(project, "patient_snp_self",
-        patient_snp_self_run(project, prediction_input$candidates))
-    run_progress_stage(project, "prediction",
-      prediction_stage_run(project, prediction_input, snapshot$events))
-    rm(imported, contexts, translated, extension, long_read, prediction_input, reference)
+    snapshot$events <- local({
+      imported <- run_progress_stage(project, "event_import",
+        event_stage_run(project, reference(TRUE)))
+      run_progress_stage(project, "phase", phase_stage_run(project, imported))
+    })
+    # Scope each input to its last scientific consumer. Staged records remain
+    # recoverable even as translation and reconstruction are released.
+    peptide <- local({
+      translated <- local({
+        contexts <- run_progress_stage(project, "reconstruction",
+          reconstruction_stage_run(project, snapshot$events, reference()))
+        run_progress_stage(project, "translation",
+          translation_stage_run(project, snapshot$events, contexts, reference()))
+      })
+      run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events))
+    })
+    local({
+      extension <- run_progress_stage(project, "source_extension",
+        source_stage_run(project, snapshot$events, peptide$self_matches, reference(TRUE)))
+      long_read <- run_progress_stage(project, "long_read",
+        long_read_stage_run(project, c(extension$self_matches,
+          peptide$self_matches[setdiff(names(peptide$self_matches), names(extension$self_matches))]),
+          reference(TRUE)))
+      prediction_input <- prediction_inputs(peptide[c("candidates", "origins")], extension, long_read)
+      if (isTRUE(project$config$patient_snp_self))
+        run_progress_stage(project, "patient_snp_self",
+          patient_snp_self_run(project, prediction_input$candidates))
+      run_progress_stage(project, "prediction",
+        prediction_stage_run(project, prediction_input, snapshot$events, retain = FALSE))
+    })
+    rm(reference)
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
@@ -101,7 +109,7 @@ validate_runtime_manifest <- function(snapshot, project, manifest = read_manifes
 }
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
-                                  progress_path = NULL) {
+                                  progress_path = NULL, compact = FALSE) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -113,18 +121,27 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       !identical(lapply(cp[[1L]]$output_records, `[[`, "path"),
         list("intermediate/t004_runtime_snapshot.json")))
     stop("Runtime snapshot checkpoint integrity failure", call. = FALSE)
+  if (compact && !identical(manifest$status, "COMPLETED"))
+    stop("Compact reopen requires a completed snapshot")
+  projection <- if (compact) function(field, rows) switch(field,
+    neoantigen_results = lapply(rows, function(row) row[c("candidate_id", "hla_class")]),
+    peptide_origins = list(length(rows)), NULL)
   started <- proc.time()
-  snapshot <- run_progress_stage(project, "result_materialization",
+  snapshot <- run_progress_stage(project, if (compact) "result_reopen_projection" else "result_materialization",
     json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),
       function(table, rows) run_progress(progress_path, "result_materialization", "UPDATE",
         started, list(table = table, rows = rows)),
-      function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest)),
+      function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest), projection),
     path = progress_path, detail = list(bytes = unname(file.info(path)$size)))
   run_progress_stage(project, "result_checkpoint_validation",
     verify_checkpoint_outputs(cp[[1L]], project$path), path = progress_path)
   started <- proc.time()
   run_progress_stage(project, "result_validation", {
-    validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
+    # The committed snapshot was validated before serialization. Compact CLI
+    # reopen verifies its bytes against that immutable checkpoint, then retains
+    # only the fields needed by the CLI status. Full-object readers validate all
+    # relations after decoding as before.
+    if (!compact) validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
       function(table, rows) run_progress(progress_path, "result_validation", "UPDATE",
         started, list(table = table, rows = rows)))
     validate_runtime_manifest(snapshot, project, manifest)
@@ -250,7 +267,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
           validate_runtime_manifest(snapshot, project)
         })
         run_progress_stage(project, "result_serialization",
-          atomic_json(snapshot, runtime_snapshot_path(project)))
+          atomic_json(snapshot, runtime_snapshot_path(project), fast = TRUE))
         rm(snapshot)
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))

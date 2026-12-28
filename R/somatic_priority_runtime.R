@@ -240,7 +240,7 @@ somatic_priority_postrun <- function(project,snapshot) {
   if (!dir.create(root,recursive=TRUE,showWarnings=FALSE))
     stop("Could not create priority variant directory")
   somatic <- somatic_read_sidecar(project,snapshot)
-  peptide <- readRDS(peptide_stage_path(project))
+  peptide <- peptide_read(project)
   rows <- somatic_priority_construct(peptide$candidates,somatic,runs,
     project$config$somatic_priority)
   result <- list(schema_version=somatic_priority_schema_version(),

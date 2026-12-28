@@ -30,10 +30,10 @@ long_read_result_metadata <- function(extension, candidate) {
     grade_reason = "LONG_READ_PRIORITY_POLICY_NOT_IMPLEMENTED")
 }
 
-long_read_results_append <- function(out, project, filters) {
+long_read_results_append <- function(out, project, filters, runs = somatic_prediction_runs(project)) {
   extension <- long_read_read(project)
   if (is.null(extension)) return(out)
-  all <- filter_records(source_candidates_with_prediction(project, extension), filters$values, filters$reason)
+  all <- filter_records(source_candidates_with_prediction(project, extension, runs), filters$values, filters$reason)
   rows <- Filter(function(r) !r$candidate_id %in% out$candidate_id, all)
   added <- schema_table_frame(rows, "neoantigen_results", peptide_contract())
   for (name in setdiff(names(out), names(added))) added[[name]] <- out[[name]][rep(NA_integer_, nrow(added))]
@@ -68,13 +68,13 @@ long_read_results_append <- function(out, project, filters) {
   }
   out
 }
-long_read_explain_append <- function(candidates, project, filters, reason) {
+long_read_explain_append <- function(candidates, project, filters, reason, runs = somatic_prediction_runs(project)) {
   extension <- long_read_read(project)
   if (is.null(extension)) return(candidates)
-  rows <- filter_records(source_candidates_with_prediction(project, extension), filters, reason)
+  rows <- filter_records(source_candidates_with_prediction(project, extension, runs), filters, reason)
   for (result in rows) {
     meta <- long_read_result_metadata(extension, result)
-    meta$prediction_evidence <- source_prediction_evidence(project, result$candidate_id)
+    meta$prediction_evidence <- source_prediction_evidence(project, result$candidate_id, runs)
     meta$self_comparison <- extension$self_matches[[result$ligand_sequence]]
     origins <- Filter(function(o) o$origin_id %in% unlist(result$origin_ids), extension$origins)
     hit <- which(vapply(candidates, function(c) c$result$candidate_id == result$candidate_id, TRUE))

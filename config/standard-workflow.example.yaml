@@ -1,3 +1,8 @@
+# For constrained-memory WGS use an enforced scheduler/container limit.
+# Optional environment hint NEO_WGS_MEMORY_MIB controls record batches
+# and the estimated byte target for newly saved peptide annotation parts.
+# Keep the complete project (including peptide parts) for recovery/reopen.
+# See docs/user/standard-workflow.md#wgs-memory-and-storage.
 # Copy outside the checkout. Relative paths are relative to this YAML.
 work_dir: ./neo-results
 # Use sequence_only and omit predictors when the HLA is unavailable.

@@ -129,7 +129,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   temp <- tempfile("predictor-",tmpdir=artifact_root)
   dir.create(temp)
   on.exit(if (dir.exists(temp)) unlink(temp,recursive=TRUE),add=TRUE)
-  raw <- list(); raw_refs <- list(); artifacts <- list(); commands <- list()
+  raw_files <- list(); raw_refs <- list(); artifacts <- list(); commands <- list()
   dtu_scratch <- NULL
   if (is.null(fixture_raw) && isTRUE(prepared$capability$available) &&
       prepared$provider %in% c("netmhcpan", "netmhciipan") && length(prepared$batches)) {
@@ -171,7 +171,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
       artifacts <- c(artifacts, reused$artifacts)
       commands[[allele]]$exit_status <- 0L
       commands[[allele]]$reused_from_run_id <- previous$run_id
-      raw[[allele]] <- reused$payload
+      raw_files[[allele]] <- raw_name
       raw_refs[[allele]] <- file.path(evidence_root, run_id, raw_name)
       next
     }
@@ -209,14 +209,21 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     }
     if (!is.null(output)) {
       writeLines(output,output_path,useBytes=TRUE)
-      raw[[allele]] <- output
+      raw_files[[allele]] <- raw_name
       artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=raw_name,kind="raw_output",
         sha256=digest::digest(file=output_path,algo="sha256",serialize=FALSE))
       raw_refs[[allele]] <- file.path(evidence_root,run_id,raw_name)
     }
   }
+  # Normalize one already stored output at a time. Keep the raw bytes and
+  # matching order of the original HLA invocations, including retry reuse.
+  read_batch <- function(allele) {
+    file <- raw_files[[allele]]
+    if (!is.null(file)) paste(readLines(file.path(temp, file), warn = FALSE), collapse = "\n")
+  }
+  output <- attempt <- NULL
   normalized <- progress("prediction_normalize",
-    predictor_normalize(prepared,raw,run_id,raw_refs,prepared$capability$model_version),
+    predictor_normalize(prepared, read_batch, run_id, raw_refs, prepared$capability$model_version),
     function(x) list(evidence = length(x$evidence), statuses = length(x$statuses)))
   result <- c(list(run_id=run_id, provider=prepared$provider, task=prepared$task,
     predictor_version=prepared$capability$predictor_version,
@@ -255,12 +262,22 @@ predictor_prepare_request <- function(request, peptide_result, events,
   prepared <- progress("prediction_prepare_queries",
     predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap),
     function(x) list(provider = x$provider, task = x$task, candidate_requests = length(x$candidates),
-      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses)))
+      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses),
+      plan_object_bytes = as.numeric(utils::object.size(x))))
   if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
   prepared
 }
 
-prediction_stage_run <- function(project, peptide_result, events = list()) {
+predictor_report_view <- function(project, run) {
+  # Full RDS integrity and provider identity are checked before projection.
+  # Reporting requires original measurements and statuses, including raw values.
+  keys <- c("run_id", "provider", "task", "predictor_version", "model_version", "model_identity",
+    "capability", "evidence", "statuses", "snv_pairs",
+    if (!is.null(project$config$somatic_evidence)) "core_evidence")
+  run[intersect(names(run), keys)]
+}
+
+prediction_stage_run <- function(project, peptide_result, events = list(), retain = TRUE) {
   policy <- predictor_policy(project$config$predictors)
   if (is.null(policy) || !length(policy)) return(list())
   path <- run_progress_path(project)
@@ -290,8 +307,11 @@ prediction_stage_run <- function(project, peptide_result, events = list()) {
     cp <- Filter(function(x) x$step_id==step,read_manifest(project$path)$checkpoints)
     if (length(cp) && cp[[1L]]$status=="COMPLETED" &&
         checkpoint_reusable(project,step,fp)) {
-      out[[run_id]] <- progress("prediction_reuse_verified",
-        predictor_read_run(predictor_artifact_root(project),run_id)); next
+      saved <- progress("prediction_reuse_verified",
+        predictor_read_run(predictor_artifact_root(project), run_id))
+      if (retain) out[[run_id]] <- saved
+      rm(saved, prepared)
+      next
     }
     if (!length(cp)) checkpoint_update(project,step,fingerprints=fp)
     checkpoint_update(project,step,"RUNNING",fp)
@@ -301,7 +321,8 @@ prediction_stage_run <- function(project, peptide_result, events = list()) {
       progress("prediction_finalize", checkpoint_update(project,step,"COMPLETED",fp,
         output_records=list(predictor_output_record(project,run_id))),
         list(run_id = run_id, measurements = length(result$evidence), statuses = length(result$statuses)))
-      out[[run_id]] <- result
+      if (retain) out[[run_id]] <- result
+      rm(result)
     },error=function(e) {
       checkpoint_update(project,step,"FAILED",fp,error=list(code="PREDICTOR_ADAPTER_FAILED"))
       stop(e)
@@ -318,7 +339,7 @@ prediction_postrun <- function(project, requests) {
     stop("Initialized project required")
   read_runtime_snapshot(project)
   policy <- predictor_policy(requests)
-  peptide <- readRDS(peptide_stage_path(project))
+  peptide <- peptide_read(project, "candidates")
   out <- list()
   for (request in policy) {
     cap <- predictor_capability(request$provider,request$executable,request$model_path)

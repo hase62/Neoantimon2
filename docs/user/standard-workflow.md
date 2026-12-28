@@ -459,6 +459,99 @@ to check that peptide, Origin, predictor and caller provenance remain intact.
 Times from a local synthetic project describe that fixture and host. Record
 cluster timings separately with the performance reacceptance script.
 
+#### WGS memory and storage
+
+For large runs the peptide checkpoint stores each field in separately
+checksummed typed RDS parts. The index and every part belong to the same
+checkpoint. The interoperability writer verifies, normalizes and writes large
+peptide annotation parts in order. It preserves the JSON chunk boundaries even
+when an RDS part ends partway through a JSON batch. For that export path,
+candidate display evidence is projected in bounded batches for TSV and JSON.
+The standard report sorts
+Origins by projected keys and constructs the wide Origin rows as it writes them.
+Report recovery
+reads the Origin and candidate fields and loads verified predictions only
+when the report needs them. Existing monolithic checkpoints are read in
+place. For a new layout with an existing configuration, use a fresh
+output directory. Move a split checkpoint only as part of its complete
+saved project, including the index, parts and manifest.
+
+Standard CLI reopen of a completed somatic project checks the saved
+snapshot, registered checkpoints, predictions and report. It retains
+the candidate IDs and HLA classes needed by status, plus Origin counts.
+The full-object public API and configurations for priority, HLA loss,
+vaccine selection, recognition, presentation, allo and longitudinal
+analysis still materialize results. Report and export keep candidate, Origin,
+Event, and linkage indexes for joins. The report reads one verified predictor
+RDS at a time and retains the fields needed for reporting and explanation.
+Large runtime snapshots use the same bounded JSON serializer as the
+interoperability export. A legacy compressed RDS, a single large predictor
+result, or one large record can have a substantial transient peak.
+
+The CLI reads the enforced Linux cgroup memory limit when present and
+accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
+controls record batches in large peptide checkpoints and standard report
+writing. New Peptide annotation parts also split by estimated in-memory
+bytes within each record batch. With neither, the planning default is 8192 MiB. Request memory
+separately from the scheduler or container runtime. The planning value
+is recorded in progress logs and the peptide index and is a batching
+hint. It does not set a process or job memory limit. Candidate and
+Origin selection are independent of the planning cap.
+
+Use enough local or shared scratch for the complete original project, a
+fresh output directory, and atomic report/export staging. A scientific
+checkpoint comparison of different RDS layouts uses temporary typed
+slices outside the two projects. Keep the filesystem quota under review
+as cohort size and annotation depth grow. Use the memory benchmark and
+site-specific limits before selecting a budget for an unfamiliar cohort.
+
+On Linux with cgroup v2, use the [memory measurement wrapper](../../scripts/development/measure_wgs_memory.py)
+inside a fresh container per CLI phase with `--cpus 1 --memory 12g --memory-swap 12g`
+for a 12 GiB example. Supply `--expect-limit-mib 12288` and separate
+work, temporary and evidence directories. Set `RUN_OUTPUT` to the
+project's output directory and use fresh measurement directories per step.
+
+```sh
+python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
+  --work "$RUN_OUTPUT" --temp "$MEASUREMENT_ROOT/run-tmp" \
+  "$MEASUREMENT_ROOT/run" -- scripts/neoantimon2 run "$CONFIG"
+```
+
+The wrapper records GNU time, sampled per-process and descendant RSS,
+and cgroup memory counters including anonymous memory and charged file cache.
+Share the same input and installation conditions for
+each revision, keep sufficient host reserve, and use fresh output paths.
+Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
+and `reopen` at 8, 12 and 16 GiB, with one CPU and cgroup swap disabled.
+The initial 16 GiB run on PR #32 produced 32,578 candidates and 124,885 Origins. Its
+maximum RSS was 11.52 GiB, compared with 12.43 GiB for the baseline.
+The cgroup peak, which includes file cache, was 15.29 GiB, compared
+with 14.94 GiB for the baseline. In a fresh cgroup, `reopen` peaked
+at 0.83 GiB RSS and 0.86 GiB of cgroup memory. The 16 GiB project used
+4.46 GiB of allocated output space after `run`, including the report.
+The follow-up reused this saved project at a 12 GiB cgroup limit.
+The initial implementation was killed during JSON serialization. The
+streamed export completed with 3.34 GiB peak process RSS and 7.41 GiB
+peak cgroup memory, and preserved all eleven files byte for byte.
+A fresh run from the same 650 synthetic loci then completed all four CLI
+phases at 12 GiB, with a `run` peak RSS of 6.10 GiB, cgroup peak of 9.23 GiB,
+zero OOM kills and swap, and 4.51 GiB of allocated output space. In a new
+process `reopen` verified 32,578 candidates, 124,885 Origins and the report.
+The [report record comparator](../../scripts/development/compare_wgs_report_records.py)
+compares standard report fields across independently identified runs, including
+mixed Class I/II projects.
+Independent 32 and 64 GiB constraints and high-load real cases still
+need site acceptance before setting production memory requirements.
+Use the [site memory acceptance wrapper](../../scripts/development/reaccept_wgs_memory.sh)
+to select a 16, 32 or 64 GiB request with an independent output directory,
+SHA-specific installation receipt and the fixed PR #31 comparison.
+Set `NEO_JOB_MEMORY_CGROUP` to the scheduler's absolute job cgroup path
+when it is visible, and record the enforced limit and swap policy with the
+job accounting. The acceptance wrapper records peak and event counters
+from that path when they are readable. It also captures stage-boundary
+memory statistics so the charged file cache and anonymous memory can be
+reviewed separately.
+
 #### Downstream benchmark scope
 
 A macOS arm64 component comparison of exact self used the entire public

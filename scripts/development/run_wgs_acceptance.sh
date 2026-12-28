@@ -14,9 +14,19 @@ mkdir "$logs"
 NEO_WORKFLOW_PROGRESS=1
 export NEO_WORKFLOW_PROGRESS
 
+memory_boundary() {
+    [ -n "${NEO_JOB_MEMORY_CGROUP:-}" ] || return 0
+    for counter in memory.current memory.peak memory.max memory.stat memory.events memory.swap.current memory.swap.max; do
+        if [ -r "$NEO_JOB_MEMORY_CGROUP/$counter" ]; then
+            cat "$NEO_JOB_MEMORY_CGROUP/$counter" >"$logs/$stage.$1.$counter"
+        fi
+    done
+}
+
 run_stage() {
     stage=$1
     date -u '+%Y-%m-%dT%H:%M:%SZ' >"$logs/$stage.started"
+    memory_boundary before
     if /usr/bin/time -v -o "$logs/$stage.time" \
         "$root/scripts/neoantimon2" "$stage" "$config" >"$logs/$stage.log" 2>&1; then
         stage_status=0
@@ -24,6 +34,7 @@ run_stage() {
         stage_status=$?
     fi
     printf '%s\n' "$stage_status" >"$logs/$stage.exit"
+    memory_boundary after
     date -u '+%Y-%m-%dT%H:%M:%SZ' >"$logs/$stage.finished"
 }
 
