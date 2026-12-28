@@ -33,61 +33,67 @@ somatic_stage_run <- function(project,events,peptide) {
   raw_fp <- somatic_raw_fingerprints(project,sources)
   raw_cp <- Filter(function(x) x$step_id=="somatic_evidence_raw",
     read_manifest(project$path)$checkpoints)
-  if (length(raw_cp) && raw_cp[[1L]]$status=="COMPLETED" &&
-      checkpoint_reusable(project,"somatic_evidence_raw",raw_fp)) {
-    raw <- readRDS(somatic_raw_path(project))
-  } else {
+  if (!(length(raw_cp) && raw_cp[[1L]]$status=="COMPLETED" &&
+      checkpoint_reusable(project,"somatic_evidence_raw",raw_fp))) {
     if (!length(raw_cp)) checkpoint_update(project,"somatic_evidence_raw",fingerprints=raw_fp)
     checkpoint_update(project,"somatic_evidence_raw","RUNNING",raw_fp)
     tryCatch({
-      raw <- automatic
-      somatic_validate_raw(raw,events,peptide)
-      tmp <- tempfile("somatic-raw-",tmpdir=dirname(somatic_raw_path(project)))
-      on.exit(if (file.exists(tmp)) unlink(tmp),add=TRUE)
-      saveRDS(raw,tmp,version=3L)
-      if (!file.rename(tmp,somatic_raw_path(project))) stop("Could not store somatic raw evidence")
-      checkpoint_update(project,"somatic_evidence_raw","COMPLETED",raw_fp,
-        output_records=list(somatic_stage_output(somatic_raw_path(project),
-          "intermediate/somatic_evidence_raw.rds")))
-    },error=function(e) {
+      reference <- list(storage_version = evidence_storage_version(), run_id = project$run_id,
+        input_evidence = somatic_stage_output(input_evidence_path(project), "intermediate/input_evidence.rds"))
+      outputs <- evidence_commit_index(project, somatic_raw_path(project), reference)
+      checkpoint_update(project, "somatic_evidence_raw", "COMPLETED", raw_fp, output_records = outputs)
+    }, error=function(e) {
       checkpoint_update(project,"somatic_evidence_raw","FAILED",raw_fp,
         error=list(code="SOMATIC_EVIDENCE_FAILED"))
       stop(e)
     })
   }
-  somatic_validate_raw(raw,events,peptide)
+  raw <- automatic
   eligibility_fp <- somatic_eligibility_fingerprints(project,policy$eligibility)
   eligibility_cp <- Filter(function(x) x$step_id=="somatic_eligibility",
     read_manifest(project$path)$checkpoints)
   if (length(eligibility_cp) && eligibility_cp[[1L]]$status=="COMPLETED" &&
       checkpoint_reusable(project,"somatic_eligibility",eligibility_fp)) {
-    eligibility <- readRDS(somatic_eligibility_path(project))
+    eligibility <- somatic_open_eligibility(project, eligibility_cp[[1L]])
   } else {
-    if (!length(eligibility_cp)) checkpoint_update(project,"somatic_eligibility",
-      fingerprints=eligibility_fp)
+    if (!length(eligibility_cp)) checkpoint_update(project,"somatic_eligibility",fingerprints=eligibility_fp)
     checkpoint_update(project,"somatic_eligibility","RUNNING",eligibility_fp)
     tryCatch({
-      eligibility <- somatic_eligibility_construct(raw,policy$eligibility)
-      somatic_validate_eligibility(eligibility,raw)
-      tmp <- tempfile("somatic-eligibility-",tmpdir=dirname(somatic_eligibility_path(project)))
-      on.exit(if (file.exists(tmp)) unlink(tmp),add=TRUE)
-      saveRDS(eligibility,tmp,version=3L)
-      if (!file.rename(tmp,somatic_eligibility_path(project)))
-        stop("Could not store somatic eligibility")
-      checkpoint_update(project,"somatic_eligibility","COMPLETED",eligibility_fp,
-        output_records=list(somatic_stage_output(somatic_eligibility_path(project),
-          "intermediate/somatic_eligibility.rds")))
+      writer <- evidence_writer(project$path, "eligibility-parts-", function(...) NULL)
+      committed <- FALSE
+      on.exit(if (!committed) unlink(writer$directory, recursive = TRUE), add = TRUE)
+      events <- evidence_getter(raw, "event_evidence", "event_id", c("tumor", "normal", "rna"))
+      on.exit(events$close(), add = TRUE)
+      links <- evidence_accessor(raw, "candidate_links")
+      on.exit(links$close(), add = TRUE)
+      n <- length(evidence_keys(raw, "candidate_links", "candidate_id"))
+      evidence_write_parallel(n, function(i) {
+        record <- somatic_candidate_eligibility(links$at(i), events$get, policy$eligibility)
+        somatic_validate_eligibility_record(record, somatic_eligibility_version())
+        record
+      }, writer, "candidate_eligibility")
+      eligibility <- writer$finish(list(schema_version = somatic_evidence_version(),
+        policy_version = somatic_eligibility_version(), policy = policy$eligibility))
+      outputs <- evidence_commit_index(project, somatic_eligibility_path(project), eligibility)
+      checkpoint_update(project,"somatic_eligibility","COMPLETED",eligibility_fp,output_records=outputs)
+      committed <- TRUE
+      eligibility <- evidence_validate_index(eligibility, project$path, outputs)
     },error=function(e) {
-      checkpoint_update(project,"somatic_eligibility","FAILED",eligibility_fp,
-        error=list(code="SOMATIC_ELIGIBILITY_FAILED"))
+      if (!exists("committed") || !committed)
+        checkpoint_update(project,"somatic_eligibility","FAILED",eligibility_fp,
+          error=list(code="SOMATIC_ELIGIBILITY_FAILED"))
       stop(e)
     })
   }
-  somatic_validate_eligibility(eligibility,raw)
   list(raw=raw,eligibility=eligibility)
 }
 
-somatic_read_sidecar <- function(project,snapshot=NULL) {
+somatic_open_eligibility <- function(project, cp) {
+  result <- readRDS(somatic_eligibility_path(project))
+  if (evidence_is_index(result)) evidence_validate_index(result, project$path, cp$output_records) else result
+}
+
+somatic_read_sidecar <- function(project,snapshot=NULL, materialize = TRUE) {
   if (is.null(project$config$somatic_evidence)) return(NULL)
   manifest <- read_manifest(project$path)
   for (step in c("somatic_evidence_raw","somatic_eligibility")) {
@@ -97,17 +103,27 @@ somatic_read_sidecar <- function(project,snapshot=NULL) {
     verify_checkpoint_outputs(cp[[1L]],project$path)
   }
   raw <- readRDS(somatic_raw_path(project))
-  eligibility <- readRDS(somatic_eligibility_path(project))
+  if (identical(raw$storage_version, evidence_storage_version())) {
+    if (!identical(raw$input_evidence,
+        somatic_stage_output(input_evidence_path(project), "intermediate/input_evidence.rds")) ||
+        !identical(raw$run_id, project$run_id)) stop("Somatic evidence source reference mismatch")
+    raw <- input_evidence_open(project, manifest)
+  }
+  eligibility <- somatic_open_eligibility(project, cp[[1L]])
   if (!identical(raw$schema_version,somatic_evidence_version()) ||
       !identical(raw$run_id,project$run_id)) stop("Somatic evidence identity mismatch")
   if (!is.null(snapshot) && (!setequal(
-      vapply(raw$event_evidence,`[[`,"","event_id"),
+      evidence_keys(raw, "event_evidence", "event_id"),
       vapply(snapshot$events,`[[`,"","event_id")) ||
-      !setequal(vapply(raw$candidate_links,`[[`,"","candidate_id"),
+      !setequal(evidence_keys(raw, "candidate_links", "candidate_id"),
         vapply(snapshot$neoantigen_results,`[[`,"","candidate_id"))))
     stop("Somatic evidence snapshot identity mismatch")
   policy_version <- if (identical(manifest$run_manifest$output_schema_versions,
     phase_window_contract()$output_schema_versions)) somatic_eligibility_version() else "somatic-technical-v1"
   somatic_validate_eligibility(eligibility, raw, policy_version)
+  if (materialize) {
+    raw <- evidence_materialize(raw)
+    eligibility <- evidence_materialize(eligibility)
+  }
   list(raw=raw,eligibility=eligibility)
 }

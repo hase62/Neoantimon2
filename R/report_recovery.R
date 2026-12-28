@@ -24,8 +24,10 @@ verify_report_recovery <- function(project, expected_versions) {
   binding <- c("input_fingerprint", "dependency_fingerprint")
   if (!identical(cps$event_import[binding], event_stage_fingerprints(project)[binding]))
     stop("Report recovery input, index or reference fingerprint mismatch")
-  if (!identical(cps$source_input_evidence[fields],
-      input_evidence_fingerprints(project, somatic_source_files(project))))
+  source_files <- somatic_source_files(project)
+  evidence_fingerprint <- cps$source_input_evidence[fields]
+  if (!any(vapply(c(FALSE, TRUE), function(legacy) identical(evidence_fingerprint,
+      input_evidence_fingerprints(project, source_files, legacy)), TRUE)))
     stop("Report recovery source evidence fingerprint mismatch")
   for (cp in cps[setdiff(names(cps), "pipeline")]) verify_checkpoint_outputs(cp, project$path)
   requests <- project$config$predictors

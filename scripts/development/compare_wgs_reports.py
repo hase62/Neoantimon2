@@ -18,7 +18,9 @@ METRICS = {
     "EL_score": ("mhc1_presentation", "unitless"), "EL_rank": ("mhc1_presentation", "percent"),
 }
 PAIR_SCORES = {f"{side}_{metric}" for side in ("mutant", "wild_type") for metric in METRICS}
-PAIR_EVALUATION = {"mutant_status", "wild_type_status", "mutant_reasons", "wild_type_reasons"}
+PAIR_REASONS = {"mutant_reasons", "wild_type_reasons"}
+PAIR_STATUSES = {"mutant_status", "wild_type_status"}
+PAIR_EVALUATION = PAIR_REASONS | PAIR_STATUSES
 CORE_TABLES = {
     "pmhc_candidates", "origins", "events", "candidate_origin_links",
     "origin_event_links", "pmhc_predictions", "snv_prediction_pairs",
@@ -234,6 +236,26 @@ def lookup(db, side, name, key):
     return json.loads(row[0])
 
 
+def allow_large_csv_fields():
+    limit = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            return
+        except OverflowError:
+            limit //= 2
+
+
+def pair_reasons(value):
+    # Only these two schema columns use JSON. In held rows an omitted value,
+    # blank, null and a zero-length reason array mean no evaluation reasons.
+    decoded = None if value is None or value == "" else json.loads(value)
+    require(decoded is None or (isinstance(decoded, list) and
+            all(isinstance(reason, str) and reason for reason in decoded)),
+            "Invalid SNV evaluation reasons")
+    return decoded
+
+
 def accept_row(db, side, table, r, summary, bnd_only=False):
     if table not in SPECS:
         return
@@ -291,8 +313,12 @@ def accept_row(db, side, table, r, summary, bnd_only=False):
                     and r["mutant_sequence"] == sequence and db.execute(
                 "SELECT 1 FROM item WHERE side=? AND family='candidate_origin_links' AND key=?",
                 (side, token([r["candidate_id"], r["origin_id"]]))).fetchone(), "SNV pair linked to the wrong Origin")
+            require(r["status"] in {"NOT_EVALUABLE", "SUCCESS", "PARTIAL_SUCCESS", "UNSUPPORTED", "FAILED"},
+                    "Unexpected SNV pair status")
+            reasons = [pair_reasons(r.get(k)) for k in PAIR_REASONS]
             if r["status"] == "NOT_EVALUABLE":
-                require(r["reason"] and not any(r.get(k) for k in PAIR_SCORES | PAIR_EVALUATION),
+                require(r["reason"] and not any(r.get(k) for k in PAIR_SCORES | PAIR_STATUSES)
+                        and not any(reasons),
                         "Held SNV pair must have a reason and no evaluation")
             for key in PAIR_SCORES:
                 score = r.get(key, "")
@@ -300,6 +326,8 @@ def accept_row(db, side, table, r, summary, bnd_only=False):
                     require(finite(score), "Invalid or missing SNV score")
             if r["status"] == "SUCCESS":
                 require(r["wild_type_sequence"], "SNV WT sequence missing")
+            if r["status"] == "PARTIAL_SUCCESS":
+                require(any(r.get(k) for k in PAIR_SCORES), "Partial SNV pair has no score")
             summary["snv_pairs:" + r["status"]] += 1
     elif table == "origin_event_links":
         require(lookup(db, side, "origins", r["origin_id"])[0] == r["sample_id"],
@@ -315,7 +343,7 @@ def accept_row(db, side, table, r, summary, bnd_only=False):
 def compare(args):
     # Python's csv parser understands RFC-style quotes and embedded newlines.
     # Keep one decoded record in memory. SQLite holds keyed hashes and joins.
-    csv.field_size_limit(sys.maxsize)
+    allow_large_csv_fields()
     with tempfile.TemporaryDirectory(prefix="wgs-report-compare-", dir=args.scratch) as temp:
         with sqlite3.connect(Path(temp) / "records.sqlite3") as db:
             db.executescript("""

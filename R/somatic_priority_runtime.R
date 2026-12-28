@@ -102,9 +102,13 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
   atomic_json(rows,file.path(root,"candidates.json"))
   somatic_write_tsv(events,c("event_id","sample_id","contig","pos","end","event_role"),
     file.path(root,"events.tsv"))
-  somatic_write_tsv(somatic$raw$evidence_rows,c("evidence_id","target_type","target_id",
-    "evidence_domain","metric","value_number","value_text","unit","status","source"),
-    file.path(root,"evidence.tsv"))
+  evidence_path <- file.path(root,"evidence.tsv")
+  fields <- c("evidence_id","target_type","target_id","evidence_domain","metric",
+    "value_number","value_text","unit","status","source")
+  somatic_write_tsv(list(), fields, evidence_path)
+  evidence_apply(somatic$raw, "evidence_rows", function(batch)
+    utils::write.table(somatic_flat(batch,fields),evidence_path,sep="\t",row.names=FALSE,
+      col.names=FALSE,quote=TRUE,na="",append=TRUE))
   predictions <- unlist(lapply(runs,function(run) c(run$evidence,
     lapply(run$statuses,function(s) c(list(run_id=run$run_id,
       predictor=run$provider),s)))),recursive=FALSE)
@@ -239,7 +243,7 @@ somatic_priority_postrun <- function(project,snapshot) {
   if (dir.exists(root)) stop("Incomplete priority variant directory")
   if (!dir.create(root,recursive=TRUE,showWarnings=FALSE))
     stop("Could not create priority variant directory")
-  somatic <- somatic_read_sidecar(project,snapshot)
+  somatic <- somatic_read_sidecar(project,snapshot, materialize = FALSE)
   peptide <- peptide_read(project)
   rows <- somatic_priority_construct(peptide$candidates,somatic,runs,
     project$config$somatic_priority)

@@ -64,8 +64,8 @@ neo_priorities <- function(project, analysis = NULL,
     wild_type_predictions = NULL, expression_unit = NULL) {
   method <- match.arg(method);vaf <- match.arg(vaf)
   snapshot <- read_runtime_snapshot(project)
-  raw <- input_evidence_read(project)
-  if (is.null(raw)) raw <- somatic_read_sidecar(project)$raw
+  raw <- input_evidence_open(project)
+  if (is.null(raw)) raw <- somatic_read_sidecar(project, materialize = FALSE)$raw
   graph <- external_graph(project)
   if (!is.null(analysis)) {
     external <- external_analysis_read(analysis,project)
@@ -78,7 +78,8 @@ neo_priorities <- function(project, analysis = NULL,
   wt <- if (is.null(wild_type_predictions)) NULL else external_read_predictions(wild_type_predictions)
   if (method=="neoantimon-paper-2020-v1" && !identical(expression_unit,"TPM"))
     stop("Paper scoring requires explicit expression_unit='TPM'; counts/FPKM cannot be silently substituted")
-  event_index <- stats::setNames(raw$event_evidence,vapply(raw$event_evidence,`[[`,"","event_id"))
+  events <- evidence_getter(raw, "event_evidence", "event_id")
+  on.exit(events$close(), add = TRUE)
   rows <- list()
   for (candidate in graph$candidates) {
     own <- Filter(function(p)identical(p$candidate_id,candidate$candidate_id),predictions)
@@ -88,7 +89,7 @@ neo_priorities <- function(project, analysis = NULL,
       if (length(origins)!=1L) stop("Priority origin identity is ambiguous")
       origin <- origins[[1L]]
       ids <- as.character(unlist(origin$source_event_ids))
-      ev <- event_index[intersect(ids,names(event_index))]
+      ev <- Filter(Negate(is.null), stats::setNames(lapply(ids, events$get), ids))
       single <- if (length(ids)==1L && length(ev)==1L) ev[[1L]] else NULL
       dna <- single$tumor$vaf;rna <- single$rna$vaf
       a <- if(vaf=="dna") dna else rna

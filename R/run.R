@@ -63,6 +63,8 @@ default_runtime_adapter <- function(project) {
         prediction_stage_run(project, prediction_input, snapshot$events, retain = FALSE))
     })
     rm(reference)
+    peptide <- list(schema_version = peptide$schema_version, candidates = peptide$candidates, origins = peptide$origins,
+      peptides = lapply(peptide$peptides, function(p) p[c("peptide_id", "provenance", "provenance_occurrences")]))
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
@@ -145,6 +147,8 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       function(table, rows) run_progress(progress_path, "result_validation", "UPDATE",
         started, list(table = table, rows = rows)))
     validate_runtime_manifest(snapshot, project, manifest)
+    evidence_cp <- input_evidence_checkpoint(manifest)
+    if (!is.null(evidence_cp)) verify_checkpoint_outputs(evidence_cp, project$path)
     event_cp <- Filter(function(x) identical(x$step_id, "event_import"),
       manifest$checkpoints)
     if (length(event_cp)) {
@@ -204,7 +208,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       verify_checkpoint_outputs(prediction_cp, project$path)
     }
     if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
-      somatic_read_sidecar(project,snapshot)
+      somatic_read_sidecar(project,snapshot, materialize = FALSE)
     if (project$fixture_kind=="real" && !is.null(project$config$somatic_evidence))
       somatic_priority_read(project,snapshot,allow_original=TRUE)
   }, path = progress_path)

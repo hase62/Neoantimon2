@@ -138,7 +138,7 @@ somatic_priority_scalar <- function(x) if (is.null(x) || !length(x)) NULL else x
 somatic_origin_priority_summary <- function(path,technical_status,event_index,
                                             expression_index,policy) {
   ids <- unlist(path$somatic_event_ids,use.names=FALSE)
-  events <- event_index[ids]
+  events <- if (is.function(event_index)) stats::setNames(lapply(ids, event_index), ids) else event_index[ids]
   if (any(vapply(events,is.null,TRUE))) stop("Priority origin event evidence missing")
   event_summaries <- lapply(events,function(e) list(event_id=e$event_id,
     evidence_id=e$evidence_id,rna_status=e$rna$status,
@@ -198,10 +198,10 @@ somatic_select_priority_origin <- function(summaries) {
   eligible[[ix[[1L]]]]
 }
 
-somatic_candidate_modifiers <- function(candidate,link,eligibility,raw,policy) {
-  event_index <- stats::setNames(raw$event_evidence,vapply(raw$event_evidence,`[[`,"","event_id"))
-  expression_index <- stats::setNames(raw$expression_evidence,
-    vapply(raw$expression_evidence,`[[`,"","evidence_id"))
+somatic_candidate_modifiers <- function(candidate,link,eligibility,raw,policy,
+    event_index = stats::setNames(raw$event_evidence, vapply(raw$event_evidence,`[[`,"","event_id")),
+    expression_index = stats::setNames(raw$expression_evidence,
+      vapply(raw$expression_evidence,`[[`,"","evidence_id"))) {
   eligibility_index <- stats::setNames(eligibility$origin_results,
     vapply(eligibility$origin_results,`[[`,"","origin_id"))
   summaries <- lapply(link$origin_paths,function(path) {
@@ -253,12 +253,31 @@ somatic_grade_candidate <- function(candidate,eligibility,primary,band,modifiers
 
 somatic_priority_construct <- function(candidates,somatic,runs,policy) {
   raw <- somatic$raw
-  links <- stats::setNames(raw$candidate_links,vapply(raw$candidate_links,`[[`,"","candidate_id"))
-  elig <- stats::setNames(somatic$eligibility$candidate_eligibility,
-    vapply(somatic$eligibility$candidate_eligibility,`[[`,"","candidate_id"))
+  links <- evidence_getter(raw, "candidate_links", "candidate_id")
+  eligible <- evidence_getter(somatic$eligibility, "candidate_eligibility", "candidate_id")
+  events <- evidence_getter(raw, "event_evidence", "event_id",
+    c("event_id", "evidence_id", "tumor", "normal", "rna", "ccf", "purity", "cn", "loh"))
+  on.exit({ links$close(); eligible$close(); events$close() }, add = TRUE)
+  expression <- stats::setNames(raw$expression_evidence,
+    vapply(raw$expression_evidence,`[[`,"","evidence_id"))
+  prediction_rows <- lapply(runs, function(run) {
+    groups <- function(rows) {
+      keys <- vapply(rows, function(r) if (is.null(r$candidate_id)) "shared-status" else r$candidate_id, "")
+      external_group_index(keys)
+    }
+    list(evidence = groups(run$evidence), statuses = groups(run$statuses))
+  })
   rows <- lapply(candidates,function(candidate) {
     id <- candidate$candidate_id
-    primary <- somatic_select_primary(candidate,runs,policy)
+    link <- links$get(id)
+    assessment <- eligible$get(id)
+    local_runs <- Map(function(run, index) {
+      run$evidence <- run$evidence[external_index_get(index$evidence, id)]
+      statuses <- sort(c(external_index_get(index$statuses, id), external_index_get(index$statuses, "shared-status")))
+      run$statuses <- run$statuses[statuses]
+      run
+    }, runs, prediction_rows)
+    primary <- somatic_select_primary(candidate,local_runs,policy)
     rank <- if (is.null(primary$selected)) NULL else primary$selected$percentile_rank
     band <- somatic_pmhc_band(rank,candidate$hla_class,policy)
     if (length(band$comparisons)) for (name in names(band$comparisons)) {
@@ -268,14 +287,14 @@ somatic_priority_construct <- function(candidates,somatic,runs,policy) {
       band$comparisons[[name]]$model_version <- primary$selected$model_version
       band$comparisons[[name]]$run_id <- primary$selected$run_id
     }
-    modifiers <- somatic_candidate_modifiers(candidate,links[[id]],elig[[id]],raw,policy)
-    grade <- somatic_grade_candidate(candidate,elig[[id]],primary,band,modifiers,policy)
-    secondary <- somatic_secondary_predictions(candidate,runs,primary,policy)
+    modifiers <- somatic_candidate_modifiers(candidate,link,assessment,raw,policy,events$get,expression)
+    grade <- somatic_grade_candidate(candidate,assessment,primary,band,modifiers,policy)
+    secondary <- somatic_secondary_predictions(candidate,local_runs,primary,policy)
     result <- candidate
     result[names(modifiers)] <- modifiers
     updates <- list(final_grade=grade$grade,grade_status=grade$status,
-      grade_reason_codes=grade$reasons,technical_eligibility=elig[[id]]$eligibility_status,
-      technical_reason_records=elig[[id]]$reason_records,
+      grade_reason_codes=grade$reasons,technical_eligibility=assessment$eligibility_status,
+      technical_reason_records=assessment$reason_records,
       primary_prediction_status=primary$status,primary_selection=primary$selection,
       primary_prediction=primary$selected,primary_applicable_rows=primary$applicable_rows,
       primary_status_records=primary$statuses,primary_predictor=primary$selection$provider,

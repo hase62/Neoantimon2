@@ -139,6 +139,9 @@ For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standar
 For constrained memory, see [WGS memory and storage](docs/user/standard-workflow.md#wgs-memory-and-storage)
 for streamed export annotations and Origin reports, the projected CLI reopen,
 the planning budget, and disk requirements.
+Post-Prediction Evidence is stored and validated in parts. See
+[WGS Evidence recovery and acceptance](docs/user/standard-workflow.md#wgs-evidence-recovery-and-acceptance)
+for legacy results, report recovery and memory-limited acceptance.
 For large runs, the [compressed TSV report](docs/user/standard-workflow.md#store-the-standard-report-as-compressed-tsv) is available through the YAML.
 The original VCF stays bound to the run and the source ledger records each decision.
 Set the [peptide Class scope](docs/user/standard-workflow.md#choose-the-peptide-classes)

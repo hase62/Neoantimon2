@@ -401,8 +401,7 @@ finish_workflow <- function(project, snapshot,
   generate <- action %in% c("run", "resume-report")
   large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
-    workflow_stage("cli_report_input_evidence", internal("input_evidence_read")(project,
-      c("event_evidence", "expression_evidence", "vcf_sources")))
+    workflow_stage("cli_report_input_evidence", internal("input_evidence_open")(project))
   native <- NULL
   generated <- NULL
   if (generate && !dir.exists(report_path)) {
