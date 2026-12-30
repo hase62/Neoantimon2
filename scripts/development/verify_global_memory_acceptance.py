@@ -9,6 +9,20 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+REPORT_TABLES = {
+    "events", "event_summary", "event_best_by_channel", "peptide_summary", "pmhc_candidates",
+    "pmhc_predictions", "origins", "candidate_origin_links", "origin_event_links",
+    "candidate_peptide_links", "molecular_event_evidence", "expression_evidence",
+    "source_observations", "long_read_observations", "native_run_statuses",
+    "snv_prediction_pairs", "source_hypotheses",
+}
+EXPORT_FILES = {
+    "annotations.json", "peptides.tsv", "pmhc_queries.tsv", "candidates.tsv", "origins.tsv",
+    "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv",
+    "candidate_origin_links.tsv",
+}
+
+
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -158,10 +172,8 @@ def verify(scope, evidence, container_state=None):
             report["source_manifest"]["sha256"] == export["source_manifest_sha256"] == manifest_sha,
             "Report and export do not bind the verified project")
     report_files = inventory(work / "report", report["tables"],
-                             {"events.tsv.gz", "origins.tsv.gz", "pmhc_predictions.tsv.gz",
-                              "molecular_event_evidence.tsv.gz", "snv_prediction_pairs.tsv.gz"})
-    export_files = inventory(export_dir, export["files"],
-                             {"annotations.json", "candidates.tsv", "events.tsv", "origins.tsv", "pmhc_queries.tsv"})
+                             {f"{name}.tsv.gz" for name in REPORT_TABLES})
+    export_files = inventory(export_dir, export["files"], EXPORT_FILES)
     obs = workflow_records(work)
 
     def latest(name):
