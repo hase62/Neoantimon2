@@ -115,11 +115,11 @@ germline_phase_blocks <- function(fmt, input, contig, line) {
 
 germline_phase_closure <- function(project, inputs, reference, plan, somatic) {
   records <- new.env(hash = TRUE, parent = emptyenv())
-  seeds <- character()
+  seeds <- new.env(hash = TRUE, parent = emptyenv())
   add <- function(marker, blocks, seed) {
     if (!length(blocks)) return()
     records[[marker]] <- union(records[[marker]], blocks)
-    if (seed) seeds <<- c(seeds, marker)
+    if (seed) seeds[[marker]] <- TRUE
   }
   for (row in somatic) {
     if (is.null(row$contig) || is.null(row$pos) || is.null(row$ref) || is.null(row$alt)) next
@@ -129,23 +129,29 @@ germline_phase_closure <- function(project, inputs, reference, plan, somatic) {
         add(marker, germline_phase_blocks(phase_format(source), source$input_id,
           row$contig, source$line), TRUE)
   }
+  tick <- run_progress_tick(project, "germline_phase_discovery")
+  observed <- 0
   for (input in inputs) {
     event_parse_vcf(project, input, reference, collect_marker = function(normalized, blocks, overlap) {
       marker <- with(normalized, germline_phase_marker(contig, pos, ref, alt))
       add(marker, blocks, overlap || with(normalized, germline_plan_overlaps(plan, contig, pos, end)))
+      observed <<- observed + 1
+      tick(observed, list(marker_observations = observed, input_id = input$input_id))
     }, discovery_plan = plan)
   }
+  seed_keys <- ls(seeds, all.names = TRUE, sorted = FALSE)
+  seeds <- NULL
 
   # Traverse the bipartite graph once. Every marker sharing a selected block
   # is retained, including conflicting assertions and transitive bridges.
   by_marker <- as.list(records, all.names = TRUE)
-  by_marker <- by_marker[lengths(by_marker) > 1L | names(by_marker) %in% seeds]
+  by_marker <- by_marker[lengths(by_marker) > 1L | names(by_marker) %in% seed_keys]
   seen_markers <- new.env(hash = TRUE, parent = emptyenv())
   if (!length(by_marker)) return(seen_markers)
   blocks <- unlist(by_marker, use.names = FALSE)
   by_block <- split(rep(names(by_marker), lengths(by_marker)), blocks)
   seen_blocks <- new.env(hash = TRUE, parent = emptyenv())
-  frontier <- unique(seeds)
+  frontier <- seed_keys
   while (length(frontier)) {
     for (marker in frontier) seen_markers[[marker]] <- TRUE
     next_blocks <- unique(unlist(by_marker[frontier], use.names = FALSE))
