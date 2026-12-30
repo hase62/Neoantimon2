@@ -610,8 +610,11 @@ memory settings, fixture hashes, all four CLI exit codes, process-tree
 RSS, cgroup counters and observed workload sizes. The acceptance
 verifier requires at least 710,000 preflight and materialized phase Events,
 110,000 unique queries in a logical Class I allele batch and
-17,750,000 Evidence metric rows. The fixture uses mock predictors.
-A lower-memory synthetic control exercises the same runner with a smaller input.
+17,750,000 Evidence metric rows. The full fixture cycles synthetic coding
+templates across distinct loci to exercise repeated peptides and keep the
+Class I query load closer to the target. It preserves each locus and Origin.
+The lower-memory fixture also runs mock Class II prediction. Both use
+deterministic mock predictors in the end-to-end measurement.
 
 The proposed full fixture is for independent 32 GiB acceptance. Completion
 at that scale and patient WGS memory requirements remain open. Compare

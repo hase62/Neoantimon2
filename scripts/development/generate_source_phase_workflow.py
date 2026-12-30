@@ -36,8 +36,10 @@ def main():
                         help="replace every Nth simulated somatic SNV with a frameshift insertion")
     parser.add_argument("--wt-control-every", type=int, default=0,
                         help="leave every Nth transcript free of germline variants for evaluable SNV WT pairs")
+    parser.add_argument("--sequence-templates", type=int, default=0,
+                        help="cycle this many synthetic coding templates across distinct loci")
     args = parser.parse_args()
-    if min(args.loci, args.indel_every, args.wt_control_every) < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
+    if min(args.loci, args.indel_every, args.wt_control_every, args.sequence_templates) < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
         parser.error("loci must be nonnegative and isoforms and phase block size must be positive")
     if not 0 <= args.germline_per_locus <= 24 or not 0 <= args.fusions <= max(0, args.loci - 1):
         parser.error("specify 0–24 germline variants per locus and fewer fusions than loci")
@@ -52,8 +54,16 @@ def main():
     annotation = []
     transcripts = []
     proteins = []
+    templates = []
+
+    def template_number(locus):
+        return (locus - 1) % args.sequence_templates + 1 if args.sequence_templates else locus
+
     for i in range(args.loci):
-        amino = list("M" + "".join(randomizer.choices(sorted(CODONS), k=28)))
+        template = template_number(i + 1)
+        if template > len(templates):
+            templates.append("M" + "".join(randomizer.choices(sorted(CODONS), k=28)))
+        amino = list(templates[template - 1])
         amino[3], amino[13] = "A", "E"
         nt = "".join(CODONS[aa] for aa in amino) + "TAA"
         spacer = "A" * 18
@@ -97,10 +107,11 @@ def main():
         with path.open("w") as f:
             f.write(header)
             for i, (normal, tumor) in enumerate(records, 1):
-                if name != "tumor" and args.wt_control_every and i % args.wt_control_every == 0:
+                template = template_number(i)
+                if name != "tumor" and args.wt_control_every and template % args.wt_control_every == 0:
                     continue
                 pos, ref, alt = (tumor, "A", "T") if name == "tumor" else (normal, "T", "C")
-                if name == "tumor" and args.indel_every and i % args.indel_every == 0:
+                if name == "tumor" and args.indel_every and template % args.indel_every == 0:
                     alt = ref + "T"
                 genotype = "1|0" if name == "normal-b" else "0|1"
                 width = args.normal_b_phase_block_size if name == "normal-b" else args.phase_block_size

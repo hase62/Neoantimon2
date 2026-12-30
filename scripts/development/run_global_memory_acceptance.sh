@@ -13,8 +13,8 @@ output=$2
 case "$output" in /*) ;; *) exit 64 ;; esac
 case "$output/" in "$root/"*) exit 64 ;; esac
 case "$mode" in
-    full) limit=32768; loci=31200; germline=24; fusions=600 ;;
-    control) limit=12288; loci=120; germline=6; fusions=6 ;;
+    full) limit=32768; loci=31200; germline=24; fusions=600; templates=2200 ;;
+    control) limit=12288; loci=120; germline=6; fusions=6; templates=0 ;;
     *) exit 64 ;;
 esac
 mkdir "$output"
@@ -75,9 +75,11 @@ mkdir "$TMPDIR"
 "$output/package-source/scripts/neoantimon2" bootstrap > "$output/bootstrap.log" 2>&1
 printf '%s\n' "$NEO_FIXED_HEAD" > "$NEO_WORKFLOW_R_LIB/Neoantimon2/setup/workflow-source.txt"
 Rscript --vanilla -e 'cat(R.version.string, "\n"); print(sessionInfo())' > "$output/r-environment.log"
+set --
+if [ "$mode" = control ]; then set -- --class-ii; fi
 python3 "$scripts/generate_source_phase_workflow.py" "$root" "$output/fixture" \
     --loci "$loci" --seed 291201 --isoforms 3 --phase-block-size 8 --normal-b-phase-block-size 7 \
-    --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --wt-control-every 8 --class-ii
+    --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --wt-control-every 8 --sequence-templates "$templates" "$@"
 find "$output/fixture" -type f -exec sha256sum {} + > "$output/fixture.sha256"
 status=0
 python3 "$scripts/measure_wgs_memory.py" --work "$output/fixture/candidate" --temp "$TMPDIR" \
