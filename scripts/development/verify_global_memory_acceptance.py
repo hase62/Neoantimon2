@@ -83,8 +83,9 @@ def command_measurements(evidence):
 
 def workflow_records(work):
     observations = {}
-    for path in (work / "project/intermediate").glob("progress-*.jsonl"):
-        pid = int(path.stem.removeprefix("progress-"))
+    paths = list((work / "project/intermediate").glob("progress-*.jsonl")) + list(work.glob("cli-progress-*.jsonl"))
+    for path in paths:
+        pid = int(path.stem.rsplit("-", 1)[1])
         with path.open(encoding="utf-8") as stream:
             for line in stream:
                 row = json.loads(line)
@@ -141,11 +142,16 @@ def verify(scope, evidence, container_state=None):
             any(pid == reopen_pid for pid, _ in obs["result_validation"]), "Missing result validation step")
     for name in ("phase_assertion_generation", "reconstruction", "translation", "peptide",
                  "peptide_self_search", "source_validation", "prediction_physical_plan",
-                 "source_evidence_batches", "result_interoperability_export"):
+                 "source_evidence_batches", "result_interoperability_export", "cli_reporting"):
         require(any(pid == run_pid and row["rss_kib"] > 0 and
                     row["elapsed_sec"] >= 0 and row["cpu_sec"] >= 0 and
                     set(row["process_io"]) >= {"read_bytes", "write_bytes"}
                     for pid, row in obs[name]), f"Missing stage measurement: {name}")
+    for name in ("cli_reopen_snapshot", "cli_saved_prediction_projection", "cli_report_validation"):
+        require(any(pid == reopen_pid and row["rss_kib"] > 0 and
+                    row["elapsed_sec"] >= 0 and row["cpu_sec"] >= 0 and
+                    set(row["process_io"]) >= {"read_bytes", "write_bytes"}
+                    for pid, row in obs[name]), f"Missing independent reopen measurement: {name}")
     summary = dict(scope=scope, core_sha=core, predictor="deterministic mock", report_files=report_files,
                    export_payload_files=export_files,
                    preflight_events=states["preflight"]["event_count"],

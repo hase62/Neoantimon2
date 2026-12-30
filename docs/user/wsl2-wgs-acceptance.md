@@ -62,7 +62,7 @@ git -C "$CHECKOUT" checkout --detach "$NEO_FIXED_HEAD"
 
 docker --context "$NEO_WSL_DOCKER_CONTEXT" info --format '{{.OperatingSystem}} {{.CgroupVersion}} {{.MemTotal}}'
 docker --context "$NEO_WSL_DOCKER_CONTEXT" build \
-  -t neo-wgs-acceptance -f "$CHECKOUT/scripts/development/wgs-acceptance.Dockerfile" "$CHECKOUT"
+  -t neo-wgs-acceptance - < "$CHECKOUT/scripts/development/wgs-acceptance.Dockerfile"
 export NEO_ACCEPT_IMAGE="$(docker --context "$NEO_WSL_DOCKER_CONTEXT" image inspect --format '{{.Id}}' neo-wgs-acceptance)"
 docker --context "$NEO_WSL_DOCKER_CONTEXT" run --rm --network none \
   "$NEO_ACCEPT_IMAGE" dpkg-query -W > "$(dirname "$OUTPUT")/dependency-versions.tsv"
@@ -102,24 +102,61 @@ four CLI stages using the immutable image from the trial. If the old
 product exhausts the 32 GiB cgroup, keep its failure evidence and use a
 larger independent memory limit for the baseline, or compare the
 verified completed checkpoints and report the comparison as partial.
-Run all comparators outside the timed CLI trial.
+Run all comparators outside the timed CLI trial. To reproduce the baseline
+against the same fixture, set the approved baseline memory value after
+checking Linux's available RAM. The example below takes the baseline from
+the public commit used for this PR. The original fixture and prediction
+settings are reused.
 
 ```sh
-FIXTURE="$OUTPUT/full-32g/fixture"
-COMPARE="$OUTPUT/comparison"
-mkdir "$COMPARE"
-# Run these in Linux with the verified packages and both completed outputs.
-export NEO_WORKFLOW_R_LIB="$OUTPUT/full-32g/library-$NEO_FIXED_HEAD"
-Rscript "$CHECKOUT/scripts/development/compare_wgs_checkpoints.R" \
-  "$FIXTURE/baseline/project" "$FIXTURE/candidate/project" > "$COMPARE/checkpoints.json"
-python3 "$CHECKOUT/scripts/development/compare_wgs_report_records.py" \
-  "$FIXTURE/baseline/report" "$FIXTURE/baseline/project" \
-  "$FIXTURE/candidate/report" "$FIXTURE/candidate/project" --scratch "$COMPARE" \
-  > "$COMPARE/report-records.json"
+BASE_SHA=c3d9a8b05b9da459cca41a5539a03c8b7261b104
+BASE_CHECKOUT="$HOME/neo-wgs-baseline"
+BASE_MEM=32g
+git clone https://github.com/hase62/Neoantimon2.git "$BASE_CHECKOUT"
+git -C "$BASE_CHECKOUT" checkout --detach "$BASE_SHA"
+
+docker --context "$NEO_WSL_DOCKER_CONTEXT" run --network none \
+  --cpus 1 --memory "$BASE_MEM" --memory-swap "$BASE_MEM" --cgroupns host \
+  --user "$(id -u):$(id -g)" --env "BASE_SHA=$BASE_SHA" \
+  --mount "type=bind,source=$BASE_CHECKOUT,target=/baseline,readonly" \
+  --mount "type=bind,source=$CHECKOUT,target=/core,readonly" \
+  --mount "type=bind,source=$OUTPUT,target=/results" "$NEO_ACCEPT_IMAGE" sh -ec '
+    test "$(git -C /baseline rev-parse HEAD)" = "$BASE_SHA"
+    mkdir /results/baseline-source /results/baseline-tmp
+    git -C /baseline archive "$BASE_SHA" | tar -xf - -C /results/baseline-source
+    export TMPDIR=/results/baseline-tmp
+    export NEO_WORKFLOW_R_LIB=/results/baseline-library
+    /results/baseline-source/scripts/neoantimon2 bootstrap
+    printf "%s\n" "$BASE_SHA" > "$NEO_WORKFLOW_R_LIB/Neoantimon2/setup/workflow-source.txt"
+    config=/results/full-32g/fixture/baseline.json
+    sh /core/scripts/development/run_wgs_acceptance.sh "$config" /results/baseline-steps
+  '
 ```
 
-Run the comparisons inside a container with the same fixture mount layout
-when manifest paths refer to the internal container paths. The typed
+Keep the original receipt and results. The comparison uses the mounted
+paths that the manifests record. Select a new comparison directory for each
+attempt.
+
+```sh
+docker --context "$NEO_WSL_DOCKER_CONTEXT" run --network none \
+  --user "$(id -u):$(id -g)" --env "NEO_FIXED_HEAD=$NEO_FIXED_HEAD" \
+  --mount "type=bind,source=$CHECKOUT,target=/core,readonly" \
+  --mount "type=bind,source=$OUTPUT,target=/results" "$NEO_ACCEPT_IMAGE" sh -ec '
+    fixture=/results/full-32g/fixture
+    compare=/results/comparison
+    mkdir "$compare"
+    export TMPDIR="$compare"
+    export NEO_WORKFLOW_R_LIB="/results/full-32g/library-$NEO_FIXED_HEAD"
+    Rscript /core/scripts/development/compare_wgs_checkpoints.R \
+      "$fixture/baseline/project" "$fixture/candidate/project" > "$compare/checkpoints.json"
+    python3 /core/scripts/development/compare_wgs_report_records.py \
+      "$fixture/baseline/report" "$fixture/baseline/project" \
+      "$fixture/candidate/report" "$fixture/candidate/project" --scratch "$compare" \
+      > "$compare/report-records.json"
+  '
+```
+
+The typed
 checkpoint comparator verifies hashes and compares ordered records and RDS
 fields. The all-record report comparator verifies both inventories and
 uses SQLite to compare every table. Different physical NetMHCpan batches
