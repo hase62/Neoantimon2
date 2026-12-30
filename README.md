@@ -138,7 +138,10 @@ for single-project runs. Shared junctions retain observations from each caller.
 For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).
 For constrained memory, see [WGS memory and storage](docs/user/standard-workflow.md#wgs-memory-and-storage)
 for streamed export annotations and Origin reports, the projected CLI reopen,
-the planning budget, and disk requirements.
+the planning budget, and disk requirements. See the
+[WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
+for streamed run identity, physical NetMHCpan batches, retry and the
+remaining full-scale Linux acceptance.
 Post-Prediction Evidence is stored and validated in parts. See
 [WGS Evidence recovery and acceptance](docs/user/standard-workflow.md#wgs-evidence-recovery-and-acceptance)
 for legacy results, report recovery and memory-limited acceptance.

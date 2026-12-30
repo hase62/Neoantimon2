@@ -12,7 +12,7 @@ predictor_model_identity <- function(path) {
 predictor_run_identity <- function(prepared, options = list()) {
   predictor_options_validate(prepared$provider,prepared$task,options)
   cap <- prepared$capability
-  inputs <- lapply(prepared$candidates, function(x) list(candidate_id=x$candidate_id,
+  inputs <- canonical_projection(prepared$candidates, function(x) list(candidate_id=x$candidate_id,
     peptide_id=x$sample_peptide_id, sequence=x$ligand_sequence, presenter=x$mhc_key,
     analysis_context=x$analysis_context, sample_id=x$sample_id))
   identity <- list(candidates=inputs, provider=prepared$provider,
@@ -22,7 +22,7 @@ predictor_run_identity <- function(prepared, options = list()) {
     adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(), options=options)
   if (!is.null(prepared$snv_pairs)) identity$snv_pairs <- prepared$snv_pairs
-  paste0("predictor-run-", infra_hash(identity))
+  paste0("predictor-run-", infra_stream_hash(identity))
 }
 
 predictor_options_validate <- function(provider, task, options) {
@@ -75,13 +75,14 @@ predictor_output_record <- function(project, run_id) {
 predictor_fingerprints <- function(project, prepared, options,
                                    peptide_artifact = peptide_stage_output(project)) checkpoint_fingerprints(
   inputs=c(list(peptide_artifact=peptide_artifact,
-    candidates=lapply(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
+    candidates=canonical_projection(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
     if (!is.null(prepared$snv_pairs)) list(snv_pairs=prepared$snv_pairs)),
   config=list(provider=prepared$provider, task=prepared$task, options=options,
     adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version()),
   dependencies=list(capability=prepared$capability[c("availability_status","predictor_version",
-    "model_version","model_identity","executable_checksum")]))
+    "model_version","model_identity","executable_checksum")]),
+  hash = infra_stream_hash)
 
 predictor_read_run <- function(artifact_root, run_id) {
   target <- file.path(artifact_root,run_id)
@@ -112,12 +113,16 @@ predictor_read_run <- function(artifact_root, run_id) {
 predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw = NULL,
                           previous = NULL, evidence_root = file.path("intermediate", "prediction_runs"),
                           run_id = predictor_run_identity(prepared, options),
-                          progress = function(stage, code, detail = list()) force(code)) {
+                          progress = function(stage, code, detail = list()) force(code),
+                          resume_batches = FALSE) {
   predictor_options_validate(prepared$provider,prepared$task,options)
   if (!is.null(previous)) {
+    same_options <- function(x) {
+      x$retry_token <- NULL
+      if (length(x)) x else list()
+    }
     if (!identical(previous$run_id, predictor_run_identity(prepared, previous$options)) ||
-        !identical(options[names(options) != "retry_token"],
-          previous$options[names(previous$options) != "retry_token"]))
+        !identical(same_options(options), same_options(previous$options)))
       stop("Prediction retry identity mismatch")
     previous$result <- predictor_read_run(previous$root, previous$run_id)
     previous$path <- file.path(previous$root, previous$run_id)
@@ -126,9 +131,26 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   stored <- file.path(target,"result.rds")
   if (file.exists(stored)) return(predictor_read_run(artifact_root,run_id))
   dir.create(artifact_root,recursive=TRUE,showWarnings=FALSE)
-  temp <- tempfile("predictor-",tmpdir=artifact_root)
-  dir.create(temp)
-  on.exit(if (dir.exists(temp)) unlink(temp,recursive=TRUE),add=TRUE)
+  limit <- if (!is.null(previous)) previous$result$physical_batch_limit else
+    predictor_batch_limit(prepared, fixture_raw)
+  # Only the standard pipeline writer lock can own a resumable directory.
+  pending <- file.path(dirname(artifact_root), paste0(".", run_id, ".batches"))
+  resume <- resume_batches && (dir.exists(pending) ||
+    (!is.null(limit) && any(lengths(prepared$batches) > limit)))
+  temp <- if (resume) pending else tempfile("predictor-", tmpdir = artifact_root)
+  if (resume && !identical(resolve_path(temp), temp)) stop("Unsafe pending prediction path")
+  if (!dir.exists(temp) && !dir.create(temp, mode = "0700")) stop("Cannot create predictor staging directory")
+  if (!resume) on.exit(if (dir.exists(temp)) unlink(temp,recursive=TRUE),add=TRUE)
+  if (resume) {
+    layout <- file.path(temp, "physical-layout.rds")
+    if (file.exists(layout)) {
+      saved <- readRDS(layout)
+      if (!identical(saved$run_id, run_id) || length(saved$limit) != 1L ||
+          !is.integer(saved$limit) || is.na(saved$limit) || saved$limit < 1L)
+        stop("Invalid pending predictor layout")
+      limit <- saved$limit
+    } else event_atomic_rds(list(run_id = run_id, limit = limit), layout)
+  }
   raw_files <- list(); raw_refs <- list(); artifacts <- list(); commands <- list()
   dtu_scratch <- NULL
   if (is.null(fixture_raw) && isTRUE(prepared$capability$available) &&
@@ -139,20 +161,33 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     if (!dir.create(dtu_scratch, mode = "0700")) stop("Cannot create DTU scratch directory")
     on.exit(unlink(dtu_scratch, recursive = TRUE), add = TRUE)
   }
-  for (allele in names(prepared$batches)) {
-    tag <- digest::digest(allele,algo="sha256",serialize=FALSE)
+  prepared <- predictor_physical_plan(prepared, limit)
+  total_queries <- sum(lengths(prepared$batches))
+  logical_queries <- lengths(prepared$batches)
+  if (!is.null(prepared$logical_alleles)) logical_queries <- tapply(logical_queries,
+    prepared$logical_alleles, sum)
+  counts <- list(provider = prepared$provider, task = prepared$task, logical_batches = length(logical_queries), max_logical_queries = max(c(0, logical_queries)),
+    physical_batches = length(prepared$batches), unique_queries = total_queries,
+    physical_query_limit = limit, memory_plan = wgs_memory_budget())
+  progress("prediction_physical_plan", TRUE, counts)
+  processed <- 0
+  for (batch in names(prepared$batches)) {
+    allele <- predictor_batch_allele(prepared, batch)
+    tag <- digest::digest(batch,algo="sha256",serialize=FALSE)
     batch_detail <- list(provider = prepared$provider, task = prepared$task, batch = tag,
-      unique_queries = length(prepared$batches[[allele]]))
+      unique_queries = length(prepared$batches[[batch]]),
+      queries_processed_before_batch = processed, queries_total = total_queries)
+    processed <- processed + batch_detail$unique_queries
     input_name <- paste0("input-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     raw_name <- paste0("raw-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     input_path <- file.path(temp,input_name); output_path <- file.path(temp,raw_name)
-    progress("prediction_input_write", writeLines(predictor_input(prepared,allele),
+    progress("prediction_input_write", writeLines(predictor_input(prepared,batch),
       input_path, useBytes=TRUE), batch_detail)
     execute_input <- if (is.null(dtu_scratch)) input_path else file.path(dtu_scratch, "peptides.txt")
     command <- predictor_command(prepared,allele,execute_input,output_path)
     # Only relative artifact names and a digest are stored; temp paths are
     # excluded from deterministic run identity and persisted command evidence.
-    commands[[allele]] <- list(executable=command$executable,
+    commands[[batch]] <- list(executable=command$executable,
       arguments=if (prepared$provider=="fixture") character() else
         if (prepared$provider=="mhcflurry") c("INPUT.csv","--out","OUTPUT.csv",
         if (isTRUE(options$affinity_only)) "--affinity-only" else character()) else
@@ -160,70 +195,105 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
           if (prepared$provider=="netmhciipan") c("-inptype","1") else character(),
           "-a",allele,"-BA"),
       input_file=input_name,input_sha256=digest::digest(file=input_path,algo="sha256",serialize=FALSE))
-    reused <- if (!is.null(previous)) predictor_reusable_batch(prepared, previous, allele)
+    if (!identical(batch, allele)) commands[[batch]]$logical_allele <- allele
+    receipt <- file.path(temp, paste0("verified-", tag, ".rds"))
+    if (resume && file.exists(receipt)) {
+      saved <- readRDS(receipt)
+      if (!identical(saved$run_id, run_id) || !identical(saved$batch, batch) ||
+          !identical(saved$command$input_sha256, commands[[batch]]$input_sha256))
+        stop("Pending prediction batch identity mismatch")
+      checked <- list(path = temp, run_id = run_id,
+        result = list(commands = stats::setNames(list(saved$command), batch),
+          raw_artifacts = saved$artifacts))
+      for (item in saved$artifacts) {
+        file <- file.path(temp, item$file)
+        if (!identical(basename(item$file), item$file) || !file.exists(file) ||
+            !identical(digest::digest(file=file,algo="sha256",serialize=FALSE), item$sha256))
+          stop("Pending prediction batch artifact integrity failure")
+      }
+      restored <- !is.null(predictor_reusable_batch(prepared, checked, batch))
+      if (restored) {
+        artifacts <- c(artifacts, saved$artifacts)
+        commands[[batch]]$exit_status <- 0L
+        commands[[batch]]$reused_after_interruption <- TRUE
+        raw_files[[batch]] <- raw_name
+        raw_refs[[batch]] <- file.path(evidence_root, run_id, raw_name)
+        next
+      }
+      unlink(receipt)
+    }
+    reused <- if (!is.null(previous)) predictor_reusable_batch(prepared, previous, batch)
     if (!is.null(reused)) {
-      if (!identical(commands[[allele]]$input_sha256, reused$command$input_sha256))
+      if (!identical(commands[[batch]]$input_sha256, reused$command$input_sha256))
         stop("Prediction retry batch input digest changed")
       for (item in reused$artifacts) {
         if (!file.copy(file.path(previous$path, item$file), file.path(temp, item$file)))
           stop("Cannot copy verified prediction batch artifact")
       }
       artifacts <- c(artifacts, reused$artifacts)
-      commands[[allele]]$exit_status <- 0L
-      commands[[allele]]$reused_from_run_id <- previous$run_id
-      raw_files[[allele]] <- raw_name
-      raw_refs[[allele]] <- file.path(evidence_root, run_id, raw_name)
+      commands[[batch]]$exit_status <- 0L
+      commands[[batch]]$reused_from_run_id <- previous$run_id
+      raw_files[[batch]] <- raw_name
+      raw_refs[[batch]] <- file.path(evidence_root, run_id, raw_name)
       next
     }
     if (!is.null(dtu_scratch) && !file.copy(input_path, execute_input, overwrite = TRUE))
       stop("Cannot stage DTU peptide input")
-    output <- NULL
-    if (!is.null(fixture_raw)) output <- fixture_raw[[allele]]
-    else if (prepared$provider=="fixture") output <- NULL
-    else if (prepared$capability$available) {
+    has_output <- FALSE
+    artifact_start <- length(artifacts)
+    record_artifact <- function(name, kind) {
+      record <- list(allele=allele, file=name, kind=kind,
+        sha256=digest::digest(file=file.path(temp,name),algo="sha256",serialize=FALSE))
+      if (!identical(batch, allele)) record$physical_batch <- batch
+      artifacts[[length(artifacts)+1L]] <<- record
+    }
+    if (!is.null(fixture_raw)) {
+      output <- fixture_raw[[allele]]
+      if (!is.null(output)) {
+        writeLines(output,output_path,useBytes=TRUE)
+        has_output <- TRUE
+      }
+    } else if (prepared$provider != "fixture" && prepared$capability$available) {
       args <- command$args
-      if (prepared$provider=="mhcflurry") {
+      flurry <- prepared$provider == "mhcflurry"
+      if (flurry) {
         if (isTRUE(options$affinity_only)) args <- c(args,"--affinity-only")
         if (!is.null(prepared$capability$model_identity))
           args <- c(args,"--models",shQuote(prepared$capability$model_identity$path))
       }
-      attempt <- progress("prediction_batch_execution", tryCatch({
-        environment <- if (is.null(dtu_scratch)) character() else paste0("TMPDIR=", dtu_scratch)
-        stdout <- suppressWarnings(system2(command$executable,args,stdout=TRUE,stderr=TRUE,
-          env=environment,timeout=if (is.null(options$timeout_seconds)) 600 else options$timeout_seconds))
-        list(log=paste(stdout,collapse="\n"),
-          exit_status=if (is.null(attr(stdout,"status"))) 0L else as.integer(attr(stdout,"status")))
-      },error=function(e) list(log=conditionMessage(e),exit_status=1L)), batch_detail)
       log_name <- paste0("execution-",tag,".txt")
-      writeLines(attempt$log,file.path(temp,log_name),useBytes=TRUE)
-      artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=log_name,kind="execution_log",
-        sha256=digest::digest(file=file.path(temp,log_name),algo="sha256",serialize=FALSE))
-      commands[[allele]]$exit_status <- attempt$exit_status
-      if (attempt$exit_status!=0L && file.exists(output_path))
-        artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=raw_name,
-          kind="partial_raw_output",sha256=digest::digest(file=output_path,
-            algo="sha256",serialize=FALSE))
-      if (attempt$exit_status==0L) output <- if (prepared$provider=="mhcflurry") {
-        if (file.exists(output_path)) paste(readLines(output_path,warn=FALSE),collapse="\n") else NULL
-      } else attempt$log
+      log_path <- file.path(temp,log_name)
+      file.create(log_path)
+      exit_status <- progress("prediction_batch_execution", tryCatch({
+        environment <- if (is.null(dtu_scratch)) character() else paste0("TMPDIR=", dtu_scratch)
+        as.integer(suppressWarnings(system2(command$executable,args,
+          stdout=if (flurry) log_path else output_path, stderr=log_path,
+          env=environment,timeout=if (is.null(options$timeout_seconds)) 600 else options$timeout_seconds)))
+      },error=function(e) {
+        cat(conditionMessage(e), "\n", file=log_path, append=TRUE)
+        1L
+      }), batch_detail)
+      record_artifact(log_name, "execution_log")
+      commands[[batch]]$exit_status <- exit_status
+      has_output <- exit_status == 0L && file.exists(output_path)
+      if (!has_output && isTRUE(file.size(output_path) > 0))
+        record_artifact(raw_name, "partial_raw_output")
     }
-    if (!is.null(output)) {
-      writeLines(output,output_path,useBytes=TRUE)
-      raw_files[[allele]] <- raw_name
-      artifacts[[length(artifacts)+1L]] <- list(allele=allele,file=raw_name,kind="raw_output",
-        sha256=digest::digest(file=output_path,algo="sha256",serialize=FALSE))
-      raw_refs[[allele]] <- file.path(evidence_root,run_id,raw_name)
+    if (has_output) {
+      raw_files[[batch]] <- raw_name
+      record_artifact(raw_name, "raw_output")
+      raw_refs[[batch]] <- file.path(evidence_root, run_id, raw_name)
+      if (resume) event_atomic_rds(list(run_id = run_id, batch = batch, command = commands[[batch]],
+        artifacts = artifacts[seq.int(artifact_start + 1L, length(artifacts))]), receipt)
     }
   }
-  # Normalize one already stored output at a time. Keep the raw bytes and
-  # matching order of the original HLA invocations, including retry reuse.
-  read_batch <- function(allele) {
-    file <- raw_files[[allele]]
-    if (!is.null(file)) paste(readLines(file.path(temp, file), warn = FALSE), collapse = "\n")
+  read_batch <- function(batch) {
+    file <- raw_files[[batch]]
+    if (!is.null(file)) file.path(temp, file)
   }
-  output <- attempt <- NULL
   normalized <- progress("prediction_normalize",
-    predictor_normalize(prepared, read_batch, run_id, raw_refs, prepared$capability$model_version),
+    predictor_normalize(prepared, read_batch, run_id, raw_refs, prepared$capability$model_version,
+      raw_paths = TRUE),
     function(x) list(evidence = length(x$evidence), statuses = length(x$statuses)))
   result <- c(list(run_id=run_id, provider=prepared$provider, task=prepared$task,
     predictor_version=prepared$capability$predictor_version,
@@ -232,6 +302,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     commands=commands, raw_artifacts=artifacts, adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(),
     options=options),normalized)
+  if (!is.null(limit)) result$physical_batch_limit <- limit
   if (!is.null(prepared$snv_pairs)) {
     result$snv_pairs <- progress("prediction_pair_evidence", snv_pair_evidence(prepared$snv_pairs, result))
     native <- function(id) is.null(id) || !startsWith(id, "snv-wt:")
@@ -317,7 +388,7 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
     checkpoint_update(project,step,"RUNNING",fp)
     tryCatch({
       result <- predictor_run(prepared,predictor_artifact_root(project),options,
-        run_id = run_id, progress = progress)
+        run_id = run_id, progress = progress, resume_batches = TRUE)
       progress("prediction_finalize", checkpoint_update(project,step,"COMPLETED",fp,
         output_records=list(predictor_output_record(project,run_id))),
         list(run_id = run_id, measurements = length(result$evidence), statuses = length(result$statuses)))
@@ -327,6 +398,7 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
       checkpoint_update(project,step,"FAILED",fp,error=list(code="PREDICTOR_ADAPTER_FAILED"))
       stop(e)
     })
+    rm(prepared)
   }
   out
 }

@@ -4,29 +4,30 @@ predictor_required_metrics <- function(provider, task) {
     c("BA_nM", "BA_rank", "presentation_score", "presentation_percentile")
 }
 
-predictor_reusable_batch <- function(prepared, previous, allele) {
-  command <- previous$result$commands[[allele]]
+predictor_reusable_batch <- function(prepared, previous, batch_id) {
+  command <- previous$result$commands[[batch_id]]
   if (is.null(command) || !identical(command$exit_status, 0L)) return(NULL)
-  artifacts <- Filter(function(row) identical(row$allele, allele), previous$result$raw_artifacts)
+  artifacts <- Filter(function(row)
+    identical(if (is.null(row$physical_batch)) row$allele else row$physical_batch, batch_id), previous$result$raw_artifacts)
   raw <- Filter(function(row) identical(row$kind, "raw_output"), artifacts)
   if (length(raw) != 1L) return(NULL)
-  payload <- paste(readLines(file.path(previous$path, raw[[1L]]$file), warn = FALSE),
-    collapse = "\n")
+  path <- file.path(previous$path, raw[[1L]]$file)
   batch <- prepared
   batch$statuses <- list()
-  batch$batches <- prepared$batches[allele]
-  keys <- vapply(batch$batches[[allele]], `[[`, "", "pair_key")
+  batch$batches <- prepared$batches[batch_id]
+  keys <- vapply(batch$batches[[batch_id]], `[[`, "", "pair_key")
   batch$reverse_map <- prepared$reverse_map[keys]
-  normalized <- predictor_normalize(batch, stats::setNames(list(payload), allele),
-    previous$result$run_id, stats::setNames(list(raw[[1L]]$file), allele),
-    prepared$capability$model_version)
+  normalized <- predictor_normalize(batch, stats::setNames(list(path), batch_id),
+    previous$result$run_id, stats::setNames(list(raw[[1L]]$file), batch_id),
+    prepared$capability$model_version, raw_paths = TRUE)
   if (length(normalized$statuses)) return(NULL)
   ids <- unique(vapply(unlist(batch$reverse_map, recursive = FALSE), `[[`, "", "candidate_id"))
   by_candidate <- split(vapply(normalized$evidence, `[[`, "", "metric"),
     vapply(normalized$evidence, `[[`, "", "candidate_id"))
+  by_candidate <- list2env(by_candidate, parent = emptyenv())
   required <- predictor_required_metrics(prepared$provider, prepared$task)
   if (!all(vapply(ids, function(id) all(required %in% by_candidate[[id]]), TRUE))) return(NULL)
-  list(payload = payload, artifacts = artifacts, command = command)
+  list(artifacts = artifacts, command = command)
 }
 
 prediction_retry_token <- function(token) {

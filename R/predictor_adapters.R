@@ -50,10 +50,10 @@ predictor_input <- function(prepared, allele) {
   if (is.null(queries) || !length(queries)) stop("Unknown predictor batch")
   if (prepared$provider == "mhcflurry") {
     # MHCflurry accepts an allele/peptide CSV and returns those two columns.
-    return(paste(c("allele,peptide", vapply(queries, function(q)
-      paste(q$allele, q$peptide, sep = ","), "")), collapse = "\n"))
+    return(c("allele,peptide", vapply(queries, function(q)
+      paste(q$allele, q$peptide, sep = ","), "")))
   }
-  paste(vapply(queries, `[[`, "", "peptide"), collapse = "\n")
+  vapply(queries, `[[`, "", "peptide")
 }
 
 predictor_command <- function(prepared, allele, input_path, output_path = NULL) {
@@ -69,38 +69,51 @@ predictor_command <- function(prepared, allele, input_path, output_path = NULL) 
     output_path = output_path, allele = allele)
 }
 
-predictor_parse_text <- function(text, provider) {
+predictor_parse_text <- function(text, provider, path = FALSE, on_row = NULL) {
   if (provider == "mhcflurry") {
-    parsed <- tryCatch(utils::read.csv(text = text, check.names = FALSE,
+    parsed <- tryCatch(if (path) utils::read.csv(file = text, check.names = FALSE,
+      stringsAsFactors = FALSE) else utils::read.csv(text = text, check.names = FALSE,
       stringsAsFactors = FALSE), error = function(e) NULL)
     if (is.null(parsed) || !all(c("allele", "peptide") %in% names(parsed)))
       return(list(rows = list(), problems = list("malformed_header")))
     return(list(rows = lapply(seq_len(nrow(parsed)), function(i) as.list(parsed[i,,drop=FALSE])),
       problems = list()))
   }
-  lines <- strsplit(text, "\n", fixed = TRUE)[[1L]]
+  if (path) {
+    connection <- file(text, "rt")
+    on.exit(close(connection))
+  }
   header <- NULL; rows <- list(); problems <- list()
-  for (line in lines) {
-    line <- trimws(line)
-    if (!nzchar(line) || startsWith(line, "#") || grepl("^-{4,}$", line)) next
-    words <- strsplit(line, "[[:space:]]+")[[1L]]
-    if (length(words) >= 4L && words[[1L]] == "Pos" && words[[2L]] %in% c("HLA", "MHC") &&
-        words[[3L]] == "Peptide") { header <- words; next }
-    if (!grepl("^[0-9]+$", words[[1L]])) next
-    if (!is.null(header) && utils::tail(header,1L)=="BindLevel" &&
-        length(words)==length(header)+1L &&
-        words[[length(words)-1L]]=="<=" && words[[length(words)]] %in% c("SB","WB"))
-      words <- c(utils::head(words,-2L),paste(utils::tail(words,2L),collapse=" "))
-    if (is.null(header) || length(words) < length(header) - 1L ||
-        length(words) > length(header) || length(words) < 4L) {
-      problems[[length(problems)+1L]] <- "malformed_row"; next
+  row_number <- 0L
+  repeat {
+    lines <- if (path) readLines(connection, n = 4096L, warn = FALSE) else
+      strsplit(text, "\n", fixed = TRUE)[[1L]]
+    if (!length(lines)) break
+    for (line in lines) {
+      line <- trimws(line)
+      if (!nzchar(line) || startsWith(line, "#") || grepl("^-{4,}$", line)) next
+      words <- strsplit(line, "[[:space:]]+")[[1L]]
+      if (length(words) >= 4L && words[[1L]] == "Pos" && words[[2L]] %in% c("HLA", "MHC") &&
+          words[[3L]] == "Peptide") { header <- words; next }
+      if (!grepl("^[0-9]+$", words[[1L]])) next
+      if (!is.null(header) && utils::tail(header,1L)=="BindLevel" &&
+          length(words)==length(header)+1L &&
+          words[[length(words)-1L]]=="<=" && words[[length(words)]] %in% c("SB","WB"))
+        words <- c(utils::head(words,-2L),paste(utils::tail(words,2L),collapse=" "))
+      if (is.null(header) || length(words) < length(header) - 1L ||
+          length(words) > length(header) || length(words) < 4L) {
+        problems[[length(problems)+1L]] <- "malformed_row"; next
+      }
+      if (length(words) == length(header)-1L && utils::tail(header,1L) == "BindLevel")
+        words <- c(words, "NA")
+      if (length(words) != length(header)) {
+        problems[[length(problems)+1L]] <- "malformed_row"; next
+      }
+      row <- stats::setNames(as.list(words),header)
+      row_number <- row_number + 1L
+      if (is.null(on_row)) rows[[row_number]] <- row else on_row(row, row_number)
     }
-    if (length(words) == length(header)-1L && utils::tail(header,1L) == "BindLevel")
-      words <- c(words, "NA")
-    if (length(words) != length(header)) {
-      problems[[length(problems)+1L]] <- "malformed_row"; next
-    }
-    rows[[length(rows)+1L]] <- stats::setNames(as.list(words),header)
+    if (!path) break
   }
   if (is.null(header)) problems[[length(problems)+1L]] <- "malformed_header"
   list(rows = rows, problems = problems)
@@ -153,39 +166,41 @@ predictor_core <- function(row, candidate, provider, predictor_version, model_ve
     model_version = model_version, run_id = run_id, raw_offset = row$Of)
 }
 
-predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model_version = NULL) {
+predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model_version = NULL,
+                                raw_paths = FALSE) {
   provider <- prepared$provider; cap <- prepared$capability
   evidence <- list(); cores <- list(); statuses <- prepared$statuses
   reverse <- list2env(prepared$reverse_map, hash = TRUE, parent = emptyenv())
   seen <- new.env(hash = TRUE, parent = emptyenv())
   metrics_by_class <- lapply(c(I = "I", II = "II"), function(class)
     predictor_metric_specs(provider, class))
-  for (allele in names(prepared$batches)) {
-    raw <- if (is.function(raw_by_allele)) raw_by_allele(allele) else raw_by_allele[[allele]]
+  for (batch in names(prepared$batches)) {
+    allele <- predictor_batch_allele(prepared, batch)
+    raw <- if (is.function(raw_by_allele)) raw_by_allele(batch) else raw_by_allele[[batch]]
     if (is.null(raw)) {
-      for (q in prepared$batches[[allele]]) for (c in reverse[[q$pair_key]])
+      for (q in prepared$batches[[batch]]) for (c in reverse[[q$pair_key]])
         statuses[[length(statuses)+1L]] <- list(candidate_id=c$candidate_id, status="failed",
           reason="execution_failure", provider=provider, task=prepared$task)
       next
     }
-    parsed <- predictor_parse_text(raw, provider)
+    member <- if (!identical(allele, batch)) list2env(stats::setNames(
+      rep(list(TRUE), length(prepared$batches[[batch]])),
+      vapply(prepared$batches[[batch]], `[[`, "", "pair_key")), parent = emptyenv())
     batch_prefix <- predictor_pair_key(allele, "")
-    if (length(parsed$problems)) for (problem in parsed$problems)
-      statuses[[length(statuses)+1L]] <- list(candidate_id=NULL, status="failed",
-        reason=problem, provider=provider, task=prepared$task, batch_allele=allele)
-    for (row_number in seq_along(parsed$rows)) {
-      row <- parsed$rows[[row_number]]
+    status_base <- length(statuses)
+    add_row <- function(row, row_number) {
       a <- if (provider == "mhcflurry") row$allele else if (provider == "netmhcpan")
         if (is.null(row$HLA)) row$MHC else row$HLA else row$MHC
       sequence <- if (provider == "mhcflurry") row$peptide else row$Peptide
       pair <- predictor_pair_key(a, sequence)
       recorded <- isTRUE(seen[[pair]])
       group <- reverse[[pair]]
-      if (is.null(group) || !startsWith(pair, batch_prefix) || recorded) {
-        statuses[[length(statuses)+1L]] <- list(candidate_id=NULL, status="failed",
+      if (is.null(group) || !startsWith(pair, batch_prefix) ||
+          (!is.null(member) && !isTRUE(member[[pair]])) || recorded) {
+        statuses[[length(statuses)+1L]] <<- list(candidate_id=NULL, status="failed",
           reason=if (recorded) "duplicate_output_row" else "unmapped_output_row",
           provider=provider, task=prepared$task, batch_allele=allele)
-        next
+        return(invisible(NULL))
       }
       seen[[pair]] <- TRUE
       for (candidate in group) {
@@ -197,19 +212,19 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
           # typed evidence, regardless of the requested primary task.
           score <- suppressWarnings(as.numeric(row[[column]]))
           if (!length(score) || !is.finite(score)) {
-            statuses[[length(statuses)+1L]] <- list(candidate_id=candidate$candidate_id,
+            statuses[[length(statuses)+1L]] <<- list(candidate_id=candidate$candidate_id,
               status="failed",reason=if (row[[column]] %in% c("NA","NaN",""))
                 "metric_unavailable" else "malformed_score",provider=provider,
               task=spec$task,predictor_column=column)
             next
           }
           if (spec$unit == "percent" && (score < 0 || score > 100)) {
-            statuses[[length(statuses)+1L]] <- list(candidate_id=candidate$candidate_id,
+            statuses[[length(statuses)+1L]] <<- list(candidate_id=candidate$candidate_id,
               status="failed",reason="malformed_score",provider=provider,task=spec$task)
             next
           }
           emitted <- TRUE
-          evidence[[length(evidence)+1L]] <- list(run_id=run_id,
+          evidence[[length(evidence)+1L]] <<- list(run_id=run_id,
             analysis_context=candidate$analysis_context, sample_id=candidate$sample_id,
             peptide_id=candidate$sample_peptide_id,
             biological_peptide_ids=candidate$origin_ids,
@@ -221,22 +236,30 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
             metric=spec$metric, raw_score=score,
             percentile_rank=if (spec$unit == "percent") score else NULL,
             score_direction=spec$direction, unit=spec$unit, status="evaluated",
-            message=NULL, raw_output_ref=raw_refs[[allele]],
+            message=NULL, raw_output_ref=raw_refs[[batch]],
             raw_row_index=as.integer(row_number), predictor_column=column,
             adapter_version=predictor_adapter_version(),
             evidence_schema_version=predictor_evidence_schema_version())
         }
-        if (!emitted) statuses[[length(statuses)+1L]] <- list(candidate_id=candidate$candidate_id,
+        if (!emitted) statuses[[length(statuses)+1L]] <<- list(candidate_id=candidate$candidate_id,
           status="failed",reason="malformed_output",provider=provider,task=prepared$task)
         core <- predictor_core(row,candidate,provider,cap$predictor_version,model_version,run_id)
         if (!is.null(core)) {
-          core$raw_output_ref <- raw_refs[[allele]]
+          core$raw_output_ref <- raw_refs[[batch]]
           core$raw_row_index <- as.integer(row_number)
-          cores[[length(cores)+1L]] <- core
+          cores[[length(cores)+1L]] <<- core
         }
       }
     }
-    for (q in prepared$batches[[allele]]) if (!isTRUE(seen[[q$pair_key]]))
+    parsed <- predictor_parse_text(raw, provider, path = raw_paths,
+      on_row = if (provider != "mhcflurry") add_row)
+    for (i in seq_along(parsed$rows)) add_row(parsed$rows[[i]], i)
+    if (length(parsed$problems)) {
+      problems <- lapply(parsed$problems, function(problem) list(candidate_id=NULL, status="failed",
+        reason=problem, provider=provider, task=prepared$task, batch_allele=allele))
+      statuses <- append(statuses, problems, after = status_base)
+    }
+    for (q in prepared$batches[[batch]]) if (!isTRUE(seen[[q$pair_key]]))
       for (candidate in reverse[[q$pair_key]])
         statuses[[length(statuses)+1L]] <- list(candidate_id=candidate$candidate_id,
           status="failed",reason="missing_output_row",provider=provider,task=prepared$task)

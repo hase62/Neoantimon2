@@ -114,10 +114,13 @@ def main():
         while child.poll() is None:
             current_rss, processes = process_tree_rss(child.pid)
             rss = max(rss, current_rss)
-            work_peak = max(work_peak, directory_bytes(args.work))
-            temp_peak = max(temp_peak, directory_bytes(args.temp))
+            work_bytes = directory_bytes(args.work)
+            temp_bytes = directory_bytes(args.temp)
+            work_peak = max(work_peak, work_bytes)
+            temp_peak = max(temp_peak, temp_bytes)
             samples.write(json.dumps({"unix_seconds": time.time(), "tree_rss_bytes": current_rss,
-                "rss_by_pid": processes, "cgroup_bytes": memory_sample(group)}) + "\n")
+                "rss_by_pid": processes, "cgroup_bytes": memory_sample(group),
+                "work_allocated_bytes": work_bytes, "temp_allocated_bytes": temp_bytes}) + "\n")
             polls += 1
             time.sleep(1)
     final_work = directory_bytes(args.work)

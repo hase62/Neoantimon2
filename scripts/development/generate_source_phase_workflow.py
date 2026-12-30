@@ -32,8 +32,10 @@ def main():
     parser.add_argument("--germline-per-locus", type=int, default=0)
     parser.add_argument("--fusions", type=int, default=0)
     parser.add_argument("--class-ii", action="store_true")
+    parser.add_argument("--indel-every", type=int, default=0,
+                        help="replace every Nth simulated somatic SNV with a frameshift insertion")
     args = parser.parse_args()
-    if args.loci < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
+    if args.loci < 0 or args.indel_every < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
         parser.error("loci must be nonnegative and isoforms and phase block size must be positive")
     if not 0 <= args.germline_per_locus <= 24 or not 0 <= args.fusions <= max(0, args.loci - 1):
         parser.error("specify 0–24 germline variants per locus and fewer fusions than loci")
@@ -73,10 +75,13 @@ def main():
     sequence = "".join(genome_parts)
     if sequence:
         offset = genome.stat().st_size + len(">chrBench\n")
+        width = min(len(sequence), 60) if len(sequence) > 1_000_000 else len(sequence)
         with genome.open("a") as f:
-            f.write(f">chrBench\n{sequence}\n")
+            f.write(">chrBench\n")
+            for i in range(0, len(sequence), width):
+                f.write(sequence[i:i + width] + "\n")
         with (reference / "genome.fa.fai").open("a") as f:
-            f.write(f"chrBench\t{len(sequence)}\t{offset}\t{len(sequence)}\t{len(sequence) + 1}\n")
+            f.write(f"chrBench\t{len(sequence)}\t{offset}\t{width}\t{width + 1}\n")
         for name, block in (("annotation.gtf", annotation), ("transcripts.fa", transcripts),
                             ("coding.fa", transcripts), ("proteins.fa", proteins)):
             with (reference / name).open("a") as f:
@@ -91,6 +96,8 @@ def main():
             f.write(header)
             for i, (normal, tumor) in enumerate(records, 1):
                 pos, ref, alt = (tumor, "A", "T") if name == "tumor" else (normal, "T", "C")
+                if name == "tumor" and args.indel_every and i % args.indel_every == 0:
+                    alt = ref + "T"
                 genotype = "1|0" if name == "normal-b" else "0|1"
                 width = args.normal_b_phase_block_size if name == "normal-b" else args.phase_block_size
                 phase = 1 + (i - 1) // width

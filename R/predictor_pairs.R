@@ -1,20 +1,27 @@
 # A comparison query uses the existing predictor adapter. Its ID is never
 # materialized as a biological candidate.
 predictor_comparison_query <- function(candidate, sequence, id, origins) {
+  candidate <- candidate[c("analysis_context", "sample_id", "mhc_key", "hla_class",
+    "species", "hla_allele", "hla_alpha", "hla_beta")]
   candidate$candidate_id <- id
   candidate$sample_peptide_id <- id
   candidate$ligand_sequence <- sequence
-  candidate$peptide_sequence <- sequence
   candidate$origin_ids <- as.list(origins)
   candidate
+}
+
+predictor_somatic_snv_ids <- function(events) {
+  snvs <- vapply(events, function(e) identical(e$event_role, "somatic") &&
+    identical(e$event_type, "SNV"), TRUE)
+  vapply(events[snvs], `[[`, "", "event_id")
 }
 
 snv_pair_plan <- function(candidates, origins, events, task) {
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
   candidates <- Filter(function(c) c$hla_class == class, candidates)
   by_origin <- external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
-  somatic <- Filter(function(e) e$event_role == "somatic", events)
-  by_event <- external_value_index(vapply(somatic, `[[`, "", "event_id"), somatic)
+  snv_ids <- if (is.character(events)) events else predictor_somatic_snv_ids(events)
+  is_snv <- external_value_index(snv_ids, rep(list(TRUE), length(snv_ids)))
   query_templates <- new.env(hash = TRUE, parent = emptyenv())
   pairs <- list()
   for (candidate in candidates) for (oid in unlist(candidate$origin_ids)) {
@@ -22,7 +29,7 @@ snv_pair_plan <- function(candidates, origins, events, task) {
     ids <- unlist(origin$phase_causal_event_ids)
     if (!length(ids)) ids <- unlist(origin$source_event_ids)
     if (!length(ids)) next
-    snvs <- ids[vapply(ids, function(id) identical(by_event[[id]]$event_type, "SNV"), TRUE)]
+    snvs <- ids[vapply(ids, function(id) isTRUE(is_snv[[id]]), TRUE)]
     if (!length(snvs)) next
     wt <- origin$wt_peptide_sequence
     mutant <- candidate$ligand_sequence
@@ -62,12 +69,15 @@ snv_pair_plan <- function(candidates, origins, events, task) {
 }
 
 snv_pair_evidence <- function(pairs, result) {
-  ids <- function(x) vapply(x, function(row) {
-    if (is.null(row$candidate_id)) "" else row$candidate_id
-  }, "")
+  comparable <- which(vapply(pairs, function(p) is.null(p$reason), TRUE))
+  requested <- unique(c(vapply(pairs[comparable], `[[`, "", "candidate_id"),
+    vapply(pairs[comparable], `[[`, "", "wild_type_query_id")))
   index <- function(rows) {
-    keys <- ids(rows)
-    keep <- nzchar(keys)
+    if (!length(requested)) return(new.env(parent = emptyenv()))
+    keys <- vapply(rows, function(row) {
+      if (is.null(row$candidate_id)) "" else row$candidate_id
+    }, "")
+    keep <- keys %in% requested
     groups <- split(rows[keep], keys[keep])
     external_value_index(names(groups), groups)
   }
@@ -88,7 +98,9 @@ snv_pair_evidence <- function(pairs, result) {
         "UNSUPPORTED" else "FAILED"
     if (state != "SUCCESS" && !length(reasons))
       reasons <- "REQUIRED_SCORE_MISSING"
-    info <- list(status = state, reasons = as.list(reasons), scores = scores)
+    info <- list(status = state, reasons = as.list(reasons), scores = lapply(scores, function(row)
+      row[c("metric", "unit", "task", "raw_score", "raw_output_ref",
+            "raw_row_index", "predictor_column")]))
     visited[[query_id]] <- info
     info
   }
@@ -111,9 +123,7 @@ snv_pair_evidence <- function(pairs, result) {
       value <- if (side == "mutant") mutant else wt
       pair[[paste0(side, "_status")]] <- value$status
       pair[[paste0(side, "_reasons")]] <- value$reasons
-      pair[[paste0(side, "_evidence")]] <- lapply(value$scores, function(row)
-        row[c("metric", "unit", "task", "raw_score", "raw_output_ref",
-              "raw_row_index", "predictor_column")])
+      pair[[paste0(side, "_evidence")]] <- value$scores
       for (row in value$scores)
         pair[[paste0(side, "_", row$metric)]] <- row$raw_score
     }

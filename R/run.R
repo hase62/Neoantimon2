@@ -42,13 +42,16 @@ default_runtime_adapter <- function(project) {
     peptide <- local({
       translated <- local({
         contexts <- run_progress_stage(project, "reconstruction",
-          reconstruction_stage_run(project, snapshot$events, reference()))
+          reconstruction_stage_run(project, snapshot$events, reference()),
+          detail = function(x) list(contexts = length(x)))
         run_progress_stage(project, "translation",
-          translation_stage_run(project, snapshot$events, contexts, reference()))
+          translation_stage_run(project, snapshot$events, contexts, reference()),
+          detail = function(x) list(translations = length(x)))
       })
-      run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events))
+      run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events),
+        detail = function(x) list(candidates = length(x$candidates), origins = length(x$origins)))
     })
-    local({
+    prediction_input <- local({
       extension <- run_progress_stage(project, "source_extension",
         source_stage_run(project, snapshot$events, peptide$self_matches, reference(TRUE)))
       long_read <- run_progress_stage(project, "long_read",
@@ -59,12 +62,30 @@ default_runtime_adapter <- function(project) {
       if (isTRUE(project$config$patient_snp_self))
         run_progress_stage(project, "patient_snp_self",
           patient_snp_self_run(project, prediction_input$candidates))
-      run_progress_stage(project, "prediction",
-        prediction_stage_run(project, prediction_input, snapshot$events, retain = FALSE))
+      prediction_input
     })
     rm(reference)
     peptide <- list(schema_version = peptide$schema_version, candidates = peptide$candidates, origins = peptide$origins,
       peptides = lapply(peptide$peptides, function(p) p[c("peptide_id", "provenance", "provenance_occurrences")]))
+    policy <- predictor_policy(project$config$predictors)
+    budget <- wgs_memory_budget()
+    event_bytes <- if (length(policy)) as.numeric(utils::object.size(snapshot$events)) else 0
+    separate_events <- event_bytes > budget$byte_batch
+    if (separate_events) {
+      prediction_events <- run_progress_stage(project, "prediction_event_projection", {
+        ids <- if (any(vapply(policy, function(p) isTRUE(p$options$snv_pairs), TRUE)))
+          predictor_somatic_snv_ids(snapshot$events) else character()
+        snapshot$events <- NULL
+        # Return R heap pages at the object lifetime boundary where possible.
+        invisible(gc())
+        ids
+      }, detail = list(event_object_bytes_estimated = event_bytes, memory_plan = budget))
+    } else prediction_events <- snapshot$events
+    run_progress_stage(project, "prediction",
+      prediction_stage_run(project, prediction_input, prediction_events, retain = FALSE))
+    rm(prediction_input, prediction_events)
+    if (separate_events) snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
+      phase_read_checkpoint(project))
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)

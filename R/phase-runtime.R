@@ -11,18 +11,25 @@ phase_stage_output <- function(project) list(path = "intermediate/phase_resoluti
   checksum = list(algorithm = "sha256", scope = "file",
     value = digest::digest(file = phase_stage_path(project), algo = "sha256", serialize = FALSE)))
 
+phase_read_validated <- function(project) {
+  rows <- run_progress_stage(project, "phase_json_read", json_read_records(phase_stage_path(project)))
+  run_progress_stage(project, "phase_validation", validate_table(rows, "events"),
+    detail = list(events = length(rows)))
+  rows
+}
+
+phase_read_checkpoint <- function(project) {
+  if (!checkpoint_reusable(project, "phase_resolution", phase_stage_fingerprints(project)))
+    stop("Phase checkpoint missing, changed or incomplete after prediction")
+  phase_read_validated(project)
+}
+
 phase_stage_run <- function(project, event_rows) {
   fp <- phase_stage_fingerprints(project)
   cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
-      checkpoint_reusable(project, "phase_resolution", fp)) {
-    rows <- run_progress_stage(project, "phase_json_read",
-      json_read_records(phase_stage_path(project)))
-    run_progress_stage(project, "phase_validation", validate_table(rows, "events"),
-      detail = list(events = length(rows)))
-    return(rows)
-  }
+      checkpoint_reusable(project, "phase_resolution", fp)) return(phase_read_validated(project))
   if (!length(cp)) checkpoint_update(project, "phase_resolution", fingerprints = fp)
   checkpoint_update(project, "phase_resolution", "RUNNING", fp)
   tryCatch({

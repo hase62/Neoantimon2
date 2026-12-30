@@ -552,6 +552,76 @@ from that path when they are readable. It also captures stage-boundary
 memory statistics so the charged file cache and anonymous memory can be
 reviewed separately.
 
+#### WGS prediction memory
+
+Prediction identity and checkpoint fingerprints use the same canonical byte
+format and SHA-256 as earlier runs. Long containers are staged on disk so the
+encoder can write the exact payload-length prefix and hash the byte stream.
+Keep writable local temporary space for the current serialization and its
+nested containers. The biological IDs and scientific scope are independent
+of physical prediction batch size.
+
+For a large phase result, the standard run retains the somatic SNV IDs used
+by WT planning and releases the phase records and reference bundle before
+invoking predictors. After Prediction it verifies and rereads the phase
+checkpoint for Evidence and result generation. This trades an additional
+sequential read and validation for lower live memory across Prediction.
+Phase and Source construction still require substantial memory. Prediction
+measurements and WT results are assembled into the existing versioned
+result RDS. Report and export join indexes and the full-object R API still
+need memory proportional to the data they materialize.
+
+NetMHCpan 4.2f keeps one logical query inventory per allele and runs its
+physical parts sequentially. The plan uses the configured memory budget,
+current process RSS and visible cgroup charges to size the parts. The
+model and OS need additional memory. Keep the scheduler or container
+limit separate from `NEO_WGS_MEMORY_MIB`. For an exact unpartitioned
+comparison, set `NEO_PREDICTION_BATCH_QUERIES=0` in a fresh workspace.
+A positive integer overrides the query cap for this version. NetMHCIIpan,
+MHCflurry, and other NetMHCpan versions retain their existing batch layout.
+
+Native output and diagnostic logs are written as files. DTU text is parsed
+incrementally. Each successful part retains the input and output checksums,
+command, physical file reference and row index. The run compares those
+records with the current plan before reusing work, including metrics and
+candidate assignments. A nonzero tool exit can leave a partial artifact
+for diagnosis. The interrupted standard workflow can reuse completed
+verified parts with the original layout. For a completed run, the existing
+`retry` command can reuse compatible successful parts. Earlier caches and
+single-batch predictions remain readable. A run with partial predictions
+retains the existing exit code 4 contract.
+
+A licensed Mac arm64 NetMHCpan 4.2f control compared 110,000 synthetic
+HLA-A*02:01 queries with eleven physical parts of 10,000 each.
+The peptide order and all four BA/EL outputs matched at the precision
+printed by the predictor. The
+[native comparison utility](../../scripts/development/compare_netmhcpan_batches.py)
+checks those columns, query completeness and requested paired peptides.
+The report stores physical artifact details from the execution that
+produced it. Raw references and row numbers can differ between layouts.
+
+Use the [synthetic Linux acceptance runner](../../scripts/development/run_global_memory_acceptance.sh)
+on a dedicated Linux host with enough capacity for the host and a
+32 GiB cgroup, one enforced CPU quota and cgroup swap disabled. Use a fresh
+writable volume and an existing image with R, package dependencies, Git,
+Python 3, tcsh and GNU time. Supply the clean fixed checkout as a read-only
+mount. The runner bootstraps into an isolated library and saves CPU and
+memory settings, fixture hashes, all four CLI exit codes, process-tree
+RSS, cgroup counters and observed workload sizes. The acceptance
+verifier requires at least 710,000 preflight and materialized phase Events,
+110,000 unique queries in a logical Class I allele batch and
+17,750,000 Evidence metric rows. The fixture uses mock predictors.
+A lower-memory synthetic control exercises the same runner with a smaller input.
+
+The proposed full fixture is for independent 32 GiB acceptance. Completion
+at that scale and patient WGS memory requirements remain open. Compare
+the same fixture against the preceding fixed revision on the same host,
+pin predictor assets, and account for physical output differences when
+reviewing the existing strict report and checkpoint comparisons.
+Use the [site workflow](../../scripts/development/reaccept_wgs_evidence.sh)
+for real data once the full synthetic acceptance passes. Preserve earlier
+results and choose a new output directory.
+
 #### WGS Evidence recovery and acceptance
 
 Post-Prediction Evidence stores typed Event, metric and Candidate-Origin
