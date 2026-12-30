@@ -94,6 +94,38 @@ def workflow_records(work):
     return observations
 
 
+def submitted_class_i_queries(work, run, observed, run_pid):
+    # The full fixture deliberately uses one Class I allele. Its physical
+    # input files were individually authenticated during independent reopen.
+    requests = [request for request in run["prediction"]["requests"]
+                if request["provider"] == "netmhcpan"]
+    require(len(requests) == 1 and len(requests[0]["prediction_run_ids"]) == 1,
+            "Expected one Class I predictor request and completed run")
+    run_id = requests[0]["prediction_run_ids"][0]
+    require(isinstance(run_id, str) and re.fullmatch(r"predictor-run-[0-9a-f]{64}", run_id),
+            "Unexpected prediction run identity")
+    batch_dir = work / "project/intermediate/prediction_runs" / run_id
+    inputs = sorted(batch_dir.glob("input-*.txt"))
+    sizes = sorted(row["unique_queries"] for pid, row in observed["prediction_batch_execution"]
+                   if pid == run_pid and row["provider"] == "netmhcpan")
+    require(len(inputs) == len(sizes) and len(sizes) > 0, "Incomplete physical query inventory")
+    actual_sizes = []
+    seen = set()
+    for path in inputs:
+        require(path.is_file() and not path.is_symlink(), "Invalid physical query input")
+        count = 0
+        with path.open("rb") as stream:
+            for raw in stream:
+                query = raw.rstrip(b"\r\n")
+                require(re.fullmatch(rb"[ACDEFGHIKLMNPQRSTVWY]+", query) is not None and query not in seen,
+                        "Malformed or repeated query in the single-allele inventory")
+                seen.add(query)
+                count += 1
+        actual_sizes.append(count)
+    require(sorted(actual_sizes) == sizes, "Physical query telemetry and input sizes differ")
+    return len(seen)
+
+
 def verify(scope, evidence, container_state=None):
     work = evidence / "fixture/candidate"
     full = scope == "full"
@@ -213,6 +245,9 @@ def verify(scope, evidence, container_state=None):
             boundary = memory[f"hierarchy_{moment}"]
             require(boundary["hierarchy_visible"] and boundary["group"] == launch["cgroup"]["group"] and
                     boundary["policy"] == launch["cgroup"]["policy"], "Unverified effective ancestor limits")
+        submitted = submitted_class_i_queries(work, run, obs, run_pid)
+        require(submitted == summary["max_logical_i_queries"], "Logical and submitted query counts disagree")
+        summary["submitted_unique_class_i_queries"] = submitted
         for key, minimum in (("preflight_events", 710000), ("phase_events", 710000),
                              ("max_logical_i_queries", 110000), ("evidence_metrics", 17750000)):
             require(summary[key] >= minimum, f"{key} only reached {summary[key]}, expected {minimum}")
