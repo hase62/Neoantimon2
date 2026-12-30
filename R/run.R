@@ -48,8 +48,15 @@ default_runtime_adapter <- function(project) {
           translation_stage_run(project, snapshot$events, contexts, reference()),
           detail = function(x) list(translations = length(x)))
       })
-      run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events),
+      full <- run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events),
         detail = function(x) list(candidates = length(x$candidates), origins = length(x$origins)))
+      # Source needs the exact-self cache, Evidence only the linked peptide
+      # provenance. Keep both projections and let translation and the rest of
+      # the verified peptide artifact leave scope before Source construction.
+      list(schema_version = full$schema_version, candidates = full$candidates,
+        origins = full$origins, self_matches = full$self_matches,
+        peptides = lapply(full$peptides, function(p)
+          p[c("peptide_id", "provenance", "provenance_occurrences")]))
     })
     prediction_input <- local({
       extension <- run_progress_stage(project, "source_extension",
@@ -65,8 +72,7 @@ default_runtime_adapter <- function(project) {
       prediction_input
     })
     rm(reference)
-    peptide <- list(schema_version = peptide$schema_version, candidates = peptide$candidates, origins = peptide$origins,
-      peptides = lapply(peptide$peptides, function(p) p[c("peptide_id", "provenance", "provenance_occurrences")]))
+    peptide$self_matches <- NULL
     policy <- predictor_policy(project$config$predictors)
     budget <- wgs_memory_budget()
     event_bytes <- if (length(policy)) as.numeric(utils::object.size(snapshot$events)) else 0

@@ -107,28 +107,31 @@ phase_conflicted_assertions <- function(assertions) {
   }, TRUE))
 }
 
-phase_markers <- function(rows) {
-  observed <- lapply(rows, function(row) {
+phase_marker_groups <- function(rows) {
+  ids <- vapply(rows, function(row) {
+    assertions <- row$event_details_json$phase_assertions
+    if (any(vapply(assertions, function(a) a$status %in% c("CONFLICT", "INTERPRETABLE"), TRUE)))
+      phase_marker_key(row) else ""
+  }, "")
+  keep <- which(nzchar(ids))
+  split(keep, ids[keep])
+}
+
+phase_marker_anchors <- function(rows, marker) {
+  observed <- unlist(lapply(rows, function(row) {
     assertions <- Filter(function(a) a$status %in% c("CONFLICT", "INTERPRETABLE"),
       row$event_details_json$phase_assertions)
-    if (!length(assertions)) return(NULL)
-    marker <- phase_marker_key(row)
     lapply(assertions, function(a) list(marker = marker, event_id = row$event_id,
       block_id = a$block_id, input_id = a$input_id, side = a$local_side,
       source_record = a$source_record, mechanism = a$mechanism,
       state = if (a$status == "CONFLICT") "CONFLICT" else a$genotype_state))
-  })
-  observed <- unlist(observed, recursive = FALSE, use.names = FALSE)
-  if (!length(observed)) return(list())
-  # The marker is a fixed-length hex digest, so its separator is unambiguous.
-  key <- vapply(observed, function(a) paste0(a$marker, "/", a$input_id), "")
+  }), recursive = FALSE, use.names = FALSE)
+  input <- vapply(observed, `[[`, "", "input_id")
   state <- vapply(observed, `[[`, "", "state")
-  first <- match(key, key)
+  first <- match(input, input)
   conflict <- unique(first[state != state[first]])
   sided <- vapply(observed, function(a) !is.null(a$side), TRUE)
-  keep <- which(sided & state %in% c("LEFT", "RIGHT") & !first %in% conflict)
-  anchors <- observed[keep]
-  split(anchors, vapply(anchors, `[[`, "", "marker"))
+  observed[sided & state %in% c("LEFT", "RIGHT") & !first %in% conflict]
 }
 
 # Cross two eligible classes only after excluding identical blocks. Groups
@@ -147,20 +150,31 @@ phase_anchor_pairs <- function(by_class, emit) {
   invisible(NULL)
 }
 
-phase_evidence <- function(markers, tick) {
-  evidence <- list(); k <- 0L; processed <- 0L
-  for (group in markers) {
-    processed <- processed + 1L
-    tick(processed, list(markers_processed = processed, anchor_evidence = k))
+phase_evidence_by_edge <- function(rows, markers, tick) {
+  by_edge <- new.env(hash = TRUE, parent = emptyenv())
+  n <- 0L
+  for (i in seq_along(markers)) {
+    tick(i, list(markers_processed = i - 1L, anchor_evidence = n))
+    group <- phase_marker_anchors(rows[markers[[i]]], names(markers)[[i]])
     if (length(group) < 2L) next
     inputs <- split(group, vapply(group, `[[`, "", "input_id"))
     by_block <- function(x) split(x, vapply(x, `[[`, "", "block_id"))
     emit <- function(a, b, left, right, kind = "SHARED_MARKER") {
       pair <- sort(c(left, right), method = "radix")
-      k <<- k + 1L
-      if (k %% 128L == 0L)
-        tick(k, list(markers_processed = processed - 1L, anchor_evidence = k))
-      evidence[[k]] <<- list(source_block = pair[[1L]], target_block = pair[[2L]],
+      key <- paste(pair, collapse = "/")
+      n <<- n + 1L
+      if (n %% 128L == 0L)
+        tick(n, list(markers_processed = i - 1L, anchor_evidence = n))
+      # Keep only the owned copies of the anchors, grouped by the final edge.
+      # An environment per edge avoids retaining a copy of the growing list.
+      bucket <- by_edge[[key]]
+      if (is.null(bucket)) {
+        bucket <- new.env(parent = emptyenv())
+        bucket$anchors <- list()
+        by_edge[[key]] <- bucket
+      }
+      bucket$anchors[[length(bucket$anchors) + 1L]] <- list(
+        source_block = pair[[1L]], target_block = pair[[2L]],
         orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
         evidence = kind, marker = a$marker,
         anchor_event_ids = as.list(sort(unique(c(a$event_id, b$event_id)), method = "radix")),
@@ -180,22 +194,22 @@ phase_evidence <- function(markers, tick) {
       }
     }
   }
-  evidence
+  list(groups = by_edge, anchor_count = n)
 }
 
 phase_orientations <- function(rows, project = NULL) {
-  markers <- run_progress_stage(project, "phase_marker_grouping", phase_markers(rows),
-    detail = function(result) list(markers = length(result), usable_anchors = sum(lengths(result))))
+  markers <- run_progress_stage(project, "phase_marker_grouping", phase_marker_groups(rows),
+    detail = function(result) list(markers = length(result), rows_indexed = sum(lengths(result))))
   evidence <- run_progress_stage(project, "phase_anchor_evidence",
-    phase_evidence(markers, run_progress_tick(project, "phase_anchor_evidence")),
-    detail = function(result) list(anchor_evidence = length(result)))
-  if (!length(evidence)) return(list())
+    phase_evidence_by_edge(rows, markers, run_progress_tick(project, "phase_anchor_evidence")),
+    detail = function(result) list(anchor_evidence = result$anchor_count))
+  if (!evidence$anchor_count) return(list())
   markers <- NULL
   edges <- run_progress_stage(project, "phase_edge_grouping", {
-    by_pair <- split(evidence, vapply(evidence, function(x)
-      paste(x$source_block, x$target_block, sep = "/"), ""))
-    edges <- lapply(by_pair, function(group) {
-      group <- phase_sort(group, function(x) canonical_bytes(x))
+    groups <- evidence$groups
+    edges <- lapply(ls(groups, sorted = FALSE), function(key) {
+      group <- phase_sort(groups[[key]]$anchors, canonical_bytes)
+      rm(list = key, envir = groups)
       orientations <- unique(vapply(group, `[[`, "", "orientation"))
       list(kind = "block_orientation", source_block = group[[1L]]$source_block,
         target_block = group[[1L]]$target_block,

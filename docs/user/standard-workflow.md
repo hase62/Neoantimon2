@@ -616,6 +616,10 @@ Class I query load closer to the target. It preserves each locus and Origin.
 The lower-memory fixture also runs mock Class II prediction. Both use
 deterministic mock predictors in the end-to-end measurement.
 
+The [WSL2 host procedure](wsl2-wgs-acceptance.md) supplies the Docker build,
+mounts, commands, and comparison workflow. The host publishes the full
+receipt after verifying the terminal container state and the saved outputs.
+
 The proposed full fixture is for independent 32 GiB acceptance. Completion
 at that scale and patient WGS memory requirements remain open. Compare
 the same fixture against the preceding fixed revision on the same host,

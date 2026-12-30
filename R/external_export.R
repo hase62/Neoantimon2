@@ -168,10 +168,16 @@ external_candidate_fragment <- function(candidates, project_batch) {
   function(emit, encode, leaf_bytes) json_write_array_batches(visit, emit, encode, leaf_bytes)
 }
 
-external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide) {
+external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide,
+                                    report_extensions = FALSE) {
   core <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   extended <- !is.null(source) || !is.null(lr)
   annotations <- list(core_peptides = peptide, source = source, long_read = lr)
+  if (report_extensions) {
+    if (!is.null(source)) annotations$source <- source[c("canonical_events", "observations",
+      "hypotheses", "peptides")]
+    if (!is.null(lr)) annotations$long_read <- lr[c("events", "observations", "peptides")]
+  }
   graph <- external_measure(project, "export_graph_links", external_merge_graph(
     c(core, source$candidates, lr$candidates), c(snapshot$peptide_origins, source$origins, lr$origins),
     snapshot$events, annotations, normalize = FALSE))
@@ -200,7 +206,8 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
 
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
                            raw = external_measure(project, "export_input_evidence_read",
-                             input_evidence_open(project)), include_core_peptides = TRUE) {
+                             input_evidence_open(project)), include_core_peptides = TRUE,
+                           report_extensions = FALSE) {
   snapshot <- external_completed(project, snapshot)
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
@@ -224,7 +231,8 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
         priority = somatic_priority_original_read(project, snapshot)))
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
       external_measure(project, "export_peptide_read", peptide_read(project, "peptides")$peptides) else NULL
-    graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read, parts$priority, peptide)
+    graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read,
+      parts$priority, peptide, report_extensions = report_extensions)
   }
   graph$candidates <- external_measure(project, "export_display_evidence",
     input_display_rows(project, graph$candidates, graph$origins, raw))

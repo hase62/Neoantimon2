@@ -31,39 +31,22 @@ python3 - "$limit" "$mode" > "$output/limits.json" <<'PY'
 import json
 from pathlib import Path
 import sys
-from measure_wgs_memory import cgroup_location, cgroup_values
+from measure_wgs_memory import cgroup_boundaries
 
 expected = int(sys.argv[1]) * 1024**2
-root = Path("/sys/fs/cgroup").resolve()
-group = cgroup_location().resolve()
-if root not in (group, *group.parents):
-    sys.exit("A visible cgroup v2 mount is required")
-values = cgroup_values(group)
+full = sys.argv[2] == "full"
+try:
+    bounds = cgroup_boundaries(expected, dedicated=full)
+except ValueError as error:
+    sys.exit(str(error))
 host = {}
 for line in Path("/proc/meminfo").read_text().splitlines():
     key, _, value = line.partition(":")
     if key in ("MemTotal", "MemAvailable"):
         host[key] = int(value.split()[0]) * 1024
-if values.get("memory.max") != str(expected) or values.get("memory.swap.max") != "0":
-    sys.exit("Dedicated cgroup memory.max and swap.max do not match")
-if sys.argv[2] == "full" and (host.get("MemTotal", 0) <= expected or
-                              host.get("MemAvailable", 0) < expected):
+if full and (host.get("MemTotal", 0) <= expected or host.get("MemAvailable", 0) < expected):
     sys.exit("Full mode needs an independent Linux host with the cgroup budget available")
-quota, period = (group / "cpu.max").read_text().split()
-if quota == "max" or int(quota) != int(period):
-    sys.exit("Expected an enforced 1 CPU quota")
-parent_limits = []
-for node in group.parents:
-    if node != root and root not in node.parents:
-        break
-    memory = node / "memory.max"
-    if memory.exists():
-        entry = memory.read_text().strip()
-        parent_limits.append([str(node), entry])
-        if entry != "max" and int(entry) < expected:
-            sys.exit("Ancestor enforces a lower memory limit")
-print(json.dumps(dict(leaf=values, visible_ancestor_limits=parent_limits,
-                      cpu_max=[quota, period], host_memory_bytes=host), indent=2))
+print(json.dumps(dict(cgroup=bounds, host_memory_bytes=host), indent=2))
 PY
 git -C "$root" rev-parse HEAD > "$output/core.sha"
 df -Pk "$output" > "$output/disk-before.tsv"
@@ -82,10 +65,14 @@ python3 "$scripts/generate_source_phase_workflow.py" "$root" "$output/fixture" \
     --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --wt-control-every 8 --sequence-templates "$templates" "$@"
 find "$output/fixture" -type f -exec sha256sum {} + > "$output/fixture.sha256"
 status=0
-python3 "$scripts/measure_wgs_memory.py" --work "$output/fixture/candidate" --temp "$TMPDIR" \
+set --
+if [ "$mode" = full ]; then set -- --require-host-cgroup; fi
+python3 "$scripts/measure_wgs_memory.py" "$@" --work "$output/fixture/candidate" --temp "$TMPDIR" \
     --expect-limit-mib "$limit" "$output/memory" -- sh "$scripts/run_wgs_acceptance.sh" \
     "$output/fixture/candidate.json" "$output/steps" || status=$?
 printf '%s\n' "$status" > "$output/workflow.exit"
 df -Pk "$output" > "$output/disk-after.tsv"
 [ "$status" -eq 0 ] || exit "$status"
-python3 "$scripts/verify_global_memory_acceptance.py" "$mode" "$output" > "$output/acceptance.json"
+if [ "$mode" = control ]; then
+    python3 "$scripts/verify_global_memory_acceptance.py" "$mode" "$output" --publish
+fi
