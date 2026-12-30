@@ -131,6 +131,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   stored <- file.path(target,"result.rds")
   if (file.exists(stored)) return(predictor_read_run(artifact_root,run_id))
   dir.create(artifact_root,recursive=TRUE,showWarnings=FALSE)
+  artifact_root <- normalizePath(artifact_root, winslash = "/", mustWork = TRUE)
   limit <- if (!is.null(previous)) previous$result$physical_batch_limit else
     predictor_batch_limit(prepared, fixture_raw)
   # Only the standard pipeline writer lock can own a resumable directory.
