@@ -165,20 +165,21 @@ phase_evidence_by_edge <- function(rows, markers, tick) {
       n <<- n + 1L
       if (n %% 128L == 0L)
         tick(n, list(markers_processed = i - 1L, anchor_evidence = n))
-      # Keep only the owned copies of the anchors, grouped by the final edge.
-      # An environment per edge avoids retaining a copy of the growing list.
-      bucket <- by_edge[[key]]
-      if (is.null(bucket)) {
-        bucket <- new.env(parent = emptyenv())
-        bucket$anchors <- list()
-        by_edge[[key]] <- bucket
-      }
-      bucket$anchors[[length(bucket$anchors) + 1L]] <- list(
-        source_block = pair[[1L]], target_block = pair[[2L]],
+      anchor <- list(source_block = pair[[1L]], target_block = pair[[2L]],
         orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
         evidence = kind, marker = a$marker,
         anchor_event_ids = as.list(sort(unique(c(a$event_id, b$event_id)), method = "radix")),
         source_records = as.list(sort(c(a$source_record, b$source_record), method = "radix")))
+      # Most edges have one anchor. Allocate a growable bucket only when
+      # several markers or mechanisms actually share the edge.
+      bucket <- by_edge[[key]]
+      if (is.null(bucket)) by_edge[[key]] <- anchor else if (is.environment(bucket))
+        bucket$anchors[[length(bucket$anchors) + 1L]] <- anchor
+      else {
+        entry <- new.env(hash = FALSE, parent = emptyenv())
+        entry$anchors <- list(bucket, anchor)
+        by_edge[[key]] <- entry
+      }
     }
     if (length(inputs) > 1L) phase_anchor_pairs(lapply(inputs, by_block), emit)
     for (input in inputs) {
@@ -208,7 +209,8 @@ phase_orientations <- function(rows, project = NULL) {
   edges <- run_progress_stage(project, "phase_edge_grouping", {
     groups <- evidence$groups
     edges <- lapply(ls(groups, sorted = FALSE), function(key) {
-      group <- phase_sort(groups[[key]]$anchors, canonical_bytes)
+      bucket <- groups[[key]]
+      group <- if (is.environment(bucket)) phase_sort(bucket$anchors, canonical_bytes) else list(bucket)
       rm(list = key, envir = groups)
       orientations <- unique(vapply(group, `[[`, "", "orientation"))
       list(kind = "block_orientation", source_block = group[[1L]]$source_block,
