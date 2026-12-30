@@ -59,6 +59,9 @@ def main():
                    wild_type_queries=sum(x["wild_type_queries"] for x in observations["prediction_snv_pair_plan"]),
                    evaluated_pairs=run["prediction"]["snv_pairs"]["counts"].get("SUCCESS", 0))
     if args.scope == "full":
+        host = load(evidence / "limits.json")["host_memory_bytes"]
+        require(host["MemTotal"] > 32768 * 1024**2 and host["MemAvailable"] >= 32768 * 1024**2,
+                "The host did not have an independent 32 GiB available for the trial")
         for key, minimum in (("preflight_events", 710000), ("phase_events", 710000),
                              ("max_logical_i_queries", 110000), ("evidence_metrics", 17750000)):
             require(summary[key] >= minimum, f"{key} only reached {summary[key]}, expected {minimum}")

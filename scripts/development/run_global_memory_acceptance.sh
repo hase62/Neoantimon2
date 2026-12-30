@@ -27,7 +27,7 @@ export LC_ALL=C.UTF-8
 export NEO_WORKFLOW_R_LIB="$output/library-$NEO_FIXED_HEAD"
 export NEO_WGS_MEMORY_MIB=$((limit * 3 / 4))
 unset NEO_PREDICTION_BATCH_QUERIES
-python3 - "$limit" > "$output/limits.json" <<'PY'
+python3 - "$limit" "$mode" > "$output/limits.json" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -39,8 +39,16 @@ group = cgroup_location().resolve()
 if root not in (group, *group.parents):
     sys.exit("A visible cgroup v2 mount is required")
 values = cgroup_values(group)
+host = {}
+for line in Path("/proc/meminfo").read_text().splitlines():
+    key, _, value = line.partition(":")
+    if key in ("MemTotal", "MemAvailable"):
+        host[key] = int(value.split()[0]) * 1024
 if values.get("memory.max") != str(expected) or values.get("memory.swap.max") != "0":
     sys.exit("Dedicated cgroup memory.max and swap.max do not match")
+if sys.argv[2] == "full" and (host.get("MemTotal", 0) <= expected or
+                              host.get("MemAvailable", 0) < expected):
+    sys.exit("Full mode needs an independent Linux host with the cgroup budget available")
 quota, period = (group / "cpu.max").read_text().split()
 if quota == "max" or int(quota) != int(period):
     sys.exit("Expected an enforced 1 CPU quota")
@@ -54,7 +62,8 @@ for node in group.parents:
         parent_limits.append([str(node), entry])
         if entry != "max" and int(entry) < expected:
             sys.exit("Ancestor enforces a lower memory limit")
-print(json.dumps(dict(leaf=values, visible_ancestor_limits=parent_limits, cpu_max=[quota, period]), indent=2))
+print(json.dumps(dict(leaf=values, visible_ancestor_limits=parent_limits,
+                      cpu_max=[quota, period], host_memory_bytes=host), indent=2))
 PY
 git -C "$root" rev-parse HEAD > "$output/core.sha"
 df -Pk "$output" > "$output/disk-before.tsv"
