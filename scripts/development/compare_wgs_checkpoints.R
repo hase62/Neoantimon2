@@ -49,9 +49,19 @@ partition <- function(i, relative, directory) {
   } else {
     index <- readRDS(file.path(paths[[i]], "intermediate", relative))
     fields <- names(index)
-    if (!is.list(index) || is.null(fields) || anyDuplicated(fields)) {
+    if (!is.list(index) || anyDuplicated(fields) ||
+        (is.null(fields) && !is.null(attributes(index)))) {
       saveRDS(index, file.path(directory, "whole.rds"), version = 3L)
       return(list(whole = TRUE, length = length(index)))
+    }
+    if (is.null(fields)) {
+      count <- length(index)
+      for (start in seq_len(ceiling(count / 1024))) {
+        first <- (start - 1L) * 1024L + 1L
+        saveRDS(index[seq.int(first, min(first + 1023L, count))],
+          file.path(directory, sprintf("%06d.rds", start)), version = 3L)
+      }
+      return(list(whole = FALSE, length = count, attributes = NULL))
     }
     get <- function(field) index[[field]]
     attrs <- attributes(index)
@@ -119,11 +129,57 @@ compare_events <- function(relative) {
   index
 }
 
+event_artifact <- function() {
+  representations <- c("event_import.json", "event_import.rds")
+  present <- vapply(representations, verify, logical(2L))
+  if (any(rowSums(present) != 1L) || !identical(present[1L, ], present[2L, ]))
+    stop("Event import checkpoint missing, ambiguous or stored in different representations")
+  representations[present[1L, ]]
+}
+
+compare_input_evidence <- function() {
+  projects <- lapply(seq_along(paths), function(i) list(path = paths[[i]], run_id = manifest[[i]]$run_id))
+  left <- ns$input_evidence_open(projects[[1L]], manifest[[1L]])
+  right <- ns$input_evidence_open(projects[[2L]], manifest[[2L]])
+  if (is.null(left) || is.null(right)) {
+    if (is.null(left) && is.null(right)) return(list(comparison = "ABSENT_ON_BOTH"))
+    stop("Input evidence exists on one side only")
+  }
+  fields <- ns$evidence_fields()
+  metadata <- function(raw) raw[setdiff(names(raw), c(fields, "run_id", "storage_version", "parts"))]
+  if (!identical(metadata(left), metadata(right))) stop("Different input evidence metadata")
+  size <- function(raw, field) {
+    if (ns$evidence_is_index(raw)) sum(vapply(raw$parts[[field]], `[[`, 0L, "rows"))
+    else length(raw[[field]])
+  }
+  cross_check <- function(field) {
+    count <- size(left, field)
+    if (count != size(right, field)) stop("Different input evidence count: ", field)
+    a <- ns$evidence_accessor(left, field)
+    on.exit(a$close(), add = TRUE)
+    b <- ns$evidence_accessor(right, field)
+    on.exit(b$close(), add = TRUE)
+    bind <- function(row, run_id) {
+      if ("run_id" %in% names(row)) {
+        if (!identical(row$run_id, run_id)) stop("Wrong row run identity: ", field)
+        row$run_id <- "project-run"
+      }
+      row
+    }
+    for (i in seq_len(count))
+      if (!identical(bind(a$at(i), projects[[1L]]$run_id), bind(b$at(i), projects[[2L]]$run_id)))
+        stop("Different typed input evidence: ", field, " at ordinal ", i)
+    count
+  }
+  list(comparison = "IDENTICAL", method = "ORDERED_EVIDENCE",
+    records = as.list(stats::setNames(vapply(fields, cross_check, 0), fields)))
+}
+
 main <- function() {
   scratch <- tempfile("neo-checkpoint-compare-")
   dir.create(scratch)
   on.exit(unlink(scratch, recursive = TRUE))
-  summary <- lapply(c("event_import.json", "phase_resolution.json", "sequence_reconstruction.rds",
+  summary <- lapply(c(event_artifact(), "phase_resolution.json", "sequence_reconstruction.rds",
     "translation_resolution.rds", "peptide_candidates.rds", "source_bnd_import.rds",
     "source_event_extension.rds"), function(relative) {
     present <- verify(relative)
@@ -139,7 +195,8 @@ main <- function() {
     }
     list(file = relative, comparison = "IDENTICAL", method = method, top_level_records = records)
   })
-  cat(jsonlite::toJSON(list(science = "MATCH", checkpoints = summary), pretty = TRUE,
+  cat(jsonlite::toJSON(list(science = "MATCH", checkpoints = summary,
+    input_evidence = compare_input_evidence()), pretty = TRUE,
     auto_unbox = TRUE), "\n")
 }
 main()

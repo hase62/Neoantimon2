@@ -156,10 +156,15 @@ docker --context "$NEO_WSL_DOCKER_CONTEXT" run --network none \
   '
 ```
 
-The typed
-checkpoint comparator verifies hashes and compares ordered records and RDS
-fields. The all-record report comparator verifies both inventories and
-uses SQLite to compare every table. Different physical NetMHCpan batches
+The typed checkpoint comparator verifies the registered Event import
+artifact in its actual JSON or RDS representation. It spills legacy RDS
+checkpoint slices one side at a time, then compares their ordered typed
+records. With partitioned input Evidence, it verifies the registered parts
+and compares event records, all metric rows and candidate links without
+assembling the full Evidence objects. A legacy monolithic Evidence file
+requires capacity to open the original objects. The all-record report
+comparator verifies both inventories and uses SQLite to compare every table.
+Different physical NetMHCpan batches
 can change the raw file and row references in otherwise equal records.
 The strict comparator reports those differences. For a strict comparison
 with a legacy unpartitioned baseline, use a separate candidate output with
