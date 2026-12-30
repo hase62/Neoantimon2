@@ -32,6 +32,10 @@ def require(condition, failure):
         raise ValueError(failure)
 
 
+def measured_count(value):
+    return type(value) is int and value >= 0
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -234,18 +238,33 @@ def verify(scope, evidence, container_state=None):
     group_peak = int(after["memory.peak"])
     require(0 < group_peak <= expected, "Invalid cgroup peak")
     sample_peak = 0
+    disk_observations = 0
     samples = 0
     with (evidence / "memory/samples.jsonl").open(encoding="utf-8") as stream:
         for line in stream:
             sample = json.loads(line)
             rss = sample["tree_rss_bytes"]
             require(rss >= 0 and rss == sum(sample["rss_by_pid"].values()), "Malformed RSS sample")
-            require(set(sample["cgroup_bytes"]) >= {"current", "anon", "file"}, "Incomplete memory breakdown")
+            require(all(measured_count(sample["cgroup_bytes"][field])
+                        for field in ("current", "anon", "file")), "Incomplete memory breakdown")
+            if sample["work_allocated_bytes"] is not None or sample["temp_allocated_bytes"] is not None:
+                require(measured_count(sample["work_allocated_bytes"]) and
+                        measured_count(sample["temp_allocated_bytes"]), "Incomplete disk sample")
+                disk_observations += 1
             sample_peak = max(sample_peak, rss)
             samples += 1
     require(samples == memory["samples"] and sample_peak == memory["descendant_rss_peak_bytes_sampled"],
             "Process-tree summary differs from the observed samples")
     if full:
+        require(disk_observations > 0 and measured_count(memory["work_allocated_final_bytes"]) and
+                memory["work_allocated_final_bytes"] > 0, "Missing sampled disk measurements")
+        for counters_at_boundary in (before, after):
+            require({"cpu.stat", "io.stat", "memory.stat"} <= set(counters_at_boundary),
+                    "Missing cgroup accounting")
+        require(measured_count(memory["work_allocated_peak_bytes_sampled"]) and
+                measured_count(memory["temp_allocated_peak_bytes_sampled"]) and
+                memory["work_allocated_peak_bytes_sampled"] >= memory["work_allocated_final_bytes"],
+                "Invalid disk usage summary")
         require(container_state is not None, "Completed Docker state is required for full acceptance")
         state = load(container_state)
         require(state["Status"] == "exited" and state["Running"] is False and
