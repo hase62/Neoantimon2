@@ -13,7 +13,7 @@ output=$2
 case "$output" in /*) ;; *) exit 64 ;; esac
 case "$output/" in "$root/"*) exit 64 ;; esac
 case "$mode" in
-    full) limit=32768; loci=27400; germline=24; fusions=600 ;;
+    full) limit=32768; loci=31200; germline=24; fusions=600 ;;
     control) limit=12288; loci=120; germline=6; fusions=6 ;;
     *) exit 64 ;;
 esac
@@ -68,7 +68,7 @@ printf '%s\n' "$NEO_FIXED_HEAD" > "$NEO_WORKFLOW_R_LIB/Neoantimon2/setup/workflo
 Rscript --vanilla -e 'cat(R.version.string, "\n"); print(sessionInfo())' > "$output/r-environment.log"
 python3 "$scripts/generate_source_phase_workflow.py" "$root" "$output/fixture" \
     --loci "$loci" --seed 291201 --isoforms 3 --phase-block-size 8 --normal-b-phase-block-size 7 \
-    --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --class-ii
+    --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --wt-control-every 8 --class-ii
 find "$output/fixture" -type f -exec sha256sum {} + > "$output/fixture.sha256"
 status=0
 python3 "$scripts/measure_wgs_memory.py" --work "$output/fixture/candidate" --temp "$TMPDIR" \

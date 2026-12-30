@@ -55,13 +55,15 @@ def main():
                    max_logical_i_queries=max(x["max_logical_queries"] for x in observations[
                        "prediction_physical_plan"] if x["provider"] == "netmhcpan"),
                    evidence_metrics=latest("source_evidence_batches", "evidence_rows")["records"],
-                   wild_type_pairs=sum(x["pairs"] for x in observations["prediction_snv_pair_plan"]))
+                   wild_type_pairs=sum(x["pairs"] for x in observations["prediction_snv_pair_plan"]),
+                   wild_type_queries=sum(x["wild_type_queries"] for x in observations["prediction_snv_pair_plan"]),
+                   evaluated_pairs=run["prediction"]["snv_pairs"]["counts"].get("SUCCESS", 0))
     if args.scope == "full":
         for key, minimum in (("preflight_events", 710000), ("phase_events", 710000),
                              ("max_logical_i_queries", 110000), ("evidence_metrics", 17750000)):
             require(summary[key] >= minimum, f"{key} only reached {summary[key]}, expected {minimum}")
     for key in ("phase_assertions", "orientation_edges", "reconstruction_contexts", "translations",
-                "source_origins", "candidates", "origins", "wild_type_pairs"):
+                "source_origins", "candidates", "origins", "wild_type_pairs", "wild_type_queries", "evaluated_pairs"):
         require(summary[key] > 0, f"{key} missing from the workload")
     memory = load(evidence / "memory/memory.json")
     before, after = (dict(x.split() for x in memory[point]["memory.events"].splitlines())

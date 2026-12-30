@@ -34,8 +34,10 @@ def main():
     parser.add_argument("--class-ii", action="store_true")
     parser.add_argument("--indel-every", type=int, default=0,
                         help="replace every Nth simulated somatic SNV with a frameshift insertion")
+    parser.add_argument("--wt-control-every", type=int, default=0,
+                        help="leave every Nth transcript free of germline variants for evaluable SNV WT pairs")
     args = parser.parse_args()
-    if args.loci < 0 or args.indel_every < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
+    if min(args.loci, args.indel_every, args.wt_control_every) < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
         parser.error("loci must be nonnegative and isoforms and phase block size must be positive")
     if not 0 <= args.germline_per_locus <= 24 or not 0 <= args.fusions <= max(0, args.loci - 1):
         parser.error("specify 0–24 germline variants per locus and fewer fusions than loci")
@@ -95,6 +97,8 @@ def main():
         with path.open("w") as f:
             f.write(header)
             for i, (normal, tumor) in enumerate(records, 1):
+                if name != "tumor" and args.wt_control_every and i % args.wt_control_every == 0:
+                    continue
                 pos, ref, alt = (tumor, "A", "T") if name == "tumor" else (normal, "T", "C")
                 if name == "tumor" and args.indel_every and i % args.indel_every == 0:
                     alt = ref + "T"
