@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from measure_wgs_memory import check_hierarchy, one_cpu
+from shirokane_wgs_accounting import FULL_BYTES, read_accounting
 
 REPORT_TABLES = {
     "events", "event_summary", "event_best_by_channel", "peptide_summary", "pmhc_candidates",
@@ -67,11 +69,70 @@ def compare_limits(before, after, launch, expected, full):
         require(values["memory.swap.current"] == "0", "Observed cgroup swap")
         if full or "memory.swap.peak" in values:
             require(values["memory.swap.peak"] == "0", "Observed nonzero cgroup swap peak")
-        quota, period = values["cpu.max"].split()
-        require(quota != "max" and int(quota) == int(period), "Wrong enforced CPU quota")
-        require(values["cpuset.cpus.effective"], "No effective CPUs")
-    require(launch["leaf"]["memory.max"] == str(expected) and
-            launch["leaf"]["cpu.max"] == before["cpu.max"], "Launch and run limits differ")
+        require(one_cpu(values), "Wrong enforced CPU limit")
+    for field in ("memory.max", "memory.swap.max", "cpu.max", "cpuset.cpus.effective"):
+        require(launch["leaf"][field] == before[field] == after[field], "Launch and run limits differ")
+
+
+def oom_unchanged(*boundaries):
+    counters = None
+    complete = True
+    for values in boundaries:
+        if "memory.events" not in values:
+            complete = False
+            continue
+        current = {key: int(value) for key, value in
+                   (line.split() for line in values["memory.events"].splitlines())
+                   if key in ("oom", "oom_kill", "oom_group_kill")}
+        if not {"oom", "oom_kill"} <= current.keys():
+            complete = False
+            continue
+        if counters is not None:
+            require(counters == current, "cgroup OOM counters changed")
+        counters = current
+    return True if complete else None
+
+
+def verify_fixture(evidence):
+    root = (evidence / "fixture").resolve()
+    checked = set()
+    for line in (evidence / "fixture.sha256").read_text().splitlines():
+        record = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
+        require(record is not None, "Invalid fixture checksum inventory")
+        path = Path(record[2])
+        require(path.is_absolute() and path.is_file() and not path.is_symlink() and
+                path.resolve().is_relative_to(root), f"Invalid fixture file: {path}")
+        name = str(path.resolve().relative_to(root))
+        require(name not in checked and sha256(path) == record[1], f"Changed fixture file: {name}")
+        checked.add(name)
+    require({"candidate.json", "baseline.json", "tumor.vcf", "normal-a.vcf", "normal-b.vcf",
+             "savana135-model.vcf", "severus-v15-writer.vcf", "synthetic-netmhcpan.zip",
+             "reference/genome.fa", "reference/genome.fa.fai", "reference/annotation.gtf",
+             "reference/coding.fa", "reference/proteins.fa", "reference/transcripts.fa"} <= checked,
+            "Incomplete fixture inventory")
+    return len(checked)
+
+
+def verify_job(scope, evidence, launch, memory):
+    require(launch["mode"] == scope, "Evidence was collected for a different acceptance mode")
+    job = launch["job"]
+    require(re.fullmatch(r"[1-9]\d*", job["job_id"]) is not None and job["slots"] == 1 and
+            job["job_root_pid"] > 1, "Invalid recorded AGE job identity")
+    account = evidence / "age-accounting.txt"
+    terminal = read_accounting(account.read_text(), job)
+    if scope == "full":
+        require(launch["strict_refusal"] is None and
+                memory["verified_job_root_pid"] == job["job_root_pid"], "Missing dedicated job membership")
+        require(launch["host_memory_bytes"]["MemTotal"] > FULL_BYTES, "Insufficient Linux host capacity")
+        group = Path(launch["cgroup"]["group"])
+        require(group != Path("/sys/fs/cgroup"), "Expected a non-root job cgroup")
+        check_hierarchy(launch["cgroup"]["policy"], group, FULL_BYTES)
+        for moment in ("before", "after"):
+            boundary = memory[f"hierarchy_{moment}"]
+            require(boundary["hierarchy_visible"] and boundary["group"] == launch["cgroup"]["group"] and
+                    boundary["policy"] == launch["cgroup"]["policy"], "Unverified effective ancestor limits")
+    return dict(job_id=job["job_id"], hostname=terminal["hostname"], slots=1,
+                exit_status=0, accounting_sha256=sha256(account))
 
 
 def command_measurements(evidence):
@@ -144,14 +205,21 @@ def submitted_class_i_queries(work, run, observed, run_pid):
     return len(seen)
 
 
-def verify(scope, evidence, container_state=None):
+def verify(scope, evidence, fixed_head=None):
     work = evidence / "fixture/candidate"
     full = scope == "full"
-    expected = (32768 if full else 12288) * 1024**2
-    require((evidence / "workflow.exit").read_text().strip() == "0", "Workflow failed")
-    stages = command_measurements(evidence)
+    site = scope == "site-limit"
+    expected = FULL_BYTES if full else 12288 * 1024**2
     core = (evidence / "core.sha").read_text().strip()
     require(re.fullmatch("[0-9a-f]{40}", core) is not None, "Invalid fixed Core SHA")
+    require(fixed_head is None or core == fixed_head, "Wrong evidence Core SHA")
+    launch = load(evidence / "limits.json")
+    if scope != "control":
+        require(launch.get("mode") == scope, "Evidence was collected for a different acceptance mode")
+    require((evidence / "workflow.exit").read_text().strip() == "0", "Workflow failed")
+    stages = command_measurements(evidence)
+    memory = load(evidence / "memory/memory.json")
+    age = verify_job(scope, evidence, launch, memory) if scope != "control" else None
     states = {stage: load(work / f"status-{stage}.json") for stage in stages}
     for stage, value in states.items():
         require(value["action"] == stage and value["environment"]["package_source"] == [core] and
@@ -225,18 +293,17 @@ def verify(scope, evidence, container_state=None):
                 "source_origins", "candidates", "origins", "wild_type_pairs", "wild_type_queries", "evaluated_pairs"):
         require(summary[key] > 0, f"{key} missing from the workload")
 
-    launch = load(evidence / "limits.json")
-    memory = load(evidence / "memory/memory.json")
     require(memory["command_exit"] == 0 and memory["samples"] > 0 and
             memory["descendant_rss_peak_bytes_sampled"] > 0, "Incomplete process-tree measurement")
     before, after = (memory[f"cgroup_{point}"] for point in ("before", "after"))
-    compare_limits(before, after, launch["cgroup"], expected, full)
-    counters = [dict(x.split() for x in point["memory.events"].splitlines()) for point in (before, after)]
-    for count in ("oom", "oom_kill", "oom_group_kill"):
-        if count != "oom_group_kill" or any(count in x for x in counters):
-            require(counters[0][count] == counters[1][count], f"cgroup counter changed: {count}")
-    group_peak = int(after["memory.peak"])
-    require(0 < group_peak <= expected, "Invalid cgroup peak")
+    if not site:
+        compare_limits(before, after, launch["cgroup"], expected, full)
+    launch_counters = launch["cgroup"]["leaf"] if not site else launch["visible_v2_counters"]
+    oom_verified = oom_unchanged(launch_counters, before, after)
+    group_peak = int(after["memory.peak"]) if "memory.peak" in after else None
+    if not site:
+        require(oom_verified is True, "Missing cgroup OOM counters")
+        require(group_peak is not None and 0 < group_peak <= expected, "Invalid cgroup peak")
     sample_peak = 0
     disk_observations = 0
     samples = 0
@@ -245,44 +312,51 @@ def verify(scope, evidence, container_state=None):
             sample = json.loads(line)
             rss = sample["tree_rss_bytes"]
             require(rss >= 0 and rss == sum(sample["rss_by_pid"].values()), "Malformed RSS sample")
-            require(all(measured_count(sample["cgroup_bytes"][field])
-                        for field in ("current", "anon", "file")), "Incomplete memory breakdown")
+            if not site:
+                require(all(measured_count(sample["cgroup_bytes"][field])
+                            for field in ("current", "anon", "file")), "Incomplete memory breakdown")
+            if full:
+                policy = sample["verified_job_policy"]
+                require(sample["job_policy_error"] is None and policy is not None and
+                        all(policy[key] == before[key] for key in (
+                            "memory.max", "memory.swap.max", "memory.swap.current",
+                            "cpu.max", "cpuset.cpus.effective")), "Job cgroup changed or membership unverified")
             if sample["work_allocated_bytes"] is not None or sample["temp_allocated_bytes"] is not None:
                 require(measured_count(sample["work_allocated_bytes"]) and
                         measured_count(sample["temp_allocated_bytes"]), "Incomplete disk sample")
+                if full:
+                    require(sample["verified_ancestor_policy"] == launch["cgroup"]["policy"],
+                            "Ancestor cgroup changed during the job")
                 disk_observations += 1
             sample_peak = max(sample_peak, rss)
             samples += 1
     require(samples == memory["samples"] and sample_peak == memory["descendant_rss_peak_bytes_sampled"],
             "Process-tree summary differs from the observed samples")
-    if full:
+    if scope != "control":
+        summary["age"] = age
+        summary["evidence_sha256"] = {
+            name: sha256(evidence / name) for name in ("limits.json", "memory/memory.json", "memory/samples.jsonl",
+                                                     "fixture.sha256", "workflow.exit")}
         require(disk_observations > 0 and measured_count(memory["work_allocated_final_bytes"]) and
                 memory["work_allocated_final_bytes"] > 0, "Missing sampled disk measurements")
-        for counters_at_boundary in (before, after):
-            require({"cpu.stat", "io.stat", "memory.stat"} <= set(counters_at_boundary),
-                    "Missing cgroup accounting")
         require(measured_count(memory["work_allocated_peak_bytes_sampled"]) and
                 measured_count(memory["temp_allocated_peak_bytes_sampled"]) and
                 memory["work_allocated_peak_bytes_sampled"] >= memory["work_allocated_final_bytes"],
                 "Invalid disk usage summary")
-        require(container_state is not None, "Completed Docker state is required for full acceptance")
-        state = load(container_state)
-        require(state["Status"] == "exited" and state["Running"] is False and
-                state["OOMKilled"] is False and state["ExitCode"] == 0, "Container execution did not pass")
-        host = launch["host_memory_bytes"]
-        require(host["MemTotal"] > expected and host["MemAvailable"] >= expected,
-                "Insufficient independent Linux host capacity")
-        for moment in ("before", "after"):
-            boundary = memory[f"hierarchy_{moment}"]
-            require(boundary["hierarchy_visible"] and boundary["group"] == launch["cgroup"]["group"] and
-                    boundary["policy"] == launch["cgroup"]["policy"], "Unverified effective ancestor limits")
+        summary["fixture_files"] = verify_fixture(evidence)
         submitted = submitted_class_i_queries(work, run, obs, run_pid)
         require(submitted == summary["max_logical_i_queries"], "Logical and submitted query counts disagree")
         summary["submitted_unique_class_i_queries"] = submitted
         for key, minimum in (("preflight_events", 710000), ("phase_events", 710000),
                              ("max_logical_i_queries", 110000), ("evidence_metrics", 17750000)):
             require(summary[key] >= minimum, f"{key} only reached {summary[key]}, expected {minimum}")
-    summary.update(memory_max_bytes=expected, memory_peak_bytes=group_peak, sample_peak_tree_bytes=sample_peak,
+    if full:
+        for counters_at_boundary in (before, after):
+            require({"cpu.stat", "io.stat", "memory.stat"} <= set(counters_at_boundary),
+                    "Missing cgroup accounting")
+    summary.update(strict_32g_verified=full, memory_max_bytes=None if site else expected,
+                   visible_cgroup_memory_max=after.get("memory.max"), memory_peak_bytes=group_peak,
+                   cgroup_oom_verified=oom_verified, sample_peak_tree_bytes=sample_peak,
                    sampled_work_peak_bytes=memory["work_allocated_peak_bytes_sampled"],
                    sampled_scratch_peak_bytes=memory["temp_allocated_peak_bytes_sampled"])
     return summary
@@ -303,15 +377,22 @@ def publish(path, text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scope", choices=("full", "control"))
+    parser.add_argument("scope", choices=("full", "site-limit", "control"))
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--publish", action="store_true")
-    parser.add_argument("--container-state", type=Path)
+    receipt = parser.add_mutually_exclusive_group()
+    receipt.add_argument("--publish", action="store_true")
+    receipt.add_argument("--require-receipt", action="store_true")
+    parser.add_argument("--fixed-head")
     args = parser.parse_args()
     try:
-        text = json.dumps(verify(args.scope, args.evidence, args.container_state), indent=2) + "\n"
+        path = args.evidence / ("site-limit.json" if args.scope == "site-limit" else "acceptance.json")
+        prior = load(path) if args.require_receipt else None
+        result = verify(args.scope, args.evidence, args.fixed_head)
+        text = json.dumps(result, indent=2) + "\n"
         if args.publish:
-            publish(args.evidence / "acceptance.json", text)
+            publish(path, text)
+        if args.require_receipt:
+            require(prior == result, "Receipt does not match the verified execution")
         print(text, end="")
     except (KeyError, TypeError, ValueError, IndexError, OSError) as error:
         parser.exit(2, f"WGS acceptance refused: {error}\n")

@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_global_memory_acceptance import compare_limits, inventory, publish, sha256
+from measure_wgs_memory import one_cpu
+from shirokane_wgs_accounting import read_accounting
+from verify_global_memory_acceptance import compare_limits, inventory, oom_unchanged, publish, sha256, verify_job
 
 
 class AcceptanceGate(unittest.TestCase):
@@ -20,6 +22,56 @@ class AcceptanceGate(unittest.TestCase):
                            ("cpu.max", "max 100000"), ("cpuset.cpus.effective", "")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 compare_limits(leaf, {**leaf, key: value}, launch, budget, full=True)
+
+    def test_one_cpu_can_be_a_quota_or_a_single_effective_cpuset(self):
+        self.assertTrue(one_cpu({"cpu.max": "max 100000", "cpuset.cpus.effective": "17"}))
+        self.assertTrue(one_cpu({"cpu.max": "100000 100000", "cpuset.cpus.effective": "2-21"}))
+        self.assertFalse(one_cpu({"cpu.max": "200000 100000", "cpuset.cpus.effective": "2-21"}))
+
+    def test_age_identity_terminal_state_and_ambiguous_records(self):
+        job = dict(job_id="145", slots=1, hostname="compute01", owner="researcher", job_root_pid=23)
+        text = ("jobnumber 145\nhostname compute01.site\nowner researcher\n"
+                "taskid undefined\nslots 1\nfailed 0\nexit_status 0\n")
+        self.assertEqual(read_accounting(text, job)["exit_status"], "0")
+        for bad in (text + text, text.replace("145", "146"), text.replace("researcher", "other"),
+                    text.replace("compute01", "compute02"), text.replace("slots 1", "slots 2"),
+                    text.replace("taskid undefined", "taskid 1"), text.replace("failed 0", "failed 1"),
+                    text.replace("exit_status 0", "exit_status 137"), text.replace("exit_status 0", "")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read_accounting(bad, job)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "age-accounting.txt").write_text(text)
+            site = dict(mode="site-limit", job=job)
+            self.assertEqual(verify_job("site-limit", root, site, {})["job_id"], "145")
+            with self.assertRaisesRegex(ValueError, "different acceptance mode"):
+                verify_job("full", root, site, {})
+            parent = "/sys/fs/cgroup/age"
+            leaf = parent + "/145"
+            limits = {"memory.max": "max", "memory.high": "max", "cpu.max": "max 100000"}
+            bounds = dict(hierarchy_visible=True, group=leaf,
+                          policy={"/sys/fs/cgroup": {}, parent: limits,
+                                  leaf: {**limits, "memory.max": str(32 * 1024**3), "cpu.max": "100000 100000"}})
+            full = dict(mode="full", job=job, strict_refusal=None, cgroup=bounds,
+                        host_memory_bytes={"MemTotal": 64 * 1024**3})
+            measured = dict(verified_job_root_pid=23, hierarchy_before=bounds, hierarchy_after=bounds)
+            self.assertEqual(verify_job("full", root, full, measured)["job_id"], "145")
+            with self.assertRaisesRegex(ValueError, "ancestor limits"):
+                verify_job("full", root, full, {**measured, "hierarchy_after": {**bounds, "policy": {}}})
+            with self.assertRaisesRegex(ValueError, "membership"):
+                verify_job("full", root, full, {**measured, "verified_job_root_pid": None})
+            lower_parent = {**bounds, "policy": {**bounds["policy"], parent: {**limits, "memory.max": "17179869184"}}}
+            with self.assertRaisesRegex(ValueError, "lower memory.max"):
+                verify_job("full", root, {**full, "cgroup": lower_parent}, measured)
+
+    def test_oom_counters_distinguish_no_events_from_unobserved(self):
+        clear = {"memory.events": "oom 0\noom_kill 0"}
+        failure = {"memory.events": "oom 1\noom_kill 1"}
+        self.assertIs(oom_unchanged(clear, clear, clear), True)
+        self.assertIsNone(oom_unchanged({}, clear, clear))
+        self.assertIsNone(oom_unchanged({"memory.events": "max 1"}, {}, {}))
+        with self.assertRaisesRegex(ValueError, "OOM counters changed"):
+            oom_unchanged({}, clear, failure)
 
     def test_inventory_rejects_missing_duplicate_and_changed_payload(self):
         with tempfile.TemporaryDirectory() as temp:

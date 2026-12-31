@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Measure one command in its own Linux cgroup container.
+"""Measure one Linux workflow and, where available, its cgroup.
 
-The caller owns the enforced cgroup and captures the container's OOM state.
 This wrapper samples simultaneous descendant RSS separately from cgroup charges.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -19,16 +19,47 @@ def cgroup_location():
     return root / group.lstrip("/") if (root / group.lstrip("/") / "memory.current").is_file() else root
 
 
-def cgroup_values(root):
+def cgroup_values(root, optional=False):
     fields = ("memory.max", "memory.high", "memory.current", "memory.peak", "memory.events", "memory.swap.max",
               "cpu.max", "cpuset.cpus.effective",
               "memory.swap.current", "memory.swap.peak", "memory.stat", "io.stat", "cpu.stat")
     result = {}
     for key in fields:
         path = root / key
-        if path.is_file():
-            result[key] = path.read_text().strip()
+        try:
+            if path.is_file():
+                result[key] = path.read_text().strip()
+        except OSError:
+            if not optional:
+                raise
     return result
+
+
+def one_cpu(values):
+    cpus = values["cpuset.cpus.effective"]
+    quota, period = values["cpu.max"].split()
+    return int(period) > 0 and bool(cpus) and (quota == period or re.fullmatch(r"\d+", cpus) is not None)
+
+
+def check_hierarchy(policy, group, expected):
+    root = Path("/sys/fs/cgroup")
+    nodes = (group, *(p for p in group.parents if p == root or root in p.parents))
+    if root not in nodes or set(policy) != {str(node) for node in nodes}:
+        raise ValueError("Incomplete ancestor cgroup inventory")
+    for node in nodes:
+        # The mount root does not impose a controller limit of its own.
+        if node == root and node != group:
+            continue
+        limits = policy[str(node)]
+        if not all(field in limits for field in ("memory.max", "memory.high", "cpu.max")):
+            raise ValueError(f"Cannot inspect ancestor limits: {node}")
+        for field in ("memory.max", "memory.high"):
+            maximum = limits[field]
+            if maximum != "max" and int(maximum) < expected:
+                raise ValueError(f"{node} imposes a lower {field}")
+        quota, period = limits["cpu.max"].split()
+        if quota != "max" and int(quota) < int(period):
+            raise ValueError(f"{node} imposes a lower CPU quota")
 
 
 def cgroup_boundaries(expected, dedicated=False):
@@ -44,32 +75,115 @@ def cgroup_boundaries(expected, dedicated=False):
         mounts = [line.split(" - ", 1) for line in Path("/proc/self/mountinfo").read_text().splitlines()]
         if group == root or not any(a.split()[3:5] == ["/", str(root)] and
                                     b.split()[0] == "cgroup2" for a, b in mounts):
-            raise ValueError("Full acceptance requires --cgroupns=host with the hierarchy visible")
+            raise ValueError("Full acceptance requires a dedicated cgroup with its whole hierarchy visible")
     required = ("memory.current", "memory.peak", "memory.events", "memory.stat",
                 "memory.swap.current", "cpu.stat", "io.stat", "cpu.max", "cpuset.cpus.effective")
     if not all(field in leaf for field in required):
         raise ValueError("Required cgroup counters unavailable")
-    quota, period = leaf["cpu.max"].split()
-    if quota == "max" or int(quota) != int(period) or not leaf["cpuset.cpus.effective"]:
-        raise ValueError("Expected one CPU quota and a nonempty effective cpuset")
+    if not one_cpu(leaf):
+        raise ValueError("Expected one enforced CPU equivalent or a single CPU cpuset")
     limits = {}
     for node in nodes:
         values = cgroup_values(node)
-        policy = {k: values[k] for k in ("memory.max", "memory.high", "memory.swap.max",
-                                         "cpu.max", "cpuset.cpus.effective") if k in values}
-        # The root accounting cgroup does not itself impose a memory or CPU quota.
-        if node != root or node == group:
-            if not all(field in policy for field in ("memory.max", "memory.high", "cpu.max")):
-                raise ValueError(f"Cannot inspect ancestor limits: {node}")
-            for field in ("memory.max", "memory.high"):
-                maximum = policy[field]
-                if maximum != "max" and int(maximum) < expected:
-                    raise ValueError(f"{node} imposes a lower {field}")
-            quota, period = policy["cpu.max"].split()
-            if quota != "max" and int(quota) < int(period):
-                raise ValueError(f"{node} imposes a lower CPU quota")
-        limits[str(node)] = policy
+        limits[str(node)] = {k: values[k] for k in ("memory.max", "memory.high", "memory.swap.max",
+                                                  "cpu.max", "cpuset.cpus.effective") if k in values}
+    check_hierarchy(limits, group, expected)
     return {"group": str(group), "hierarchy_visible": group != root, "policy": limits, "leaf": leaf}
+
+
+def proc_cgroup(pid):
+    raw = Path(f"/proc/{pid}/cgroup").read_text()
+    return next((line.split(":", 2)[2] for line in raw.splitlines() if line.startswith("0::")), None)
+
+
+def visible_site_group():
+    # Do not mistake the host root for a job cgroup when the job's path is
+    # unmounted or a v1 hierarchy is in effect.
+    try:
+        path = proc_cgroup("self")
+        if path and path != "/":
+            group = Path("/sys/fs/cgroup") / path.lstrip("/")
+            if (group / "memory.current").is_file():
+                return group
+    except OSError:
+        pass
+    return None
+
+
+def site_v1_memory():
+    """Raw v1 evidence for site-limit only, with no strict-cap interpretation."""
+    fields = ("memory.limit_in_bytes", "memory.memsw.limit_in_bytes", "memory.max_usage_in_bytes",
+              "memory.memsw.max_usage_in_bytes", "memory.failcnt", "memory.oom_control", "memory.stat")
+    try:
+        membership = Path("/proc/self/cgroup").read_text().splitlines()
+        group = next(Path(path) for _, names, path in (line.split(":", 2) for line in membership)
+                     if "memory" in names.split(","))
+        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+        for line in mounts:
+            left, right = (part.split() for part in line.split(" - ", 1))
+            if right[0] != "cgroup" or "memory" not in right[2].split(","):
+                continue
+            root = Path(left[3])
+            if group.is_relative_to(root):
+                path = Path(left[4]) / group.relative_to(root)
+                counters = {}
+                for field in fields:
+                    try:
+                        counters[field] = (path / field).read_text().strip()
+                    except OSError:
+                        continue
+                if counters:
+                    return {"group": str(group), "mount": str(path), "raw_counters": counters}
+    except (OSError, StopIteration):
+        pass
+    return None
+
+
+def job_membership(group, root_pid, observed=()):
+    if (group / "cgroup.stat").is_file():
+        counts = dict(line.split() for line in (group / "cgroup.stat").read_text().splitlines())
+        if counts.get("nr_descendants") != "0":
+            raise ValueError("Expected a leaf job cgroup with no live subgroups")
+    else:
+        raise ValueError("Missing cgroup subtree inventory")
+    members = {int(x) for x in (group / "cgroup.procs").read_text().split()}
+    if root_pid not in members or os.getpid() not in members:
+        raise ValueError("Job runner and monitor do not share the measured cgroup")
+    def parent(pid):
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+    # The job shepherd may be charged to the same leaf. Only the direct
+    # ancestor chain can share it with the runner's descendants.
+    ancestors = {root_pid}
+    current = root_pid
+    while current > 1:
+        current = parent(current)
+        ancestors.add(current)
+    for pid in members:
+        if pid in ancestors:
+            continue
+        current = pid
+        try:
+            while current > 1 and current != root_pid:
+                current = parent(current)
+        except FileNotFoundError:
+            if not Path(f"/proc/{pid}").exists():
+                continue
+            raise
+        if current != root_pid:
+            raise ValueError("Measured cgroup contains a process outside the acceptance job")
+    expected_path = "/" + str(group.relative_to("/sys/fs/cgroup"))
+    for pid in observed:
+        try:
+            if proc_cgroup(pid) != expected_path:
+                raise ValueError("A sampled workflow process left the measured cgroup")
+        except FileNotFoundError:
+            continue
+
+
+def current_policy(group):
+    return {field: (group / field).read_text().strip() for field in (
+        "memory.max", "memory.swap.max", "memory.swap.current", "cpu.max", "cpuset.cpus.effective")}
 
 
 def process_tree_rss(pid):
@@ -100,9 +214,12 @@ def process_tree_rss(pid):
 
 
 def memory_sample(root):
+    if root is None:
+        return {}
     fields = {"anon", "file", "kernel", "shmem", "file_dirty", "file_writeback"}
+    stats = root / "memory.stat"
     breakdown = {key: int(value) for key, value in
-                 (line.split() for line in (root / "memory.stat").read_text().splitlines())
+                 (line.split() for line in (stats.read_text().splitlines() if stats.is_file() else []))
                  if key in fields}
     peak = root / "memory.peak"
     return {"current": int((root / "memory.current").read_text()),
@@ -126,8 +243,11 @@ def main():
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--temp", type=Path, required=True)
-    parser.add_argument("--expect-limit-mib", type=int, required=True)
+    limits = parser.add_mutually_exclusive_group(required=True)
+    limits.add_argument("--expect-limit-mib", type=int)
+    limits.add_argument("--site-limit", action="store_true")
     parser.add_argument("--require-host-cgroup", action="store_true")
+    parser.add_argument("--job-root-pid", type=int)
     parser.add_argument("--disk-sample-seconds", type=float, default=10)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     # Options precede the evidence path so REMAINDER can preserve CLI args.
@@ -139,13 +259,17 @@ def main():
         parser.error("a command is required")
     args.evidence.mkdir(parents=True, exist_ok=False)
     args.temp.mkdir(parents=True, exist_ok=True)
-    group = cgroup_location()
+    group = visible_site_group() if args.site_limit else cgroup_location()
     boundaries = (cgroup_boundaries(args.expect_limit_mib * 1024**2,
                                     dedicated=args.require_host_cgroup)
                   if args.require_host_cgroup else None)
-    before = cgroup_values(group)
-    if before.get("memory.max") != str(args.expect_limit_mib * 1024**2) or before.get("memory.swap.max") != "0":
+    before = cgroup_values(group, optional=args.site_limit) if group else {}
+    legacy_before = site_v1_memory() if args.site_limit and not before else None
+    if not args.site_limit and (before.get("memory.max") != str(args.expect_limit_mib * 1024**2) or
+                                before.get("memory.swap.max") != "0"):
         parser.error("expected dedicated cgroup limit and disabled cgroup swap")
+    if args.job_root_pid is not None:
+        job_membership(group, args.job_root_pid)
     # Preserve the enforced limits even if the kernel kills the entire group.
     (args.evidence / "cgroup-before.json").write_text(json.dumps(before, indent=2) + "\n")
     env = dict(os.environ, TMPDIR=str(args.temp), NEO_WORKFLOW_PROGRESS="1",
@@ -161,23 +285,45 @@ def main():
             stdout=log, stderr=subprocess.STDOUT, env=env)
         while child.poll() is None:
             current_rss, processes = process_tree_rss(child.pid)
+            now = time.monotonic()
+            policy = None
+            ancestor_policy = None
+            policy_error = None
+            if args.job_root_pid is not None:
+                try:
+                    job_membership(group, args.job_root_pid, processes)
+                    policy = current_policy(group)
+                    if now >= next_disk:
+                        ancestor_policy = cgroup_boundaries(args.expect_limit_mib * 1024**2,
+                                                            dedicated=True)["policy"]
+                except (ValueError, OSError) as error:
+                    policy_error = str(error)
             rss = max(rss, current_rss)
             work_bytes = temp_bytes = None
-            now = time.monotonic()
             if now >= next_disk:
                 work_bytes = directory_bytes(args.work)
                 temp_bytes = directory_bytes(args.temp)
                 work_peak = max(work_peak, work_bytes)
                 temp_peak = max(temp_peak, temp_bytes)
                 next_disk = now + args.disk_sample_seconds
+            try:
+                observed_memory = memory_sample(group)
+            except OSError:
+                if not args.site_limit:
+                    raise
+                observed_memory = {}
             samples.write(json.dumps({"unix_seconds": time.time(), "tree_rss_bytes": current_rss,
-                "rss_by_pid": processes, "cgroup_bytes": memory_sample(group),
+                "rss_by_pid": processes, "cgroup_bytes": observed_memory,
+                "verified_job_policy": policy, "verified_ancestor_policy": ancestor_policy,
+                "job_policy_error": policy_error,
                 "work_allocated_bytes": work_bytes, "temp_allocated_bytes": temp_bytes}) + "\n")
             polls += 1
             time.sleep(1)
     final_work = directory_bytes(args.work)
     final_boundaries = (cgroup_boundaries(args.expect_limit_mib * 1024**2, dedicated=True)
                         if args.require_host_cgroup else None)
+    if args.job_root_pid is not None:
+        job_membership(group, args.job_root_pid)
     stats = {
         "command_exit": child.returncode,
         "wall_seconds_including_sampling": time.monotonic() - started,
@@ -189,9 +335,13 @@ def main():
         "cgroup_before": before,
         "hierarchy_before": boundaries,
         "hierarchy_after": final_boundaries,
+        "verified_job_root_pid": args.job_root_pid,
         "disk_sampling_seconds": args.disk_sample_seconds,
-        "cgroup_after": cgroup_values(group),
+        "cgroup_after": cgroup_values(group, optional=args.site_limit) if group else {},
     }
+    if args.site_limit:
+        stats["v1_memory_before"] = legacy_before
+        stats["v1_memory_after"] = site_v1_memory() if legacy_before else None
     (args.evidence / "memory.json").write_text(json.dumps(stats, indent=2) + "\n")
     return child.returncode
 

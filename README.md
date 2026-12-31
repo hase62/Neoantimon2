@@ -140,8 +140,9 @@ For constrained memory, see [WGS memory and storage](docs/user/standard-workflow
 for streamed export annotations and Origin reports, the projected CLI reopen,
 the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
-for streamed run identity, physical NetMHCpan batches, retry and the
-remaining full-scale Linux acceptance.
+for streamed run identity, physical NetMHCpan batches and retry.
+The [SHIROKANE synthetic WGS acceptance](docs/user/shirokane-wgs-acceptance.md)
+runs the fixed full-scale test in a native AGE job before real-data reacceptance.
 Post-Prediction Evidence is stored and validated in parts. See
 [WGS Evidence recovery and acceptance](docs/user/standard-workflow.md#wgs-evidence-recovery-and-acceptance)
 for legacy results, report recovery and memory-limited acceptance.

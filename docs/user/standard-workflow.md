@@ -600,13 +600,10 @@ checks those columns, query completeness and requested paired peptides.
 The report stores physical artifact details from the execution that
 produced it. Raw references and row numbers can differ between layouts.
 
-Use the [synthetic Linux acceptance runner](../../scripts/development/run_global_memory_acceptance.sh)
-on a dedicated Linux host with enough capacity for the host and a
-32 GiB cgroup, one enforced CPU quota and cgroup swap disabled. Use a fresh
-writable volume and an existing image with R, package dependencies, Git,
-Python 3, tcsh and GNU time. Supply the clean fixed checkout as a read-only
-mount. The runner bootstraps into an isolated library and saves CPU and
-memory settings, fixture hashes, all four CLI exit codes, process-tree
+Use the [native SHIROKANE acceptance procedure](shirokane-wgs-acceptance.md)
+in an allocated AGE batch job with a clean fixed checkout. The runner
+bootstraps into an isolated library and saves CPU and memory settings,
+fixture hashes, all four CLI exit codes, process-tree
 RSS, cgroup counters and observed workload sizes. The acceptance
 verifier requires at least 710,000 preflight and materialized phase Events,
 110,000 unique queries in a logical Class I allele batch and
@@ -616,16 +613,19 @@ Class I query load closer to the target. It preserves each locus and Origin.
 The lower-memory fixture also runs mock Class II prediction. Both use
 deterministic mock predictors in the end-to-end measurement.
 
-The [WSL2 host procedure](wsl2-wgs-acceptance.md) supplies the Docker build,
-mounts, commands, and comparison workflow. The host publishes the full
-receipt after verifying the terminal container state and the saved outputs.
+Strict acceptance requires a dedicated Linux cgroup with an effective 32 GiB
+hard limit, no swap and one enforced CPU. It also requires successful AGE
+accounting after the job ends. Use the separate `site-limit` mode when
+the scheduler allocation is available and the hard limit cannot be proved.
+Its completion record carries the site scope and cannot unlock real-data
+reacceptance.
 
 The proposed full fixture is for independent 32 GiB acceptance. Completion
 at that scale and patient WGS memory requirements remain open. Compare
 the same fixture against the preceding fixed revision on the same host,
 pin predictor assets, and account for physical output differences when
 reviewing the existing strict report and checkpoint comparisons.
-Use the [site workflow](../../scripts/development/reaccept_wgs_evidence.sh)
+Use the [fixed real-data wrapper](../../scripts/development/reaccept_shirokane_global_memory.sh)
 for real data once the full synthetic acceptance passes. Preserve earlier
 results and choose a new output directory.
 
