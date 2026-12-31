@@ -119,15 +119,21 @@ Keep the candidate evidence intact. Run the fixed baseline
 with one slot and enough approved memory. Use the **same** generated inputs
 and baseline config from the synthetic fixture directory. If the baseline
 cannot finish, retain its diagnostics and distinguish a comparison of
-completed checkpoints from a complete comparison. The following shell
-body runs inside the baseline allocation. Use a fresh baseline checkout,
-library and logs.
+completed checkpoints from a complete comparison. Obtain a fresh baseline
+checkout before starting the comparison job.
 
 ```sh
 BASE_SHA=c3d9a8b05b9da459cca41a5539a03c8b7261b104
 BASE_CORE="$HOME/neo-wgs-baseline"
 git clone https://github.com/hase62/Neoantimon2.git "$BASE_CORE"
 git -C "$BASE_CORE" checkout --detach "$BASE_SHA"
+```
+
+Inside the baseline allocation, use that checkout and a separate library
+and log directory. The compute run uses the staged sources and fixture.
+
+```sh
+test "$(git -C "$BASE_CORE" rev-parse HEAD)" = "$BASE_SHA"
 sha256sum -c "$NEO_SYNTHETIC_OUT/fixture.sha256"
 export NEO_WORKFLOW_R_LIB="$NEO_SYNTHETIC_OUT/baseline-library-$BASE_SHA"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1

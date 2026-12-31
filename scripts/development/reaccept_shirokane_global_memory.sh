@@ -14,9 +14,14 @@ NEO_ENFORCED_MIB=32768
 export NEO_CORE NEO_ACCEPT_R_VERSION NEO_MEMORY_GIB NEO_WGS_MEMORY_MIB NEO_ENFORCED_MIB
 unset NEO_PREDICTION_BATCH_QUERIES
 scripts=$root/scripts/development
+case "${1:-}:$#" in
+    verify-synthetic:1|receipt:1|run:4|site-run:4|compare-saved:4) ;;
+    *) printf '%s\n' 'Usage: reaccept_shirokane_global_memory.sh verify-synthetic|receipt|run|site-run|compare-saved ...' >&2; exit 64 ;;
+esac
 case "${1:-}" in
     verify-synthetic|run|site-run)
         : "${NEO_SYNTHETIC_32_EVIDENCE:?Set the finished strict synthetic output directory}"
+        case "$NEO_SYNTHETIC_32_EVIDENCE" in /*) ;; *) exit 64 ;; esac
         python3 "$scripts/verify_global_memory_acceptance.py" full "$NEO_SYNTHETIC_32_EVIDENCE" \
             --fixed-head "$NEO_FIXED_HEAD" --require-receipt
         if [ "$1" = verify-synthetic ]; then exit 0; fi
