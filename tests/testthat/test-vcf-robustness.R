@@ -204,26 +204,6 @@ test_that('INFO/FORMAT order, record order and duplicate occurrence provenance a
   expect_length(merged[[1]]$event_details_json$source_records,2L)
 })
 
-test_that("staged Event merge releases completed groups without changing provenance precedence", {
-  count <- 4100L
-  ids <- sprintf("event-%05d", seq_len(count))
-  make_row <- function(id, source, label) list(event_id = id, label = label,
-    event_details_json = list(source_records = list(list(input_id = source, line = 2L,
-      caller = source, original = list(filter = "PASS")))))
-  staged <- new.env(parent = emptyenv())
-  staged$rows <- c(lapply(rev(ids), make_row, source = "first", label = "first-row"),
-    lapply(ids[c(4096L, 1L, 4097L)], make_row, source = "second", label = "later-row"))
-  merged <- Neoantimon2:::event_merge_staged(staged)
-  expect_identical(vapply(merged, `[[`, "", "event_id"), ids)
-  expect_identical(unique(vapply(merged, `[[`, "", "label")), "first-row")
-  for (j in c(1L, 4096L, 4097L)) {
-    expect_setequal(vapply(merged[[j]]$caller_evidence_json, `[[`, "", "input_id"), c("first", "second"))
-    expect_null(merged[[j]]$original_record_ref)
-  }
-  expect_identical(merged[[4098L]]$original_record_ref, "first:2")
-  expect_true(all(vapply(staged$rows, is.null, TRUE)))
-})
-
 test_that("mixed DeepVariant germline GTs preserve called ALT records and count missing data", {
   make <- function(gt, filter = "PASS", alt = "C,G", format = "GT:PS",
                    info = ".", pos = 2L) {

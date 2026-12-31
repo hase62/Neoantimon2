@@ -74,24 +74,14 @@ event_record_row <- function(project, input, normalized, provenance, role, calle
 }
 
 event_merge_rows <- function(rows) {
-  staged <- new.env(parent = emptyenv())
-  staged$rows <- rows
-  event_merge_staged(staged)
-}
-
-event_merge_staged <- function(staged) {
-  if (!length(staged$rows)) return(staged$rows)
-  ids <- vapply(staged$rows, `[[`, "", "event_id")
-  ordered <- order(ids, method = "radix")
-  sorted <- ids[ordered]
-  starts <- c(1L, which(sorted[-1L] != sorted[-length(sorted)]) + 1L, length(sorted) + 1L)
-  count <- length(starts) - 1L
-  out <- vector("list", count)
-  merge_group <- function(group) {
-    row <- group[[1L]]
+  if (!length(rows)) return(rows)
+  ids <- vapply(rows, `[[`, "", "event_id")
+  by_id <- split(seq_along(rows), ids)
+  out <- lapply(by_id, function(indices) {
+    row <- rows[[indices[[1L]]]]
     records <- row$event_details_json$source_records
-    if (length(group) > 1L)
-      records <- unlist(lapply(group, function(x) x$event_details_json$source_records),
+    if (length(indices) > 1L)
+      records <- unlist(lapply(rows[indices], function(x) x$event_details_json$source_records),
         recursive = FALSE)
     if (length(records) > 1L) {
       keys <- vapply(records, canonical_bytes, "")
@@ -109,19 +99,8 @@ event_merge_staged <- function(staged) {
       caller = if (is.null(x$caller)) "unknown" else x$caller,
       source_record = paste0(x$input_id, ":", x$line)))
     row
-  }
-  # The input is owned by this stage. Release consumed source rows as
-  # merged rows accumulate instead of retaining both complete graphs.
-  # Stable radix order retains input precedence for equal Event IDs.
-  for (first in seq.int(1L, count, by = 4096L)) {
-    last <- min(first + 4095L, count)
-    for (i in seq.int(first, last)) {
-      indices <- ordered[seq.int(starts[[i]], starts[[i + 1L]] - 1L)]
-      out[[i]] <- merge_group(staged$rows[indices])
-    }
-    staged$rows[ordered[seq.int(starts[[first]], starts[[last + 1L]] - 1L)]] <- list(NULL)
-  }
-  out
+  })
+  unname(out[order(vapply(out, `[[`, "", "event_id"), method = "radix")])
 }
 
 event_vcf_meta <- function(line) {
@@ -1066,8 +1045,7 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
   if (is.null(bundle)) bundle <- run_progress_stage(project, "event_reference_bundle",
     reference_bundle(project, retain_indexes = TRUE))
   reference <- event_reference_open(bundle); on.exit(event_reference_close(reference))
-  staged <- new.env(parent = emptyenv())
-  staged$rows <- list()
+  rows <- list()
   somatic_samples <- vapply(Filter(function(input) startsWith(input$input_role, "somatic_"),
     project$inputs), `[[`, "", "sample_id")
   if (scoped) {
@@ -1087,7 +1065,7 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
         sample %in% somatic_samples) {
       plan <- plans[[sample]]
       if (is.null(plan)) {
-        own <- Filter(function(row) identical(row$sample_id, sample), staged$rows)
+        own <- Filter(function(row) identical(row$sample_id, sample), rows)
         normals <- Filter(function(source) identical(source$sample_id, sample) &&
           source$input_role == "germline_vcf", inputs)
         build_plan <- function(trace = NULL) {
@@ -1131,8 +1109,7 @@ event_import_project <- function(project, audit = NULL, scoped = FALSE, bnd = li
       sequence_entire_region = event_parse_sequence(project, input),
       germline_snp_table = event_parse_snp_table(project, input, reference, plan),
       somatic_bnd_table = event_parse_bnd_table(project, input, reference))
-    staged$rows <- c(staged$rows, parsed)
-    parsed <- NULL
+    rows <- c(rows, parsed)
   }
-  run_progress_stage(project, "event_provenance_merge", event_merge_staged(staged))
+  run_progress_stage(project, "event_provenance_merge", event_merge_rows(rows))
 }
