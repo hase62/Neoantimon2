@@ -571,6 +571,14 @@ query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
 for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
+With indexed Peptide checkpoints and no configured somatic-evidence sources,
+the standard CLI reads the verified Phase Event checkpoint into a temporary
+disk index after prediction. Evidence generation and snapshot serialization
+visit Events in checkpoint order. The checkpoint checksum, Event schema,
+identity and the Candidate–Origin–Event links are validated. The scratch
+index uses TMPDIR and is removed after the worker completes. Runs with
+configured somatic-evidence sources retain the existing Event read path.
+
 For large Event imports, Phase computes assertions and orientation edges
 before writing resolved Events in their original order. The writer validates
 the global primary key and each emitted record. The Phase stage applies the
