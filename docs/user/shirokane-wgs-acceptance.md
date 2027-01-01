@@ -118,7 +118,9 @@ raw output in `age-accounting.txt`. It verifies job number, host, owner, one
 slot and terminal scheduler/process success. Ambiguous records and missing
 evidence prevent acceptance. It verifies all four CLI exits, independent
 reopen, Result and Report validation, fixture/report/export checksums,
-and the measured 710,000 materialized Events, 110,000 unique logical
+and measurements from the separate science, export and report workers.
+The worker IDs must match their progress records. The finalizer also checks
+710,000 materialized Events, 110,000 unique logical
 Class I queries and 17,750,000 metric rows as minimums. It then publishes
 `acceptance.json` atomically. For a job run in site mode use
 `finalize site-limit`; the recorded mode is fixed at launch. Keep the raw

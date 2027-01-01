@@ -543,6 +543,15 @@ individual record, the query plan, and parts of CLI coverage and report joins
 can require memory proportional to the run size. The MHCflurry adapter still
 reads the complete CSV for each logical batch.
 
+The standard CLI runs scientific analysis, interoperability export and
+reporting in three consecutive R processes. Each worker releases its heap
+before the next starts. Export and report bind to the validated snapshot and
+recheck the committed artifact hashes. The CLI reports the three process IDs
+in `status-run.json` and keeps the existing exit codes. Rerun `run` after an
+interruption to reopen the scientific checkpoint and finish any pending
+outputs. Use `NEO_WGS_RUN_PROCESSES=single` for a same-build memory comparison
+in a separate output directory. The in-process R API remains available.
+
 Phase Events, transcript and reference indexes, Candidates, prediction plans,
 report joins and structural-extension outputs can still require substantial
 memory. Older Peptide formats and workflows

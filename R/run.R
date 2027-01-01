@@ -201,7 +201,7 @@ runtime_snapshot_origin_index <- function(project, manifest) {
 }
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
-                                  progress_path = NULL, compact = FALSE, indexed = FALSE) {
+                                  progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -215,6 +215,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
     stop("Runtime snapshot checkpoint integrity failure", call. = FALSE)
   if (compact && !identical(manifest$status, "COMPLETED"))
     stop("Compact reopen requires a completed snapshot")
+  if (!is.null(validated_sha256) && (!identical(manifest$status, "COMPLETED") ||
+      !identical(validated_sha256, cp[[1L]]$output_records[[1L]]$checksum$value)))
+    stop("Previously validated runtime snapshot differs from the current checkpoint")
   projection <- if (compact) function(field, rows) switch(field,
     neoantigen_results = lapply(rows, function(row) row[c("candidate_id", "hla_class")]),
     peptide_origins = list(length(rows)), NULL)
@@ -259,9 +262,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   run_progress_stage(project, "result_validation", {
     # The committed snapshot was validated before serialization. Compact CLI
     # reopen verifies its bytes against that immutable checkpoint, then retains
-    # only the fields needed by the CLI status. Full-object readers validate all
-    # relations after decoding as before.
-    if (!compact) validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
+    # only the fields needed by the CLI status. A split CLI worker can reuse
+    # the full validation of this exact committed snapshot by its predecessor.
+    if (!compact && is.null(validated_sha256)) validate_snapshot(snapshot, runtime_contract(snapshot), progress = if (!is.null(progress_path))
       function(table, rows) run_progress(progress_path, "result_validation", "UPDATE",
         started, list(table = table, rows = rows)))
     validate_runtime_manifest(snapshot, project, manifest)
@@ -343,7 +346,7 @@ neo_run <- function(project) run_runtime(project)
 
 # Adapter injection is internal and restricted to synthetic/mock fixtures.
 run_runtime <- function(project, adapter = NULL, finish = function(project, snapshot) project,
-                        indexed = FALSE) {
+                        indexed = FALSE, finish_science = NULL) {
   if (!inherits(project, "neo_project")) stop("project must be a neo_project", call. = FALSE)
   peptide_fasta_verify(project)
   if (!is.null(adapter)) {
@@ -352,7 +355,8 @@ run_runtime <- function(project, adapter = NULL, finish = function(project, snap
       stop("Injected adapters are restricted to synthetic/mock projects", call. = FALSE)
   } else adapter <- default_runtime_adapter
   if (is.null(project$path)) project <- initialize_run(project)
-  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish, indexed = indexed))
+  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish,
+    indexed = indexed, finish_science = finish_science))
 }
 
 runtime_postrun <- function(project, snapshot, check_priority) {
@@ -365,7 +369,8 @@ runtime_postrun <- function(project, snapshot, check_priority) {
   invisible(NULL)
 }
 
-run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed = FALSE) {
+run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed = FALSE,
+                                finish_science = NULL) {
   manifest <- read_manifest(project$path)
   completed <- manifest$status == "COMPLETED"
   if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project), indexed = indexed)
@@ -410,6 +415,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
       stop(conditionMessage(e), call. = FALSE)
     })
   }
+  if (!is.null(finish_science)) return(finish_science(project, completed))
   run_progress_stage(project, "result_optional_postrun", runtime_postrun(project, snapshot, completed))
   if (export) run_progress_stage(project, "result_interoperability_export",
     export_bundle(project, snapshot = snapshot, return_graph = FALSE))

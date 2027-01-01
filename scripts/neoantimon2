@@ -37,4 +37,38 @@ if command -v git >/dev/null 2>&1 && [ -e "$root/.git" ]; then
     NEO_WORKFLOW_CHECKOUT=$(git -C "$root" rev-parse HEAD)
     export NEO_WORKFLOW_CHECKOUT
 fi
+unset NEO_WORKFLOW_WORKER NEO_WORKFLOW_HANDOFF
+if [ "${1:-}" = run ] && [ "$#" -eq 2 ]; then
+    case "${NEO_WGS_RUN_PROCESSES:-split}" in
+        single) ;;
+        split)
+            # Each worker exits before the next begins. The handoff contains a
+            # small bound project receipt, independent of the runtime snapshot.
+            umask 077
+            NEO_WORKFLOW_HANDOFF=$(mktemp "${TMPDIR:-/tmp}/neo-workflow.XXXXXX")
+            export NEO_WORKFLOW_HANDOFF
+            trap 'rm -f "$NEO_WORKFLOW_HANDOFF"' 0
+            child=
+            finish_on_signal() {
+                if [ -n "$child" ]; then
+                    kill -s "$1" "$child" 2>/dev/null || :
+                    wait "$child" || :
+                fi
+                exit "$2"
+            }
+            trap 'finish_on_signal HUP 129' HUP
+            trap 'finish_on_signal INT 130' INT
+            trap 'finish_on_signal TERM 143' TERM
+            for NEO_WORKFLOW_WORKER in science export report; do
+                export NEO_WORKFLOW_WORKER
+                Rscript --vanilla "$root/inst/setup/workflow.R" "$@" &
+                child=$!
+                wait "$child"
+                child=
+            done
+            exit 0
+            ;;
+        *) printf '%s\n' 'NEO_WGS_RUN_PROCESSES must be split or single' >&2; exit 64 ;;
+    esac
+fi
 exec Rscript --vanilla "$root/inst/setup/workflow.R" "$@"

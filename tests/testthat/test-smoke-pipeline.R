@@ -54,6 +54,27 @@ test_that("minimal project-run-accessor-resume path preserves ungraded candidate
   expect_identical(Neoantimon2:::run_runtime(resumed)$run_id, p$run_id)
 })
 
+test_that("deferred CLI output reuses only the verified scientific snapshot", {
+  n <- asNamespace("Neoantimon2")
+  receipt <- n$run_runtime(t004_project(), adapter = t004_adapter(),
+    finish_science = function(project, completed) list(project = project, completed = completed))
+  p <- receipt$project
+  expect_false(receipt$completed)
+  expect_false(dir.exists(file.path(p$path, "results", "export_bundle")))
+  manifest <- n$read_manifest(p$path)
+  expect_identical(manifest$status, "COMPLETED")
+  sha <- manifest$checkpoints[[1L]]$output_records[[1L]]$checksum$value
+  expect_identical(n$read_runtime_snapshot(p, validated_sha256 = sha), n$read_runtime_snapshot(p))
+  expect_error(n$read_runtime_snapshot(p, validated_sha256 = strrep("0", 64)),
+    "Previously validated runtime snapshot differs")
+  reopened <- n$run_runtime(p, adapter = function(project) stop("unexpected science replay"),
+    finish_science = function(project, completed) completed)
+  expect_true(reopened)
+  expect_identical(n$runtime_output_record(p)$checksum$value, sha)
+  cat("\n", file = n$runtime_snapshot_path(p), append = TRUE)
+  expect_error(n$read_runtime_snapshot(p, validated_sha256 = sha), "integrity|checksum", ignore.case = TRUE)
+})
+
 test_that("result filters are non-destructive views", {
   p <- Neoantimon2:::run_runtime(t004_project(), adapter = t004_adapter())
   all <- neo_results(p)

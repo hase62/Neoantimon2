@@ -7,7 +7,7 @@ from unittest.mock import patch
 from measure_wgs_memory import cgroup_location, one_cpu, proc_cgroup
 from shirokane_wgs_accounting import main as age_precheck, read_accounting
 from verify_global_memory_acceptance import (compare_limits, inventory, oom_unchanged, publish,
-                                              sha256, verify_fixture_scope, verify_job)
+                                              sha256, verify_fixture_scope, verify_job, verify_run_processes)
 
 
 class AcceptanceGate(unittest.TestCase):
@@ -127,6 +127,20 @@ class AcceptanceGate(unittest.TestCase):
             table.write_text("edit\n")
             with self.assertRaises(ValueError):
                 inventory(root, rows, {table.name})
+
+    def test_split_workers_bind_to_their_own_measured_stages(self):
+        run = {"run_processes": {"science": 101, "export": 102, "report": 103}}
+        obs = {"cli_committed_snapshot": [(102, {}), (103, {})],
+               "result_validation": [(101, {}), (102, {}), (103, {}), (104, {})],
+               "cli_report_validation": [(103, {}), (104, {})]}
+        self.assertEqual(verify_run_processes(run, obs, 101, 104), run["run_processes"])
+        self.assertEqual(set(verify_run_processes({}, {}, 101, 104).values()), {101})
+        with self.assertRaisesRegex(ValueError, "independent processes"):
+            verify_run_processes(run, obs, 101, 103)
+        with self.assertRaisesRegex(ValueError, "Missing committed snapshot verification"):
+            verify_run_processes(run, {**obs, "cli_committed_snapshot": [(102, {})]}, 101, 104)
+        with self.assertRaisesRegex(ValueError, "Missing report validation"):
+            verify_run_processes(run, {**obs, "cli_report_validation": [(104, {})]}, 101, 104)
 
     def test_first_publishing_preserves_existing_receipt(self):
         with tempfile.TemporaryDirectory() as temp:

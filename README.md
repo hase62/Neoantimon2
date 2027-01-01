@@ -142,7 +142,9 @@ the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
 for streamed run identity, physical NetMHCpan batches and retry. Large Native
 predictions save scores, statuses and WT comparisons in a typed checkpoint
-that CLI reporting and reopen read in pages.
+that CLI reporting and reopen read in pages. The standard CLI runs analysis,
+interoperability export and report in consecutive R processes so each worker
+releases its heap before the next starts.
 Large reconstruction and translation stages write typed Contexts to indexed
 checkpoints as they are generated. Peptide generation reads translated
 Contexts in order and writes Origins, their occurrences and Candidate records

@@ -39,7 +39,7 @@ merged_runtime_origins <- function(store, added) {
       external_error("ANNOTATION_CONFLICT", paste("Origin", ids[[positions[[1L]]]]))
   }
   first <- !duplicated(ids)
-  added <- stats::setNames(external_plain(unname(added[first])), ids[first])
+  added <- if (length(ids)) stats::setNames(external_plain(unname(added[first])), ids[first]) else list()
   with_peptide_store(store, function(db) {
     core_ids <- DBI::dbGetQuery(db, "SELECT id FROM origins ORDER BY id")$id
     shared <- intersect(names(added), core_ids)

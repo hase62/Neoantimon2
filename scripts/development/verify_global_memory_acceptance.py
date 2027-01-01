@@ -218,6 +218,24 @@ def submitted_class_i_queries(work, run, observed, run_pid):
     return len(seen)
 
 
+def verify_run_processes(run, obs, run_pid, reopen_pid):
+    processes = run.get("run_processes")
+    if processes is None:
+        return dict(science=run_pid, export=run_pid, report=run_pid)
+    require(isinstance(processes, dict) and set(processes) == {"science", "export", "report"},
+            "Invalid workflow worker inventory")
+    require(all(type(pid) is int and pid > 0 for pid in processes.values()) and
+            processes["science"] == run_pid and len(set(processes.values()) | {reopen_pid}) == 4,
+            "Workflow workers and reopen must use independent processes")
+    for phase in ("export", "report"):
+        require(any(pid == processes[phase] for pid, _ in obs.get("cli_committed_snapshot", [])) and
+                any(pid == processes[phase] for pid, _ in obs.get("result_validation", [])),
+                f"Missing committed snapshot verification in {phase} worker")
+    require(any(pid == processes["report"] for pid, _ in obs.get("cli_report_validation", [])),
+            "Missing report validation in report worker")
+    return processes
+
+
 def verify(scope, evidence, fixed_head=None):
     work = evidence / "fixture/candidate"
     full = scope == "full"
@@ -267,12 +285,15 @@ def verify(scope, evidence, fixed_head=None):
     run_pid = obs["result_serialization"][-1][0]
     reopen_pid = obs["result_reopen_projection"][-1][0]
     require(run_pid != reopen_pid, "Reopen did not use an independent process")
+    workers = verify_run_processes(run, obs, run_pid, reopen_pid)
     require(any(pid == run_pid for pid, _ in obs["result_validation"]) and
             any(pid == reopen_pid for pid, _ in obs["result_validation"]), "Missing result validation step")
     for name in ("phase_assertion_generation", "reconstruction", "translation", "peptide",
                  "peptide_self_search", "source_validation", "prediction_physical_plan",
                  "source_evidence_batches", "result_interoperability_export", "cli_reporting"):
-        require(any(pid == run_pid and row["rss_kib"] > 0 and
+        stage_pid = {"result_interoperability_export": workers["export"],
+                     "cli_reporting": workers["report"]}.get(name, run_pid)
+        require(any(pid == stage_pid and row["rss_kib"] > 0 and
                     row["elapsed_sec"] >= 0 and row["cpu_sec"] >= 0 and
                     set(row["process_io"]) >= {"read_bytes", "write_bytes"}
                     for pid, row in obs[name]), f"Missing stage measurement: {name}")
@@ -298,7 +319,7 @@ def verify(scope, evidence, fixed_head=None):
                    wild_type_pairs=sum(row["pairs"] for _, row in obs["prediction_snv_pair_plan"]),
                    wild_type_queries=sum(row["wild_type_queries"] for _, row in obs["prediction_snv_pair_plan"]),
                    evaluated_pairs=run["prediction"]["snv_pairs"]["counts"]["SUCCESS"],
-                   run_pid=run_pid, reopen_pid=reopen_pid, cli_phases=stages)
+                   run_pid=run_pid, reopen_pid=reopen_pid, run_processes=workers, cli_phases=stages)
     require(summary["preflight_events"] == summary["phase_events"] == summary["evidence_events"] and
             summary["evidence_metrics"] >= summary["evidence_events"] * 25,
             "Event/Phase/Evidence disposition mismatch")
