@@ -170,3 +170,43 @@ test_that("Source candidate validation checks Origin identity and group for ever
   change_link("missing")
   expect_error(ns$source_candidate_validate(staged, origins), "missing Origin")
 })
+
+test_that("Source self staging deduplicates sequences and retains full exact matches", {
+  ns <- asNamespace("Neoantimon2")
+  fasta <- tempfile(fileext = ".fa")
+  origin_path <- tempfile(fileext = ".sqlite")
+  self_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(c(fasta, origin_path, self_path)), add = TRUE)
+  writeLines(c(">P1|protein one", "MACDEFGHIKACDEFGHIK", ">P2|protein two", "MLMNPQRSTV"), fasta)
+  sequences <- c("ACDEFGHIK", "ACDEFGHIK", "LMNPQRSTV")
+  writer <- ns$source_record_writer(origin_path, list(record_batch = 2L, byte_batch = 1024))
+  for (i in seq_along(sequences)) writer$add(list(origin_id = paste0("o", i),
+    sample_peptide_id = paste0("g", i), ligand_sequence = sequences[[i]]),
+    list(origin_id = paste0("o", i)))
+  origins <- ns$source_record_open(writer$finish(), pending = origin_path)
+  reference <- list(list(logical_name = "synthetic-reference", version = "1"))
+  expected <- ns$peptide_self_search(sequences, fasta, reference, sec_encoding = "LITERAL_U")
+  staged <- ns$source_self_build(origins, self_path, fasta, reference,
+    prior = expected["ACDEFGHIK"])
+  expect_equal(staged$count, 2)
+  ns$source_self_with(staged, function(db) {
+    for (sequence in names(expected))
+      expect_identical(ns$source_self_get(db, sequence), expected[[sequence]])
+    expect_error(ns$source_self_get(db, "VVVVVVVVV"), "missing")
+  })
+  expect_length(expected[["ACDEFGHIK"]]$matches, 2L)
+  cat("x", file = self_path, append = TRUE)
+  expect_error(ns$source_self_with(staged, function(db) NULL), "checksum")
+})
+
+test_that("Source self staging rejects inconsistent sequences in one group", {
+  ns <- asNamespace("Neoantimon2")
+  origin_path <- tempfile(fileext = ".sqlite")
+  self_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(c(origin_path, self_path)), add = TRUE)
+  writer <- ns$source_record_writer(origin_path, list(record_batch = 2L, byte_batch = 1024))
+  for (i in 1:2) writer$add(list(origin_id = paste0("o", i), sample_peptide_id = "g",
+    ligand_sequence = c("ACDEFGHIK", "LMNPQRSTV")[[i]]), list(origin_id = paste0("o", i)))
+  origins <- ns$source_record_open(writer$finish(), pending = origin_path)
+  expect_error(ns$source_self_build(origins, self_path), "group sequence mismatch")
+})
