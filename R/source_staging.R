@@ -44,3 +44,83 @@ source_extension_stage_internal <- function(project, directory, bundle = referen
     candidates = candidates, hypothesis_checksum = hypothesis_checksum),
     class = "neo_source_staged_extension")
 }
+
+# A private, immutable directory envelope for the four staged Source stores.
+# It is not yet a runtime checkpoint: the caller must register the returned
+# inventory checksum and every file in the run checkpoint before reuse.
+source_staged_publish <- function(staged, destination) {
+  if (!inherits(staged, "neo_source_staged_extension")) stop("Invalid Source staging")
+  paths <- c(hypotheses = staged$metadata$hypotheses$path,
+    origins = staged$origins$path, self = staged$self$path,
+    candidates = staged$candidates$path)
+  expected <- c("hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite")
+  if (length(paths) != 4L || anyNA(paths) || !identical(unname(basename(paths)), expected))
+    stop("Invalid Source staging paths")
+  link <- Sys.readlink(destination)
+  if (file.exists(destination) || dir.exists(destination) || (!is.na(link) && nzchar(link)))
+    stop("Source destination already exists")
+  parent <- normalizePath(dirname(paths[[1L]]), mustWork = TRUE)
+  if (any(vapply(paths, function(path) {
+    link <- Sys.readlink(path)
+    !file.exists(path) || dir.exists(path) || (!is.na(link) && nzchar(link)) ||
+      !identical(normalizePath(dirname(path), mustWork = TRUE), parent)
+  }, TRUE))) stop("Invalid Source staging files")
+  if (!identical(normalizePath(dirname(destination), mustWork = TRUE), dirname(parent)))
+    stop("Source staging and destination must be siblings")
+  checksums <- vapply(paths, external_sha, "")
+  if (!identical(unname(checksums), c(staged$hypothesis_checksum, staged$origins$checksum,
+      staged$self$checksum, staged$candidates$checksum))) stop("Source staging checksum mismatch")
+  source_record_validate(staged$origins)
+  source_self_with(staged$self, function(db) invisible(NULL))
+  source_candidate_validate(staged$candidates, staged$origins)
+  inventory <- staged
+  inventory$metadata$hypotheses$path <- NULL
+  inventory$origins$path <- inventory$self$path <- inventory$candidates$path <- NULL
+  inventory$files <- as.list(checksums)
+  inventory$format <- "neo_source_staged_v1"
+  manifest <- file.path(parent, "inventory.rds")
+  if (file.exists(manifest)) stop("Source staging inventory already exists")
+  tmp <- tempfile("source-inventory-", tmpdir = parent)
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  saveRDS(inventory, tmp, version = 3L)
+  if (!file.rename(tmp, manifest)) stop("Could not write Source staging inventory")
+  published <- FALSE
+  on.exit(if (!published && file.exists(manifest)) unlink(manifest), add = TRUE)
+  checksum <- external_sha(manifest)
+  if (!file.rename(parent, destination)) stop("Could not publish Source staging directory")
+  published <- TRUE
+  list(path = destination, inventory_sha256 = checksum)
+}
+
+source_staged_open <- function(project, directory, inventory_sha256) {
+  scalar_text(inventory_sha256, "Source inventory checksum")
+  if (!grepl("^[a-f0-9]{64}$", inventory_sha256)) stop("Invalid Source inventory checksum")
+  link <- Sys.readlink(directory)
+  if (!dir.exists(directory) || (!is.na(link) && nzchar(link))) stop("Source directory missing or unsafe")
+  names <- c(hypotheses = "hypotheses.sqlite", origins = "origins.sqlite",
+    self = "self.sqlite", candidates = "candidates.sqlite")
+  manifest <- file.path(directory, "inventory.rds")
+  files <- c(manifest, file.path(directory, names))
+  if (any(vapply(files, function(path) {
+    link <- Sys.readlink(path)
+    !file.exists(path) || dir.exists(path) || (!is.na(link) && nzchar(link))
+  }, TRUE)) || !identical(external_sha(manifest), inventory_sha256))
+    stop("Source inventory missing, unsafe or checksum mismatch")
+  x <- readRDS(manifest)
+  if (!inherits(x, "neo_source_staged_extension") || !identical(x$format, "neo_source_staged_v1") ||
+      !identical(names(x$files), names(names)) ||
+      !identical(unname(unlist(x$files)), unname(vapply(files[-1L], external_sha, ""))) ||
+      !identical(unname(unlist(x$files)), c(x$hypothesis_checksum, x$origins$checksum,
+        x$self$checksum, x$candidates$checksum)))
+    stop("Source staged file inventory mismatch")
+  x$metadata$hypotheses <- source_hypothesis_open(x$metadata$hypotheses, project,
+    pending = file.path(directory, names[["hypotheses"]]))
+  x$origins <- source_record_open(x$origins, pending = file.path(directory, names[["origins"]]))
+  x$self$path <- file.path(directory, names[["self"]])
+  x$candidates$path <- file.path(directory, names[["candidates"]])
+  source_record_validate(x$origins)
+  source_self_with(x$self, function(db) invisible(NULL))
+  source_candidate_validate(x$candidates, x$origins)
+  source_validate_extension(c(x$metadata, list(origins = list(), candidates = list())), project)
+  x
+}
