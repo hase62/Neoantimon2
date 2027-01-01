@@ -73,8 +73,14 @@ test_that("indexed Native and Event link reporting preserve the full report byte
   legacy <- ns$results_from_snapshot(project, snapshot, runs = runs)
   testthat::local_mocked_bindings(report_native_view_allowed = function(...) TRUE,
     .package = "Neoantimon2")
-  indexed_snapshot <- ns$read_runtime_snapshot(project, indexed = TRUE, stream_report = TRUE)
+  committed <- ns$read_manifest(project$path)
+  pipeline <- Filter(function(cp) cp$step_id == "pipeline", committed$checkpoints)[[1L]]
+  event_store <- ns$external_event_store(report = TRUE)
+  on.exit(event_store$close(), add = TRUE)
+  indexed_snapshot <- ns$read_runtime_snapshot(project, committed, indexed = TRUE, stream_report = TRUE,
+    validated_sha256 = pipeline$output_records[[1L]]$checksum$value, export_events = event_store)
   expect_s3_class(indexed_snapshot$neoantigen_results, "neo_peptide_store")
+  expect_s3_class(indexed_snapshot$events, "neo_export_event_store")
   for (format in c("tsv", "tsv-gzip")) {
     eager <- ns$report_bundle(project, tempfile("report-legacy-"), snapshot = snapshot,
       native = legacy, runs = runs, return_tables = FALSE, format = format)
@@ -87,6 +93,42 @@ test_that("indexed Native and Event link reporting preserve the full report byte
   id <- legacy$candidate_id[[1L]]
   expect_identical(ns$neo_explain_core(project, candidate_id = id, snapshot = indexed_snapshot, runs = runs),
     ns$neo_explain_core(project, candidate_id = id, snapshot = snapshot, runs = runs))
+
+  core <- ns$runtime_candidate_select(indexed_snapshot$neoantigen_results, id)
+  added <- list(origin_id = "report-test-structural-origin", source_event_ids = list())
+  merged <- core
+  merged[[1L]]$origin_ids <- c(core[[1L]]$origin_ids, list(added$origin_id))
+  raw <- ns$input_evidence_open(project)
+  view <- ns$report_native_view(project, indexed_snapshot, NULL, raw, runs)
+  on.exit(view$close(), add = TRUE)
+  display <- view$project(merged, function(ids) {
+    c(ns$runtime_origin_select(indexed_snapshot$peptide_origins, ids), list(added))
+  }, core)
+  expect_identical(display$native, ns$report_rows(legacy[legacy$candidate_id == id, , drop = FALSE]))
+  expect_identical(vapply(display$merged[[1L]]$dna_vaf_display$origin_observations, `[[`, "", "origin_id"),
+    as.character(unlist(merged[[1L]]$origin_ids)))
+})
+
+test_that("paged Event catalogs retain namespaces, raw rows, and unresolved references", {
+  ns <- asNamespace("Neoantimon2")
+  graph <- report_test_fixture()$graph
+  graph$events <- ns$external_sort(graph$events, "event_id")
+  graph$origins[[1L]]$source_event_ids <- c(graph$origins[[1L]]$source_event_ids, list("absent"))
+  graph$annotations$source <- list(canonical_events =
+    list(list(source_event_id = graph$events[[1L]]$event_id, structure = list(sample_id = "s1"))))
+  eager <- ns$report_catalog(graph)
+  store <- ns$external_event_store(report = TRUE)
+  on.exit(store$close(), add = TRUE)
+  store$append(rev(graph$events))
+  expect_identical(store$lookup(rev(vapply(graph$events, `[[`, "", "event_id")), detail = TRUE),
+    rev(graph$events))
+  graph$events <- store
+  indexed <- ns$report_catalog(graph)
+  actual <- list()
+  indexed$visit(function(rows) actual <<- c(actual, rows), raw = TRUE)
+  expect_identical(actual, eager$events)
+  expect_identical(indexed$links, eager$links)
+  expect_identical(indexed$count, length(eager$events))
 })
 test_that("all model metrics stay long and model selection only changes representatives", {
   f<-report_test_fixture();base<-report_test_build(f)

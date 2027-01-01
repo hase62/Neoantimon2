@@ -12,7 +12,8 @@ report_link_store <- function(directory) {
   DBI::dbExecute(db, "PRAGMA cache_size=-8192")
   DBI::dbExecute(db, "PRAGMA temp_store=FILE")
   DBI::dbExecute(db, "PRAGMA synchronous=OFF")
-  DBI::dbExecute(db, "CREATE TABLE links (event_ref TEXT, origin_id TEXT, payload BLOB NOT NULL)")
+  DBI::dbExecute(db, paste("CREATE TABLE links (event_ref TEXT, origin_id TEXT,",
+    "is_source INTEGER NOT NULL, compound_source_context INTEGER NOT NULL, payload BLOB NOT NULL)"))
   DBI::dbBegin(db)
   pending <- vector("list", 256L)
   used <- 0L
@@ -23,7 +24,10 @@ report_link_store <- function(directory) {
     rows <- unlist(pending[seq_len(used)], recursive = FALSE)
     DBI::dbAppendTable(db, "links", data.frame(
       event_ref = vapply(rows, `[[`, "", "event_ref"),
-      origin_id = vapply(rows, `[[`, "", "origin_id"), payload = peptide_store_blobs(rows)))
+      origin_id = vapply(rows, `[[`, "", "origin_id"),
+      is_source = vapply(rows, `[[`, TRUE, "is_source"),
+      compound_source_context = vapply(rows, `[[`, TRUE, "compound_source_context"),
+      payload = peptide_store_blobs(rows)))
     count <<- count + length(rows)
     pending <<- vector("list", length(pending))
     used <<- 0L
@@ -72,8 +76,9 @@ report_link_store <- function(directory) {
     }
     rows
   }
-  index <- function(field) {
+  index <- function(field, full = TRUE) {
     stopifnot(field %in% c("event_ref", "origin_id"))
+    columns <- if (full) "payload" else "event_ref, origin_id, is_source, compound_source_context"
     function(keys) {
       buckets <- vector("list", length(keys))
       if (!length(keys)) return(buckets)
@@ -83,10 +88,14 @@ report_link_store <- function(directory) {
         at <- seq.int(first, min(first + 255L, length(unique_keys)))
         page <- unique_keys[at]
         marks <- paste(rep("?", length(page)), collapse = ",")
-        result <- DBI::dbGetQuery(db, paste0("SELECT ", field,
-          " AS id, payload FROM links WHERE ", field, " IN (", marks, ") ORDER BY rowid"),
+        result <- DBI::dbGetQuery(db, paste0("SELECT ", field, " AS id, ", columns,
+          " FROM links WHERE ", field, " IN (", marks, ") ORDER BY rowid"),
           params = as.list(page))
-        groups <- split(peptide_store_decode(result$payload), result$id)
+        rows <- if (full) peptide_store_decode(result$payload) else unname(Map(function(event, origin, source, compound)
+          list(event_ref = event, origin_id = origin, is_source = as.logical(source),
+            compound_source_context = as.logical(compound)), result$event_ref, result$origin_id,
+          result$is_source, result$compound_source_context))
+        groups <- split(rows, result$id)
         values[at] <- unname(groups[page])
       }
       values[match(keys, unique_keys)]

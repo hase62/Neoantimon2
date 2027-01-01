@@ -573,13 +573,19 @@ for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
 The public R API can materialize all prediction records on request. Large
 indexed somatic CLI reports assemble Native Candidate views and VAF
-provenance in pages. They look up Origin–Event links in a temporary SQLite
-database under the report staging directory. Budget scratch space for the
-index, sorted output and report together. The private index is discarded
-before the completed report is published.
+provenance in pages. Core and merged Candidate views share a page read and
+reuse identical evidence paths; structural additions still retain their
+own paths. The report looks up projected Origin–Event fields in a temporary
+SQLite database under the report staging directory. Budget scratch space
+for the index, sorted output and report together. The private index is
+discarded before the completed report is published.
 
-The report worker still holds compact Candidate and Origin projections,
-Event rows and Candidate–Origin links. Somatic priority, long-read
+The split CLI report worker pages through verified Core Events in an index.
+It reads compact Event fields for joins, summaries and representative
+selection, and reads full Event records for the Event table. A recovery that
+performs its own full snapshot validation still reads the Event table.
+The report worker holds compact Candidate and Origin projections,
+Candidate–Origin links, and the structural Event catalog. Somatic priority, long-read
 extensions and other optional overlays can also need full Native result
 tables. Source extension outputs, CLI coverage and a single very large
 record can require additional memory. Patient-specific SNP self-search

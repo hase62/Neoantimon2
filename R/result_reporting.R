@@ -60,6 +60,8 @@ report_column_kind <- function(values, field) {
   present <- Filter(Negate(is.null), values)
   if (field == "source_record_json" && length(present) &&
       all(vapply(present, inherits, TRUE, "neo_report_raw"))) return("raw")
+  if (field %in% c("native_public_result", "original_event_record") && length(present) &&
+      all(vapply(present, inherits, TRUE, "neo_report_json_text"))) return("json_text")
   if (any(vapply(present, is.list, TRUE)) || any(lengths(present) != 1L)) return("list")
   if (length(present) && all(vapply(present, is.numeric, TRUE))) return("numeric")
   if (length(present) && all(vapply(present, is.logical, TRUE))) return("logical")
@@ -69,6 +71,8 @@ report_column_kind <- function(values, field) {
 report_column <- function(values, kind) {
   if (kind == "raw") return(I(structure(values, class = "neo_report_raw_column")))
   if (kind == "list") return(I(values))
+  if (kind == "json_text") return(vapply(values, function(v)
+    if (is.null(v)) "null" else as.character(v), ""))
   if (kind == "numeric") return(vapply(values, function(v) if (is.null(v)) NA_real_ else as.numeric(v), 0))
   if (kind == "logical") return(vapply(values, function(v) if (is.null(v)) NA else v, TRUE))
   vapply(values, function(v) if (is.null(v)) NA_character_ else as.character(v), "")
@@ -118,7 +122,22 @@ report_origin_projection <- function(view) {
   rows
 }
 
+report_event_node <- function(domain, id, raw, ref, sample = NULL, available = TRUE) {
+  list(event_ref = ref, event_domain = domain, event_id = id,
+    sample_id = report_scalar(if (is.null(raw$sample_id)) sample else raw$sample_id),
+    event_role = report_scalar(raw$event_role, if (domain == "core") "unknown" else "structural_source"),
+    record_status = if (available) "PRESERVED_SOURCE_RECORD" else "SOURCE_EVENT_RECORD_UNAVAILABLE",
+    event_type = report_scalar(raw$event_type, report_scalar(raw$source_type,
+      if (domain == "long_read") "long_read_isoform" else NA_character_)),
+    contig = report_scalar(raw$contig), pos = report_scalar(raw$pos, NA_real_),
+    end = report_scalar(raw$end, NA_real_), ref = report_scalar(raw$ref), alt = report_scalar(raw$alt),
+    original_location = if (!is.null(raw$structure)) raw$structure else
+      raw[intersect(c("contig", "pos", "end", "ref", "alt", "mate_contig", "mate_pos"), names(raw))],
+    raw = raw)
+}
+
 report_catalog <- function(graph, link_store = NULL) {
+  indexed <- inherits(graph$events, "neo_export_event_store")
   catalog <- new.env(hash = TRUE, parent = emptyenv())
   event_refs <- new.env(hash = TRUE, parent = emptyenv())
   structure_by_id <- new.env(hash = TRUE, parent = emptyenv())
@@ -135,16 +154,7 @@ report_catalog <- function(graph, link_store = NULL) {
   add <- function(domain, id, raw, sample = NULL, available = TRUE) {
     if (!is.character(id) || length(id) != 1L || !nzchar(id)) stop("Reporting Event identity missing")
     ref <- cached_ref(domain, id)
-    node <- list(event_ref = ref, event_domain = domain, event_id = id,
-      sample_id = report_scalar(if (is.null(raw$sample_id)) sample else raw$sample_id),
-      event_role = report_scalar(raw$event_role, if (domain == "core") "unknown" else "structural_source"),
-      record_status = if (available) "PRESERVED_SOURCE_RECORD" else "SOURCE_EVENT_RECORD_UNAVAILABLE",
-      event_type = report_scalar(raw$event_type, report_scalar(raw$source_type,
-        if (domain == "long_read") "long_read_isoform" else NA_character_)),
-      contig = report_scalar(raw$contig), pos = report_scalar(raw$pos, NA_real_),
-      end = report_scalar(raw$end, NA_real_), ref = report_scalar(raw$ref), alt = report_scalar(raw$alt),
-      original_location = if (!is.null(raw$structure)) raw$structure else raw[intersect(c("contig", "pos", "end", "ref", "alt", "mate_contig", "mate_pos"),names(raw))],
-      raw = raw)
+    node <- report_event_node(domain, id, raw, ref, sample, available)
     if (is.null(catalog[[ref]])) {
       catalog[[ref]] <- node
       event_order[[length(event_order) + 1L]] <<- ref
@@ -152,7 +162,7 @@ report_catalog <- function(graph, link_store = NULL) {
     } else if (!identical(catalog[[ref]], node)) stop("Conflicting Event records in the same namespace")
     ref
   }
-  for (e in graph$events) add("core", e$event_id, e)
+  if (!indexed) for (e in graph$events) add("core", e$event_id, e)
   source <- external_annotation_records(graph, "source", "canonical_events")
   lr <- external_annotation_records(graph, "long_read", "events")
   for (e in source) add("source", e$source_event_id, e, e$structure$sample_id)
@@ -166,15 +176,27 @@ report_catalog <- function(graph, link_store = NULL) {
   }
   mapping_index <- report_index(mappings, "origin_id")
   sets <- new.env(hash = TRUE, parent = emptyenv())
+  set_cache_budget <- 4 * 1024^2
+  set_cache_bytes <- 0
   links <- if (is.null(link_store)) vector("list", length(graph$origins))
   unlinked <- logical(length(graph$origins))
+  core <- list()
   for (i in seq_along(graph$origins)) {
+    if (indexed && (i - 1L) %% 128L == 0L) {
+      page <- graph$origins[seq.int(i, min(i + 127L, length(graph$origins)))]
+      ids <- report_chars(lapply(page, function(o)
+        o[c("source_event_ids", "germline_context_ids", "phase_unresolved_event_ids")]))
+      core <- graph$events$lookup(ids)
+    }
     o <- graph$origins[[i]]
     own <- list()
     put <- function(domain, id, field, context = FALSE) {
-      ref <- cached_ref(domain, id)
-      if (is.null(catalog[[ref]])) add(domain, id, list(), o$sample_id, available = FALSE)
-      e <- catalog[[ref]]
+      e <- if (domain == "core") core[[id]]
+      if (is.null(e)) {
+        ref <- cached_ref(domain, id)
+        if (is.null(catalog[[ref]])) add(domain, id, list(), o$sample_id, available = FALSE)
+        e <- catalog[[ref]]
+      } else ref <- e$event_ref
       phase_peer <- identical(field, "phase_unresolved_event_ids")
       is_source <- !context && !phase_peer && (domain != "core" || identical(e$event_role, "somatic") ||
         identical(e$record_status, "SOURCE_EVENT_RECORD_UNAVAILABLE"))
@@ -212,7 +234,15 @@ report_catalog <- function(graph, link_store = NULL) {
         set_id <- sets[[key]]
         if (is.null(set_id)) {
           set_id <- paste0("report-source-set:", report_hash(as.list(sources)))
-          sets[[key]] <- set_id
+          bytes <- nchar(key, type = "bytes") + 256
+          if (bytes <= set_cache_budget) {
+            if (set_cache_bytes + bytes > set_cache_budget) {
+              sets <- new.env(hash = TRUE, parent = emptyenv())
+              set_cache_bytes <- 0
+            }
+            sets[[key]] <- set_id
+            set_cache_bytes <- set_cache_bytes + bytes
+          }
         }
       }
       own <- lapply(own, function(l) {
@@ -224,7 +254,18 @@ report_catalog <- function(graph, link_store = NULL) {
     }
   }
   if (!is.null(link_store)) link_store$seal()
-  list(events = unname(mget(as.character(event_order), catalog, inherits = FALSE)),
+  events <- unname(mget(as.character(event_order), catalog, inherits = FALSE))
+  visit <- function(consume, raw = FALSE) {
+    if (indexed) {
+      if (raw) graph$events$visit(function(rows, refs) {
+        consume(unname(Map(function(row, ref) report_event_node("core", row$event_id, row, ref), rows, refs)))
+      }, report_refs = TRUE) else graph$events$visit_summary(consume)
+    }
+    if (length(events)) for (start in seq.int(1L, length(events), by = 128L))
+      consume(events[seq.int(start, min(start + 127L, length(events)))])
+  }
+  list(events = events, visit = visit,
+    count = length(events) + if (indexed) runtime_event_count(graph$events) else 0L,
     links = if (is.null(link_store) && !all(unlinked)) unlist(links, recursive = FALSE) else list(),
     origins_without_declared_events = vapply(graph$origins[unlinked], `[[`, "", "origin_id"))
 }
@@ -298,7 +339,7 @@ report_prediction_rows <- function(graph, runs, external) {
 report_scope_sample_key <- function(sample)
   if (is.na(sample)) "missing" else paste0("sample:", sample)
 
-report_best <- function(events, graph, candidates, origins, nr, predictions, selectors,
+report_best <- function(visit_events, graph, candidates, origins, nr, predictions, selectors,
                         event_index, origin_link_index, origin_event_index,
                         emit = NULL, summarize = NULL) {
   # Native policy ranks are consumed, never reconstructed from Grade labels.
@@ -353,14 +394,8 @@ report_best <- function(events, graph, candidates, origins, nr, predictions, sel
   sample_groups <- split(scopes, vapply(scopes, function(scope)
     report_scope_sample_key(scope$sample_id), ""))
   scopes_by_sample <- list2env(sample_groups, hash = TRUE, parent = emptyenv())
-  for (i in seq_along(events)) {
-    if ((i - 1L) %% 128L == 0L) {
-      start <- i
-      at <- seq.int(start, min(start + 127L, length(events)))
-      link_page <- report_lookup(event_index, vapply(events[at], `[[`, "", "event_ref"))
-    }
-    e <- events[[i]]
-    el<-Filter(function(l)isTRUE(l$is_source),link_page[[i - start + 1L]])
+  consider <- function(e, i, links) {
+    el<-Filter(function(l)isTRUE(l$is_source),links)
     oids<-unique(vapply(el,`[[`,"","origin_id"))
     linked<-report_gather(origin_link_index,oids)
     cids<-unique(vapply(linked,`[[`,"","candidate_id"))
@@ -420,6 +455,12 @@ report_best <- function(events, graph, candidates, origins, nr, predictions, sel
     }
     if (!is.null(summarize)) summarize(i, e$sample_id, selected_count, own_scopes)
   }
+  offset <- 0L
+  visit_events(function(page) {
+    links <- report_lookup(event_index, vapply(page, `[[`, "", "event_ref"))
+    for (i in seq_along(page)) consider(page[[i]], offset + i, links[[i]])
+    offset <<- offset + length(page)
+  })
   best
 }
 
@@ -429,7 +470,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
     emit_table = function(name, table) table, emit_origins = NULL, emit_evidence = NULL,
     emit_rows = NULL, link_store = NULL) {
   with_raw <- function(row, raw = row) report_with_raw(row, raw, defer_raw)
-  original_counts <- list(events = length(graph$events), origins = length(graph$origins),
+  original_counts <- list(events = runtime_event_count(graph$events), origins = length(graph$origins),
     candidates = length(graph$candidates), candidate_origin_links = length(graph$links))
   cids <- vapply(graph$candidates, `[[`, "", "candidate_id")
   if (anyDuplicated(cids)) stop("Duplicate candidate identity")
@@ -465,9 +506,9 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   catalog <- report_measure("report_catalog", report_catalog(graph, link_store))
   event_links <- catalog$links
   event_link_index <- if (is.null(link_store)) report_index(event_links, "event_ref")
-    else link_store$index("event_ref")
+    else link_store$index("event_ref", full = FALSE)
   origin_event_index <- if (is.null(link_store)) report_index(event_links, "origin_id")
-    else link_store$index("origin_id")
+    else link_store$index("origin_id", full = FALSE)
   indexed_native <- inherits(native, "neo_report_native_view")
   if (indexed_native) {
     # The eligible Core schema has no somatic-priority rank fields.
@@ -530,19 +571,20 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   }
   evrows <- report_rows(evidence)
   ei <- external_value_index(vapply(evrows, `[[`, "", "candidate_id"), evrows)
-  candidate_row <- function(c, n = ni[[c$candidate_id]], include_native = TRUE) {
+  candidate_row <- function(c, n = ni[[c$candidate_id]], include_native = TRUE, compact_spool = FALSE) {
     r<-c;e<-ei[[c$candidate_id]]
     r$peptide_unit_id<-report_peptide_ref(c$sample_id,c$peptide_sequence)
     r$native_grade<-n$final_grade;r$native_rank<-n$rank_within_sample_class;r$native_rank_status<-n$rank_status
     r$native_policy_version<-n$policy_version;r$native_priority_origin_id<-n$priority_origin_id
-    if (include_native) r$native_public_result<-n
+    if (include_native) r$native_public_result <- if (compact_spool)
+      structure(report_json(n), class = "neo_report_json_text") else n
     r$evidence_category<-e$evidence_category;r$evidence_status<-e$evidence_status;r$B_subtypes<-e$b_subtypes
     r$A_experimental_status<-e$A_status;r$B1_experimental_status<-e$B1_status;r$B2_experimental_status<-e$B2_status
     r$experimental_matches<-e$matches;r$hla_tested_units<-e$hla_tested_units;r$hla_verified_patients<-e$hla_verified_patients
     r$reference_endpoint<-endpoint;r$reference_assay<-assay
     rd<-attr(evidence,"reference")$data
     r$experimental_reference_id<-rd$id;r$experimental_reference_version<-rd$version;r$experimental_reference_provenance<-rd$provenance
-    with_raw(r,c)
+    if (compact_spool) report_with_raw(r, c) else with_raw(r,c)
   }
   prediction_metadata_fields <- c("native_grade", "native_rank", "native_rank_status",
     "native_policy_version", "evidence_category", "evidence_status", "B_subtypes",
@@ -569,7 +611,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   if (!stream_predictions) predictions <- lapply(seq_along(predictions), function(i)
     prediction_row(predictions[[i]], i))
   visit_best <- function(emit = NULL, summarize = NULL)
-    report_best(catalog$events, graph, candidate_by_id, origin_by_id, ni, predictions, external_channels,
+    report_best(catalog$visit, graph, candidate_by_id, origin_by_id, ni, predictions, external_channels,
       event_link_index, origin_link_index, origin_event_index, emit, summarize)
   best_required <- c("event_ref", "event_id", "scope_id", "source", "status", "best_candidate_id")
   if (is.null(emit_rows)) {
@@ -578,7 +620,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   } else {
     # The scopes for an Event depend only on its sample. Preserve their order
     # once per sample and retain one selected count per Event for its summary.
-    selected <- integer(length(catalog$events))
+    selected <- integer(catalog$count)
     scope_ids <- new.env(hash = TRUE, parent = emptyenv())
     best_table <- emit_rows("event_best_by_channel", function(emit) {
       visit_best(emit, function(i, sample, count, scopes) {
@@ -589,7 +631,14 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       })
     }, best_required)
   }
-  event_row <- function(e) with_raw(c(e[setdiff(names(e), "raw")], list(original_event_record = e$raw)), e$raw)
+  event_row <- function(e) {
+    fields <- e[setdiff(names(e), "raw")]
+    if (inherits(graph$events, "neo_export_event_store")) {
+      raw <- report_json(e$raw)
+      c(fields, list(original_event_record = structure(raw, class = "neo_report_json_text"),
+        source_record_json = raw))
+    } else with_raw(c(fields, list(original_event_record = e$raw)), e$raw)
+  }
   event_summary <- function(e, i = NULL, ol = report_gather(event_link_index, e$event_ref)) {
     so<-unique(vapply(Filter(function(l)isTRUE(l$is_source),ol),`[[`,"","origin_id"))
     co<-unique(vapply(Filter(function(l)!isTRUE(l$is_source),ol),`[[`,"","origin_id"))
@@ -634,12 +683,11 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   peptide_candidates <- external_value_index(names(candidate_groups), candidate_groups)
   peptide_origins <- external_value_index(names(groups), groups)
   peptide_keys <- c(names(groups), setdiff(unique(keys), names(groups)))
-  peptide_row <- function(key) {
+  peptide_row <- function(key, links = report_gather(origin_event_index, oids)) {
     oo <- peptide_origins[[key]]
     cs <- peptide_candidates[[key]]
     first <- if (length(oo)) oo[[1L]] else cs[[1L]]
     oids <- vapply(oo, `[[`, "", "origin_id")
-    links <- report_gather(origin_event_index, oids)
     r<-list(peptide_unit_id=report_peptide_ref(first$sample_id,first$peptide_sequence),sample_id=first$sample_id,peptide_sequence=first$peptide_sequence,
       peptide_length=nchar(first$peptide_sequence),synthesized_peptide_unit="unique_sequence_per_sample",
       candidate_ids=as.list(sort(vapply(cs,`[[`,"","candidate_id"),method="radix")),origin_ids=as.list(sort(oids,method="radix")),
@@ -691,38 +739,53 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       for (row in rows) emit(project_row(row))
     }, required, replay = if (resident) function(indices) lapply(rows[indices], project_row))
   }
-  add_row_table("events", catalog$events, c("event_ref", "event_domain", "event_id", "sample_id"), event_row)
+  required_events <- c("event_ref", "event_domain", "event_id", "sample_id")
+  if (is.null(emit_rows)) add_row_table("events", catalog$events, required_events, event_row)
+  else tables$events <- emit_rows("events", function(emit) {
+    catalog$visit(function(page) for (row in page) emit(event_row(row)), raw = TRUE)
+  }, required_events)
   summary_required <- c("event_ref", "event_id", "n_pmhc_candidates")
   if (is.null(emit_rows)) {
     add_row_table("event_summary", catalog$events, summary_required, event_summary)
     add_row_table("event_best_by_channel", best, best_required)
   } else {
     tables$event_summary <- emit_rows("event_summary", function(emit) {
-      events <- catalog$events
-      if (length(events)) for (start in seq.int(1L, length(events), by = 128L)) {
-        at <- seq.int(start, min(start + 127L, length(events)))
-        page <- events[at]
+      offset <- 0L
+      catalog$visit(function(page) {
         links <- report_lookup(event_link_index, vapply(page, `[[`, "", "event_ref"))
-        for (i in seq_along(at)) emit(event_summary(page[[i]], at[[i]], links[[i]]))
-      }
+        for (i in seq_along(page)) emit(event_summary(page[[i]], offset + i, links[[i]]))
+        offset <<- offset + length(page)
+      })
     }, summary_required)
     tables$event_best_by_channel <- best_table
   }
-  add_row_table("peptide_summary", peptide_keys, c("peptide_unit_id","sample_id","peptide_sequence"), peptide_row,
-    resident = TRUE)
+  required_peptides <- c("peptide_unit_id", "sample_id", "peptide_sequence")
+  if (is.null(link_store))
+    add_row_table("peptide_summary", peptide_keys, required_peptides, peptide_row, resident = TRUE)
+  else tables$peptide_summary <- emit_rows("peptide_summary", function(emit) {
+    if (length(peptide_keys)) for (first in seq.int(1L, length(peptide_keys), by = 128L)) {
+      keys <- peptide_keys[seq.int(first, min(first + 127L, length(peptide_keys)))]
+      own <- lapply(keys, function(key) vapply(peptide_origins[[key]], `[[`, "", "origin_id"))
+      ids <- unique(unlist(own, use.names = FALSE))
+      groups <- report_lookup(origin_event_index, ids)
+      for (i in seq_along(keys))
+        emit(peptide_row(keys[[i]], unname(unlist(groups[match(own[[i]], ids)], recursive = FALSE))))
+    }
+  }, required_peptides)
   required_candidates <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key")
   if (indexed_native) {
-    candidate_page <- function(rows) {
-      page <- native$display(rows, function(ids)
-        unname(mget(ids, origin_by_id, inherits = FALSE)))
-      detail <- native$fetch(vapply(rows, `[[`, "", "candidate_id"))
-      unname(Map(candidate_row, page, detail))
-    }
     tables$pmhc_candidates <- emit_rows("pmhc_candidates", function(emit) {
-      project_page <- function(page) {
-        if (!is.null(candidate_id))
+      project_page <- function(page, core_rows = NULL) {
+        if (!is.null(candidate_id)) {
           page <- Filter(function(row) !is.null(candidate_by_id[[row$candidate_id]]), page)
-        if (length(page)) for (row in candidate_page(page)) emit(row)
+          if (!is.null(core_rows))
+            core_rows <- Filter(function(row) !is.null(candidate_by_id[[row$candidate_id]]), core_rows)
+        }
+        if (!length(page)) return(invisible(NULL))
+        page <- native$project(page, function(ids)
+          unname(mget(ids, origin_by_id, inherits = FALSE)), core_rows)
+        for (i in seq_along(page$merged))
+          emit(candidate_row(page$merged[[i]], page$native[[i]], compact_spool = TRUE))
       }
       if (is.function(graph$candidate_pages)) graph$candidate_pages(project_page)
       else if (length(candidates)) for (first in seq.int(1L, length(candidates), by = 128L)) {
@@ -952,7 +1015,8 @@ report_write_batches <- function(n, kinds, get_columns, path, format) {
   }
   detail <- list(table = basename(path), rows = n)
   sha <- report_measure("report_table_hash", external_sha(path), detail)
-  encodings <- c(raw = "string", list = "JSON", numeric = "JSON_number", logical = "boolean", character = "string")
+  encodings <- c(raw = "string", list = "JSON", json_text = "JSON",
+    numeric = "JSON_number", logical = "boolean", character = "string")
   list(file=basename(path),rows=n,sha256=sha,bytes=unname(file.info(path)$size),
     columns=lapply(names(kinds),function(f)list(name=f,encoding=unname(encodings[kinds[[f]]]))))
 }
@@ -1032,7 +1096,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   if(anyDuplicated(ids))stop("Select each external analysis once")
   if(length(ids))external<-external[order(ids,method="radix")]
   emit_rows <- if (!return_tables && (indexed_native ||
-      max(length(graph$events), length(graph$origins), sum(vapply(runs, function(run)
+      max(runtime_event_count(graph$events), length(graph$origins), sum(vapply(runs, function(run)
         prediction_count(run, "evidence") + prediction_count(run, "snv_pairs"), 0))) >= 10000L))
     function(name, produce, required, replay = NULL) report_measure("report_spooled_table",
       report_spool_rows(produce, required, report_table_path(tmp, name, format), format, replay),

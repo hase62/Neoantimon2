@@ -27,7 +27,9 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
     origins <- runtime_origin_select(snapshot$peptide_origins, unlist(result$origin_ids))
     event_ids <- unique(unlist(lapply(origins, function(x)
       unlist(x[c("source_event_ids", "context_event_ids", "germline_context_ids", "phase_unresolved_event_ids")]))))
-    events <- Filter(function(x) x$event_id %in% event_ids, snapshot$events)
+    events <- if (inherits(snapshot$events, "neo_export_event_store"))
+      snapshot$events$lookup(event_ids, detail = TRUE) else
+      Filter(function(x) x$event_id %in% event_ids, snapshot$events)
     biological <- NULL
     if (!is.null(somatic)) {
       link <- evidence_subset(somatic$raw, "candidate_links", "candidate_id", result$candidate_id)

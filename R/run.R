@@ -238,8 +238,6 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   if (!is.null(validated_sha256) && (!identical(manifest$status, "COMPLETED") ||
       !identical(validated_sha256, cp[[1L]]$output_records[[1L]]$checksum$value)))
     stop("Previously validated runtime snapshot differs from the current checkpoint")
-  if (!is.null(export_events) && (!stream_candidates || is.null(validated_sha256) || compact))
-    stop("Export Event projection requires an already validated snapshot")
   projection <- if (compact) function(field, rows) switch(field,
     neoantigen_results = lapply(rows, function(row) row[c("candidate_id", "hla_class")]),
     peptide_origins = list(length(rows)), NULL)
@@ -248,6 +246,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   if (stream_report && !is.null(store)) stream_candidates <- stream_candidates ||
     report_native_view_allowed(project, list(neoantigen_results = store, peptide_origins = store,
       run_manifest = manifest$run_manifest))
+  if (stream_report && !stream_candidates) export_events <- NULL
+  if (!is.null(export_events) && (!stream_candidates || is.null(validated_sha256) || compact))
+    stop("Indexed Event projection requires an already validated snapshot")
   started <- proc.time()
   parse_snapshot <- function(project_records)
     json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),

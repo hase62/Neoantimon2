@@ -49,26 +49,43 @@ report_native_view <- function(project, snapshot, source, raw, runs) {
   display <- !is.null(evidence) && (if (indexed) core$index$counts[["candidates"]] else length(core)) > 0L
   positions <- function(index, ids)
     unlist(lapply(ids, function(id) external_index_get(index, id)), use.names = FALSE)
-  fetch <- function(keys) {
-    rows <- if (indexed) runtime_candidate_select(core, keys) else core[positions(core_index, keys)]
-    if (display && length(rows))
-      rows <- with_peptide_store(snapshot$peptide_origins, function(db)
-        input_display_indexed_batches(rows,
-          function(ids) runtime_origin_lookup(db, ids, c("origin_id", "source_event_ids")), evidence$get))
-    frame <- results_core_frame(rows, contract, display)
+  project_page <- function(rows, get_origin, core_rows = NULL) {
+    keys <- ids(rows)
+    if (is.null(core_rows))
+      core_rows <- if (indexed) runtime_candidate_select(core, keys) else core[positions(core_index, keys)]
+    if (!is.null(evidence)) {
+      at <- match(ids(core_rows), keys)
+      if (anyNA(at)) stop("Native report Core Candidate is outside its report page")
+      same <- vapply(seq_along(at), function(i) {
+        merged <- rows[[at[[i]]]]
+        original <- core_rows[[i]]
+        identical(merged$origin_ids, original$origin_ids) &&
+          identical(merged$priority_origin_id, original$priority_origin_id)
+      }, TRUE)
+      changed <- core_rows[!same]
+      # The merged Origin view has already verified any shared Origin IDs.
+      # Project changed Core paths alongside the merged rows so the batch
+      # shares one evidence lookup and retains each view's Origin order.
+      combined <- c(rows, changed)
+      origins <- unique(unlist(lapply(combined, `[[`, "origin_ids"), use.names = FALSE))
+      combined <- input_display_candidates(combined, get_origin(origins), evidence$get)
+      rows <- combined[seq_along(rows)]
+      core_rows[!same] <- tail(combined, length(changed))
+      for (i in which(same)) {
+        projected <- rows[[at[[i]]]]
+        core_rows[[i]][c("tumor_vaf", "dna_vaf_display")] <-
+          projected[c("tumor_vaf", "dna_vaf_display")]
+      }
+    }
+    frame <- results_core_frame(core_rows, contract, display)
     if (!is.null(source))
       frame <- source_results_merge(frame, source, extra[positions(extra_index, keys)])
     if (anyDuplicated(frame$candidate_id) || !setequal(keys, frame$candidate_id))
       stop("Native report Candidate inventory mismatch")
-    report_rows(frame[match(keys, frame$candidate_id), , drop = FALSE])
-  }
-  display_batch <- function(rows, get_origin) {
-    if (is.null(evidence)) return(rows)
-    ids <- unique(unlist(lapply(rows, `[[`, "origin_ids"), use.names = FALSE))
-    input_display_candidates(rows, get_origin(ids), evidence$get)
+    list(merged = rows, native = report_rows(frame[match(keys, frame$candidate_id), , drop = FALSE]))
   }
   ready <- TRUE
-  structure(list(fetch = fetch, display = display_batch,
+  structure(list(project = project_page,
     close = function() if (!is.null(evidence)) evidence$close(),
     summary = function() report_candidate_summary(snapshot, source)), class = "neo_report_native_view")
 }

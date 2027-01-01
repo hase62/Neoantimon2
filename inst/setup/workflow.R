@@ -408,7 +408,8 @@ finish_workflow <- function(project, snapshot,
                                 function(run) workflow_report_run(project, run), indexed = TRUE)), compact = FALSE,
                             run_processes = NULL) {
   generate <- action %in% c("run", "resume-report")
-  large <- length(snapshot$events) >= 10000L || internal("runtime_origin_count")(snapshot$peptide_origins) >= 10000L
+  large <- internal("runtime_event_count")(snapshot$events) >= 10000L ||
+    internal("runtime_origin_count")(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
     workflow_stage("cli_report_input_evidence", internal("input_evidence_open")(project))
   native <- NULL
@@ -533,8 +534,10 @@ finish_run_worker <- function() {
     if (worker == "report" && (!file.exists(export_manifest) ||
         !identical(sha(export_manifest), receipt$export_manifest_sha256)))
       stop("Interoperability export changed between workflow workers")
-    export_events <- if (worker == "export" && !file.exists(export_manifest) &&
-        internal("runtime_indexed_origins_allowed")(project)) internal("external_event_store")()
+    index_events <- (worker == "export" && !file.exists(export_manifest)) ||
+      (worker == "report" && !dir.exists(report_path))
+    export_events <- if (index_events && internal("runtime_indexed_origins_allowed")(project))
+      internal("external_event_store")(report = worker == "report")
     if (!is.null(export_events)) on.exit(export_events$close(), add = TRUE)
     snapshot <- workflow_stage("cli_committed_snapshot", internal("read_runtime_snapshot")(project,
       progress_path = internal("run_progress_path")(project), indexed = TRUE,

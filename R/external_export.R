@@ -239,7 +239,7 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   graph <- external_measure(project, "export_graph_links", external_merge_graph(
     if (candidate_store) list() else c(core, added_candidates), origins,
     snapshot$events, annotations, normalize = FALSE, origin_ids = view$ids,
-    materialize_links = !indexed || report_extensions))
+    materialize_links = !indexed || (report_extensions && !candidate_store)))
   if (indexed) {
     graph$origin_view <- view
     if (report_extensions) graph$origins <- report_origin_projection(view)
@@ -250,12 +250,13 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   # from RDS and the annotations payload, leaving validated JSON rows intact.
   parsed_candidates <- if (is.null(priority)) core else list()
   if (candidate_store) {
-    graph$candidate_pages <- external_merged_candidate_pages(core, added_candidates)
+    graph$candidate_pages <- external_merged_candidate_pages(core, added_candidates,
+      include_core = report_extensions)
     if (report_extensions) {
       fields <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key",
         "hla_class", "analysis_context", "origin_ids", "final_grade")
       pages <- list()
-      graph$candidate_pages(function(rows) {
+      graph$candidate_pages(function(rows, core_rows) {
         pages[[length(pages) + 1L]] <<- lapply(rows, function(row)
           row[intersect(fields, names(row))])
       })

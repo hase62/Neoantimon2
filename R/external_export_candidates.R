@@ -1,6 +1,6 @@
 # Merge verified Core pages and already loaded extension groups in the same
 # radix order as the full export. The first record keeps all non-link fields.
-external_merged_candidate_pages <- function(store, added) {
+external_merged_candidate_pages <- function(store, added, include_core = FALSE) {
   ids <- vapply(added, `[[`, "", "candidate_id")
   groups <- split(seq_along(ids), ids)
   keys <- sort(names(groups), method = "radix")
@@ -11,6 +11,7 @@ external_merged_candidate_pages <- function(store, added) {
   function(consume) {
     first <- 1L
     emit_page <- function(rows, page_ids, last) {
+      if (include_core) original <- rows
       extra <- if (last >= first) keys[seq.int(first, last)] else character()
       remaining <- setdiff(extra, page_ids)
       append <- lapply(remaining, function(id) external_merge_candidate(added[groups[[id]]]))
@@ -19,7 +20,10 @@ external_merged_candidate_pages <- function(store, added) {
       first <<- last + 1L
       all_ids <- c(page_ids, remaining)
       combined <- c(rows, external_plain_peptides(append))
-      if (length(combined)) consume(combined[order(all_ids, method = "radix")])
+      if (length(combined)) {
+        page <- combined[order(all_ids, method = "radix")]
+        if (include_core) consume(page, original) else consume(page)
+      }
     }
     merge_page <- function(rows, page_ids, last) {
       while (last - first + 1L > 256L) {
