@@ -162,11 +162,24 @@ source_candidate_validate <- function(store, origins) {
       "WHERE c.ordinal IS NULL) AS orphan_links"))
     if (totals$candidates[[1L]] != store$count || totals$links[[1L]] != store$links ||
         totals$orphan_links[[1L]] != 0) stop("Source candidate inventory mismatch")
+    if (nrow(DBI::dbGetQuery(db, paste("SELECT id FROM candidates GROUP BY id",
+        "HAVING COUNT(*) > 1 LIMIT 1")))) stop("Duplicate source candidate identity")
+    contract <- peptide_contract()
+    definition <- contract$tables$neoantigen_results
+    origin_field <- Filter(function(f) identical(f$name, "origin_ids"), definition$fields)[[1L]]
     seen <- links <- 0
     source_candidate_visit(db, function(rows, ordinals) {
       for (i in seq_along(rows)) {
         candidate <- rows[[i]]
+        validate_record(candidate, definition, contract, "source candidate")
+        if (!identical(candidate$final_grade, "NOT_GRADED")) stop("Invalid source candidate grade")
+        previous <- NULL
         source_candidate_visit_links(db, ordinals[[i]], candidate$n_origins, function(ids) {
+          validate_value(as.list(ids), origin_field, contract, "source candidate.origin_ids")
+          boundary <- c(previous, ids[[1L]])
+          if (!identical(boundary, sort(boundary, method = "radix")))
+            stop("Source candidate Origin links are not sorted")
+          previous <<- ids[[length(ids)]]
           marks <- paste(rep("?", length(ids)), collapse = ",")
           found <- DBI::dbGetQuery(origin_db, paste0(
             "SELECT id, grp, ordinal, origin, peptide FROM origins WHERE id IN (", marks, ")"),

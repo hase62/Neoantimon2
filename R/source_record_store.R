@@ -181,3 +181,24 @@ source_record_visit_groups <- function(store, visit) {
     pending$ordinals, pending$first, TRUE)
   invisible(count)
 }
+
+source_record_validate <- function(store) {
+  if (!inherits(store, "neo_source_record_store") || is.null(store$path) ||
+      !file.exists(store$path) || !identical(external_sha(store$path), store$checksum))
+    stop("Source Origin store checksum mismatch")
+  contract <- peptide_contract()
+  source_record_visit(store, function(origins, peptides, ordinals) {
+    validate_table(origins, "peptide_origins", contract)
+    for (i in seq_along(origins)) {
+      o <- origins[[i]]
+      p <- peptides[[i]]
+      if (!identical(o$origin_id, p$origin_id) || !identical(o$peptide_key, p$peptide_key) ||
+          !identical(o$peptide_sequence, p$peptide$sequence) ||
+          !identical(o$source_antigen_key, p$source_event_id) ||
+          !identical(o$haplotype_id, p$transcript_structure_id) ||
+          !identical(o$sequence_context_id, p$orf_hypothesis_id))
+        stop("Source Origin/provenance linkage mismatch")
+    }
+  })
+  invisible(TRUE)
+}

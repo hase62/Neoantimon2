@@ -929,6 +929,7 @@ test_that("Source ingestion streams generated Origin and peptide records in lega
   expect_identical(unclass(ingestion)[metadata_names], expected[metadata_names])
   index <- writer$finish()
   store <- ns$source_record_open(index, pending = path)
+  expect_true(ns$source_record_validate(store))
   origins <- peptides <- list()
   ns$source_record_visit(store, function(o, q, ordinal) {
     origins <<- c(origins, o)
@@ -936,6 +937,14 @@ test_that("Source ingestion streams generated Origin and peptide records in lega
   })
   expect_identical(origins, expected$origins)
   expect_identical(peptides, expected$peptides)
+  altered_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(altered_path), add = TRUE)
+  altered <- expected$peptides[[1L]]
+  altered$peptide$sequence <- if (identical(altered$peptide$sequence, "ACDEFGHIK")) "LMNPQRSTV" else "ACDEFGHIK"
+  bad_writer <- ns$source_record_writer(altered_path, list(record_batch = 2L, byte_batch = 1024))
+  bad_writer$add(expected$origins[[1L]], altered)
+  bad <- ns$source_record_open(bad_writer$finish(), pending = altered_path)
+  expect_error(ns$source_record_validate(bad), "provenance linkage mismatch")
   expect_error(ns$source_extension_construct(p, .record_sink = "invalid"), "sink")
   expect_error(ns$source_extension_construct(p, .record_sink = function(...) stop("sink failed")),
     "sink failed")
@@ -957,6 +966,7 @@ test_that("Source candidate staging retains all ordered Origin links", {
   staged <- ns$source_candidate_build(p, store, function(seq) expected$self_matches[[seq]], candidate_path)
   expect_s3_class(staged, "neo_source_candidate_staging")
   expect_identical(ns$source_candidate_materialize(staged), expected$candidates)
+  expect_true(ns$source_candidate_validate(staged, store))
   expect_equal(staged$links, sum(vapply(expected$candidates, function(x) length(x$origin_ids), 0L)))
   pages <- list()
   ns$source_candidate_with(staged, function(db) {
@@ -973,9 +983,55 @@ test_that("Source candidate staging retains all ordered Origin links", {
     expect_error(ns$source_candidate_visit_links(db, 1, 999, function(ids) NULL), "linkage")
   })
   expect_identical(pages, expected$candidates)
+  origin_db <- DBI::dbConnect(RSQLite::SQLite(), origin_path, flags = RSQLite::SQLITE_RO)
+  different <- DBI::dbGetQuery(origin_db, "SELECT id FROM origins WHERE grp != ? LIMIT 1",
+    params = list(expected$candidates[[1L]]$sample_peptide_id))$id[[1L]]
+  DBI::dbDisconnect(origin_db)
+  candidate_db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path, flags = RSQLite::SQLITE_RO)
+  link_id <- DBI::dbGetQuery(candidate_db,
+    "SELECT MIN(origin_id) AS id FROM links WHERE ordinal = 1")$id[[1L]]
+  DBI::dbDisconnect(candidate_db)
+  mutate_first_link <- function(value) {
+    db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path)
+    DBI::dbExecute(db, "UPDATE links SET origin_id = ? WHERE ordinal = 1 AND origin_id = ?",
+      params = list(value, link_id))
+    DBI::dbDisconnect(db)
+    link_id <<- value
+    staged$checksum <<- ns$external_sha(candidate_path)
+  }
+  mutate_first_link(different)
+  expect_error(ns$source_candidate_validate(staged, store), "group mismatch")
+  mutate_first_link(paste0("origin_id:", strrep("0", 64L)))
+  expect_error(ns$source_candidate_validate(staged, store), "missing Origin")
   expect_error(ns$source_candidate_build(p, store, function(seq) NULL, candidate_path), "already exists")
   cat("x", file = candidate_path, append = TRUE)
   expect_error(ns$source_candidate_materialize(staged), "checksum")
+})
+
+test_that("staged Source generation preserves complete typed results", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = c("HLA-A*02:01", "HLA-B*07:02")))
+  expected <- ns$source_extension_construct(p)
+  directory <- tempfile("source-staging-")
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  staged <- ns$source_extension_stage_internal(p, directory)
+  expect_s3_class(staged, "neo_source_staged_extension")
+  metadata <- staged$metadata
+  metadata$hypotheses <- ns$source_hypothesis_collect(metadata$hypotheses)
+  origins <- peptides <- list()
+  ns$source_record_visit(staged$origins, function(o, q, ordinal) {
+    origins <<- c(origins, o)
+    peptides <<- c(peptides, q)
+  })
+  self <- list()
+  ns$source_self_with(staged$self, function(db) {
+    for (sequence in names(expected$self_matches)) self[[sequence]] <<- ns$source_self_get(db, sequence)
+  })
+  observed <- c(metadata, list(origins = origins, peptides = peptides,
+    candidates = ns$source_candidate_materialize(staged$candidates), self_matches = self))
+  expect_identical(observed, expected)
+  expect_error(ns$source_extension_stage_internal(p, directory), "already exists")
 })
 
 test_that("large typed hypothesis arrays retain the legacy JSON layout", {

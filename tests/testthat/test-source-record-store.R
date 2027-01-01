@@ -138,39 +138,6 @@ test_that("Source link pages reject missing candidates and mismatched counts", {
   expect_error(ns$source_candidate_visit_links(db, 1, 2, function(ids) NULL), "linkage")
 })
 
-test_that("Source candidate validation checks Origin identity and group for every link", {
-  ns <- asNamespace("Neoantimon2")
-  origin_path <- tempfile(fileext = ".sqlite")
-  candidate_path <- tempfile(fileext = ".sqlite")
-  on.exit(unlink(c(origin_path, candidate_path)), add = TRUE)
-  writer <- ns$source_record_writer(origin_path, list(record_batch = 2L, byte_batch = 1024))
-  for (i in seq_len(2L)) writer$add(list(origin_id = paste0("o", i),
-    sample_peptide_id = c("a", "b")[[i]]), list(origin_id = paste0("o", i)))
-  origins <- ns$source_record_open(writer$finish(), pending = origin_path)
-  db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path)
-  DBI::dbExecute(db, "CREATE TABLE candidates (ordinal INTEGER PRIMARY KEY, id TEXT, payload BLOB)")
-  DBI::dbExecute(db, "CREATE TABLE links (ordinal INTEGER, origin_id TEXT)")
-  candidate <- list(candidate_id = "candidate", origin_ids = list(), n_origins = 1L,
-    sample_peptide_id = "a")
-  DBI::dbAppendTable(db, "candidates", data.frame(ordinal = 1L, id = "candidate",
-    payload = I(list(serialize(candidate, NULL, version = 3L)))))
-  DBI::dbAppendTable(db, "links", data.frame(ordinal = 1L, origin_id = "o1"))
-  DBI::dbDisconnect(db)
-  staged <- structure(list(version = 1L, count = 1, links = 1, path = candidate_path,
-    checksum = ns$external_sha(candidate_path)), class = "neo_source_candidate_staging")
-  expect_true(ns$source_candidate_validate(staged, origins))
-  change_link <- function(value) {
-    db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path)
-    DBI::dbExecute(db, "UPDATE links SET origin_id = ?", params = list(value))
-    DBI::dbDisconnect(db)
-    staged$checksum <<- ns$external_sha(candidate_path)
-  }
-  change_link("o2")
-  expect_error(ns$source_candidate_validate(staged, origins), "group mismatch")
-  change_link("missing")
-  expect_error(ns$source_candidate_validate(staged, origins), "missing Origin")
-})
-
 test_that("Source self staging deduplicates sequences and retains full exact matches", {
   ns <- asNamespace("Neoantimon2")
   fasta <- tempfile(fileext = ".fa")
