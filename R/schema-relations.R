@@ -25,22 +25,25 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
   origins <- x$peptide_origins
   candidates <- x$neoantigen_results
   indexed_candidates <- inherits(candidates, "neo_peptide_store")
+  indexed_events <- inherits(x$events, "neo_export_event_store")
   walk_origins <- if (indexed) function(visit) peptide_store_origins(origins, origin_db, visit)
     else function(visit) visit(origins)
   validate_record(m, contract$tables$run_manifest, contract, "run_manifest")
   for (t in setdiff(names(contract$tables), "run_manifest")) {
     if (t %in% names(x) && !(indexed && t == "peptide_origins") &&
-        !(indexed_candidates && t == "neoantigen_results"))
+        !(indexed_candidates && t == "neoantigen_results") &&
+        !(indexed_events && t == "events"))
       validate_table(x[[t]], t, contract, progress)
     expected_version <- if (is.null(contract$output_schema_versions))
       contract$schema_version else contract$output_schema_versions[[t]]
     if (!identical(m$output_schema_versions[[t]], expected_version)) fail("Output schema version mismatch")
   }
   # Index already validated records once; preserve every match and its order.
-  event_index <- schema_row_index(x$events, "event_id")
+  if (!indexed_events) event_index <- schema_row_index(x$events, "event_id")
   if (!indexed) origin_index <- schema_row_index(origins, "sample_peptide_id")
   event_lookup <- function(value) {
-    hits <- schema_index_rows(event_index, value)
+    hits <- if (indexed_events) x$events$lookup(value, detail = TRUE) else
+      schema_index_rows(event_index, value)
     if (length(hits) != 1L)
       fail(paste("Unresolved/ambiguous foreign key", "event_id", value))
     hits[[1L]]
@@ -81,9 +84,13 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
       if (ct$self_subject_role == "recipient") ct$self_subject_id else ct$source_subject_id, "Patient compatibility field mismatch")
     for (n in grep("_subject_(id|role)$", names(r), value = TRUE)) if (present(r[[n]])) eq(r[[n]], ct[[n]], "Role projection mismatch")
   }
-  for (r in x$events) validate_binding(r)
-  for (i in seq_along(x$events)) {
-    e <- x$events[[i]]
+  event_def <- contract$tables$events
+  event_fields <- vapply(event_def$fields, `[[`, "", "name")
+  if (indexed_events && !identical(unlist(event_def$primary_key, use.names = FALSE), "event_id"))
+    fail("Unsupported primary key for indexed Events")
+  validate_event <- function(e, i) {
+    if (indexed_events) validate_record(e, event_def, contract, paste0("events[", i, "]"), event_fields)
+    validate_binding(e)
     if (!is.null(progress) && i %% 16384L == 0L) progress("event_relations", i)
     expect_id(e$event_key, "event_key", e[c("genome_assembly", "canonical_event")])
     expect_id(e$event_id, "event_id", list(context_id=e$analysis_context, patient_id=e$patient_id, sample_id=e$sample_id, event_key=e$event_key))
@@ -97,6 +104,12 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
     for (n in c("dna_split", "dna_spanning", "rna_junction", "rna_spanning"))
       if (present(e[[paste0(n,"_support")]]) && is_missing(e[[paste0(n,"_count_unit")]])) fail("Support count unit missing")
   }
+  event_position <- 0
+  visit_events <- if (indexed_events) x$events$visit else function(visit) visit(x$events)
+  visit_events(function(rows) {
+    for (j in seq_along(rows)) validate_event(rows[[j]], event_position + j)
+    event_position <<- event_position + length(rows)
+  })
   origin_def <- contract$tables$peptide_origins
   origin_fields <- vapply(origin_def$fields, `[[`, "", "name")
   if (indexed && !identical(unlist(origin_def$primary_key, use.names = FALSE), "origin_id"))

@@ -310,3 +310,27 @@ test_that("writer guards can be recovered only with local dead-owner evidence", 
   }))
   expect_false(dir.exists(guard))
 })
+
+test_that("indexed Event validation retains snapshot identity and linkage checks", {
+  n <- asNamespace("Neoantimon2")
+  p <- n$run_runtime(t004_project(), adapter = t004_adapter())
+  snapshot <- n$read_runtime_snapshot(p)
+  store <- n$external_event_store()
+  on.exit(store$close())
+  store$append(snapshot$events)
+  indexed <- snapshot
+  indexed$events <- store
+  expect_invisible(n$validate_snapshot(indexed, n$runtime_contract(indexed)))
+  missing <- snapshot
+  missing$events <- n$external_event_store()
+  on.exit(missing$events$close(), add = TRUE)
+  expect_error(n$validate_snapshot(missing, n$runtime_contract(missing)),
+    "Unresolved/ambiguous foreign key")
+  malformed <- snapshot$events
+  malformed[[1L]]$event_id <- "wrong-event"
+  bad <- n$external_event_store()
+  on.exit(bad$close(), add = TRUE)
+  bad$append(malformed)
+  indexed$events <- bad
+  expect_error(n$validate_snapshot(indexed, n$runtime_contract(indexed)), "Invalid event_id")
+})

@@ -68,10 +68,10 @@ external_event_store <- function(report = FALSE) {
     invisible(NULL)
   }
   lookup <- function(ids, detail = FALSE) {
-    if (!report) stop("Event report index is unavailable")
+    if (!report && !detail) stop("Event report index is unavailable")
     ids <- unique(ids)
     pages <- vector("list", ceiling(length(ids) / 256L))
-    columns <- if (detail) "ordinal, payload" else "id, report_ref, sample_id, event_role"
+    columns <- if (detail && report) "ordinal, payload" else if (detail) "id, payload" else "id, report_ref, sample_id, event_role"
     for (i in seq_along(pages)) {
       start <- (i - 1L) * 256L + 1L
       page <- ids[seq.int(start, min(start + 255L, length(ids)))]
@@ -81,7 +81,7 @@ external_event_store <- function(report = FALSE) {
     }
     values <- do.call(rbind, pages)
     if (is.null(values) || !nrow(values)) return(list())
-    if (detail) return(peptide_store_decode(values$payload[order(values$ordinal)]))
+    if (detail) return(peptide_store_decode(values$payload[if (report) order(values$ordinal) else match(ids, values$id, nomatch = 0L)]))
     stats::setNames(Map(function(ref, sample, role) list(event_ref = ref,
       sample_id = sample, event_role = role, record_status = "PRESERVED_SOURCE_RECORD"),
       values$report_ref, values$sample_id, values$event_role), values$id)
