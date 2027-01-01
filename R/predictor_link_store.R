@@ -49,6 +49,51 @@ predictor_link_intern <- function(db, candidate, values) {
   TRUE
 }
 
+# The producer must supply the complete, sorted Candidate/Origin relation.
+# No link array is assembled in R. A failed producer leaves no partial set.
+predictor_link_intern_pages <- function(db, candidate, expected, visit) {
+  if (!is.character(candidate) || length(candidate) != 1L || is.na(candidate) || !nzchar(candidate) ||
+      !is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
+      expected < 0 || expected != floor(expected) || !is.function(visit))
+    stop("Invalid Prediction link source")
+  current <- DBI::dbGetQuery(db, "SELECT n FROM link_sets WHERE candidate = ?", params = list(candidate))
+  exists <- nrow(current) == 1L
+  if (exists && current$n[[1L]] != expected) stop("Prediction link source count mismatch")
+  DBI::dbWithTransaction(db, {
+    if (!exists) DBI::dbExecute(db, "INSERT INTO link_sets (candidate, n) VALUES (?, ?)",
+      params = list(candidate, expected))
+    statement <- if (!exists) DBI::dbSendStatement(db,
+      "INSERT INTO evidence_links (candidate, ordinal, origin) VALUES (?, ?, ?)") else NULL
+    count <- 0
+    previous <- NULL
+    tryCatch({
+      visit(function(ids) {
+        if (!is.character(ids) || anyNA(ids) || length(ids) > 256L ||
+            any(!grepl("^[ -~]+$", ids)) || anyDuplicated(ids) ||
+            !identical(ids, sort(ids, method = "radix"))) stop("Invalid Prediction link page")
+        if (!length(ids)) return(invisible(NULL))
+        boundary <- c(previous, ids[[1L]])
+        if (anyDuplicated(boundary) || !identical(boundary, sort(boundary, method = "radix")))
+          stop("Prediction link pages are not strictly ordered")
+        ordinals <- count + seq_along(ids)
+        if (tail(ordinals, 1L) > expected) stop("Prediction link source count mismatch")
+        if (exists) {
+          page <- DBI::dbGetQuery(db, paste("SELECT ordinal, origin FROM evidence_links",
+            "WHERE candidate = ? AND ordinal BETWEEN ? AND ? ORDER BY ordinal"),
+            params = list(candidate, ordinals[[1L]], tail(ordinals, 1L)))
+          if (nrow(page) != length(ids) || any(page$ordinal != ordinals) ||
+              !identical(page$origin, ids)) stop("Prediction link source content mismatch")
+        } else DBI::dbBind(statement, list(rep(candidate, length(ids)), ordinals, ids))
+        count <<- count + length(ids)
+        previous <<- ids[[length(ids)]]
+        invisible(NULL)
+      })
+      if (count != expected) stop("Prediction link source count mismatch")
+    }, finally = if (!is.null(statement)) DBI::dbClearResult(statement))
+  })
+  TRUE
+}
+
 predictor_link_visit <- function(db, candidate, visit) {
   if (!is.function(visit)) stop("Prediction link visitor must be a function")
   info <- DBI::dbGetQuery(db, "SELECT n FROM link_sets WHERE candidate = ?", params = list(candidate))
@@ -96,10 +141,10 @@ predictor_link_validate <- function(db, expected_sets, expected_links) {
   if (totals$sets[[1L]] != expected_sets || totals$links[[1L]] != expected_links ||
       totals$orphan_links[[1L]] || totals$bad_values[[1L]] || totals$bad_records[[1L]])
     stop("Prediction link inventory mismatch")
-  bad <- DBI::dbGetQuery(db, paste("SELECT COUNT(*) AS n FROM link_sets s WHERE s.n <= 256 OR",
+  bad <- DBI::dbGetQuery(db, paste("SELECT COUNT(*) AS n FROM link_sets s WHERE s.n < 0 OR",
     "s.n != (SELECT COUNT(*) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
-    "1 != (SELECT MIN(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
-    "s.n != (SELECT MAX(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
+    "(s.n > 0 AND (1 != (SELECT MIN(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
+    "s.n != (SELECT MAX(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate))) OR",
     "NOT EXISTS (SELECT 1 FROM records r WHERE r.candidate = s.candidate AND r.linked = 1)"))
   if (bad$n[[1L]]) stop("Prediction link set mismatch")
   invisible(TRUE)

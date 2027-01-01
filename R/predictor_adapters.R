@@ -212,6 +212,16 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
       }
       reader$mark(pair)
       reader$candidates(pair, function(candidate) {
+        linked <- isTRUE(attr(candidate, "neo_linked_origins"))
+        if (linked && resident) {
+          # Full-object callers explicitly request materialization. Indexed
+          # runtime instead transfers these links directly between stores.
+          ids <- list()
+          reader$links(candidate$candidate_id, function(page) ids <<- c(ids, as.list(page)))
+          if (length(ids) != candidate$n_origins) stop("Prediction Candidate link count mismatch")
+          candidate$origin_ids <- ids
+          linked <- FALSE
+        }
         metrics <- metrics_by_class[[candidate$hla_class]]
         emitted <- FALSE
         for (column in intersect(names(row),names(metrics))) {
@@ -232,7 +242,7 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
             next
           }
           emitted <- TRUE
-          put("evidence", list(run_id=run_id,
+          evidence <- list(run_id=run_id,
             analysis_context=candidate$analysis_context, sample_id=candidate$sample_id,
             peptide_id=candidate$sample_peptide_id,
             biological_peptide_ids=candidate$origin_ids,
@@ -247,7 +257,10 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
             message=NULL, raw_output_ref=raw_refs[[batch]],
             raw_row_index=as.integer(row_number), predictor_column=column,
             adapter_version=predictor_adapter_version(),
-            evidence_schema_version=predictor_evidence_schema_version()))
+            evidence_schema_version=predictor_evidence_schema_version())
+          if (linked) put("evidence", evidence, link_source = list(count = candidate$n_origins,
+            visit = function(accept) reader$links(candidate$candidate_id, accept))) else
+            put("evidence", evidence)
         }
         if (!emitted) status(list(candidate_id=candidate$candidate_id,
           status="failed",reason="malformed_output",provider=provider,task=prepared$task))

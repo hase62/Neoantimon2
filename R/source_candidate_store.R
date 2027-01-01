@@ -116,7 +116,7 @@ source_candidate_visit <- function(db, visit, batch = 128L) {
   invisible(count)
 }
 
-source_candidate_visit_links <- function(db, ordinal, expected, visit, batch = 256L) {
+source_candidate_visit_links <- function(db, ordinal, expected, visit, batch = 256L, candidate_id = NULL) {
   valid_count <- function(x) is.numeric(x) && length(x) == 1L &&
     is.finite(x) && x >= 0 && x == floor(x)
   if (!valid_count(ordinal) || ordinal < 1 || !valid_count(expected) ||
@@ -127,6 +127,7 @@ source_candidate_visit_links <- function(db, ordinal, expected, visit, batch = 2
   if (nrow(candidate) != 1L) stop("Source candidate is missing")
   row <- unserialize(candidate$payload[[1L]])
   if (!identical(row$candidate_id, candidate$id[[1L]]) ||
+      (!is.null(candidate_id) && !identical(row$candidate_id, candidate_id)) ||
       !valid_count(row$n_origins) || row$n_origins != expected || length(row$origin_ids) != 0L)
     stop("Source candidate linkage mismatch")
   cursor <- NULL
@@ -143,6 +144,30 @@ source_candidate_visit_links <- function(db, ordinal, expected, visit, batch = 2
   }
   if (count != expected) stop("Source candidate linkage mismatch")
   invisible(count)
+}
+
+# The callbacks are valid only within code(), while the verified connection is
+# open. This prevents persisted closures from masquerading as checkpoints.
+source_candidate_provider <- function(store, origins, code) {
+  if (!is.function(code)) stop("Source Candidate provider requires a callback")
+  source_candidate_validate(store, origins)
+  source_candidate_with(store, function(db) {
+    pages <- function(visit) source_candidate_visit(db, function(rows, ordinals) {
+      for (i in seq_along(rows)) {
+        attr(rows[[i]], "neo_linked_origins") <- TRUE
+        attr(rows[[i]], "neo_link_ordinal") <- ordinals[[i]]
+      }
+      visit(rows)
+    })
+    links <- function(candidate, visit) source_candidate_visit_links(db,
+      attr(candidate, "neo_link_ordinal"), candidate$n_origins, visit,
+      candidate_id = candidate$candidate_id)
+    lookup <- function(ids) {
+      rows <- source_record_get(origins, ids)$origins
+      stats::setNames(rows, ids)
+    }
+    code(list(candidates = pages, candidate_links = links, origins = lookup))
+  })
 }
 
 # Check every relation against the separately verified Source Origin store.

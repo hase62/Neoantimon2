@@ -21,6 +21,7 @@ test_that("SNV comparisons share physical queries and keep distinct Origin mappi
     `also-a-native-candidate` = unlist(b$origin_ids, use.names = FALSE))
   linked_a <- sorted_a; linked_a$origin_ids <- list(); linked_a$n_origins <- length(sorted_a$origin_ids)
   linked_b <- b; linked_b$origin_ids <- list(); linked_b$n_origins <- length(b$origin_ids)
+  attr(linked_a, "neo_linked_origins") <- TRUE; attr(linked_b, "neo_linked_origins") <- TRUE
   streamed <- Neoantimon2:::snv_pair_plan(list(linked_a, linked_b), function(ids) by_origin[ids],
     events, "mhc1_presentation", candidate_links = function(candidate, visit) {
       ids <- link_map[[candidate$candidate_id]]
@@ -177,6 +178,7 @@ test_that("paged WT planning preserves no-call, compound and phase reasons", {
   by_id <- stats::setNames(origins, vapply(origins, `[[`, "", "origin_id"))
   expected <- n$snv_pair_plan(list(candidate), origins, "snv", "mhc1_presentation")
   linked <- candidate; linked$origin_ids <- list(); linked$n_origins <- length(candidate$origin_ids)
+  attr(linked, "neo_linked_origins") <- TRUE
   actual <- n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv", "mhc1_presentation",
     candidate_links = function(candidate, visit) {
       visit(c("compound", "no-call")); visit(c("phase", "resolved"))
@@ -206,6 +208,7 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
   linked <- native
   linked$origin_ids <- list()
   linked$n_origins <- length(sorted_ids)
+  attr(linked, "neo_linked_origins") <- TRUE
   page_sizes <- integer()
   links <- function(candidate, visit) {
     stopifnot(identical(candidate$candidate_id, native$candidate_id))
@@ -239,6 +242,7 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
   linked <- sorted_native
   linked$origin_ids <- list()
   linked$n_origins <- length(sorted_native$origin_ids)
+  attr(linked, "neo_linked_origins") <- TRUE
   candidate_db_path <- tempfile(fileext = ".sqlite")
   on.exit(unlink(candidate_db_path), add = TRUE)
   db <- DBI::dbConnect(RSQLite::SQLite(), candidate_db_path)
@@ -290,6 +294,20 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
   allele <- names(indexed$batches)[[1L]]
   raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
     paste(1, allele, "ACDEFGHIK .5 2 11 3"), paste(2, allele, "ACDEYGHIK .5 2 13 3"))), allele)
+  sorted_reference <- n$predictor_prepare_request(request,
+    list(candidates = list(sorted_candidate), origins = origins), "snv",
+    predictor_test_capability("netmhcpan"))
+  linked_pair_db <- tempfile(); linked_query_db <- tempfile()
+  on.exit(unlink(c(linked_pair_db, linked_query_db)), add = TRUE)
+  linked_plan <- n$predictor_prepare_request(request,
+    list(candidates = function(visit) visit(list(linked)), origins = function(ids) by_id[ids],
+      candidate_links = links), "snv", predictor_test_capability("netmhcpan"),
+    pair_spool = linked_pair_db, query_spool = linked_query_db)
+  expect_equal(linked_plan$query_store$linked_candidates, 1)
+  expect_identical(n$predictor_run_identity(linked_plan), n$predictor_run_identity(sorted_reference))
+  expect_identical(fp(linked_plan), fp(sorted_reference))
+  expect_identical(n$predictor_run(linked_plan, tempfile(), fixture_raw = raw),
+    n$predictor_run(sorted_reference, tempfile(), fixture_raw = raw))
   old <- n$predictor_run(reference, tempfile(), fixture_raw = raw)
   root <- tempfile()
   new <- n$predictor_run(indexed, root, fixture_raw = raw, indexed = TRUE)

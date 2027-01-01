@@ -7,23 +7,28 @@ predictor_query_indexed <- function(indexed_source) {
   mode == "sqlite" || (mode == "auto" && indexed_source)
 }
 
-predictor_prepare_disk <- function(candidates, provider, task, capability, path, tick = NULL) {
+predictor_prepare_disk <- function(candidates, provider, task, capability, path, tick = NULL,
+                                   candidate_links = NULL) {
   if (!task %in% peptide_prediction_tasks()) stop("Unknown biological prediction task")
+  if (!is.null(candidate_links) && !is.function(candidate_links)) stop("Invalid Candidate link visitor")
   if (file.exists(path)) stop("Predictor query inventory already exists")
   db <- predictor_store_db(path, write = TRUE)
   on.exit(DBI::dbDisconnect(db))
   DBI::dbExecute(db, paste("CREATE TABLE candidates (id TEXT PRIMARY KEY, pair TEXT,",
-    "allele TEXT, peptide TEXT NOT NULL, identity BLOB NOT NULL, payload BLOB NOT NULL, status BLOB) WITHOUT ROWID"))
+    "allele TEXT, peptide TEXT NOT NULL, identity BLOB NOT NULL, payload BLOB NOT NULL, status BLOB,",
+    "linked INTEGER NOT NULL) WITHOUT ROWID"))
+  predictor_link_store_init(db)
   identity_keys <- c("candidate_id", "sample_peptide_id", "ligand_sequence", "mhc_key",
     "analysis_context", "sample_id")
-  payload_keys <- c(identity_keys, "origin_ids", "species", "hla_class", "hla_allele", "hla_alpha", "hla_beta")
+  payload_keys <- c(identity_keys, "origin_ids", "species", "hla_class", "hla_allele", "hla_alpha", "hla_beta",
+    if (!is.null(candidate_links)) "n_origins")
   allowed <- strsplit(capability$alphabet, "", fixed = TRUE)[[1L]]
   budget <- wgs_memory_budget()
   batch <- min(256L, budget$record_batch)
   byte_limit <- budget$byte_batch / 4
   buffer <- vector("list", batch)
   used <- 0L
-  count <- bytes <- maximum <- payload_max <- rejected <- pages <- 0
+  count <- bytes <- maximum <- payload_max <- rejected <- pages <- linked_count <- 0
   flush <- function() {
     if (!used) return(invisible(NULL))
     records <- buffer[seq_len(used)]
@@ -31,7 +36,7 @@ predictor_prepare_disk <- function(candidates, provider, task, capability, path,
     blobs <- function(key) I(lapply(records, `[[`, key))
     rows <- data.frame(id = fields("id"), pair = fields("pair"), allele = fields("allele"),
       peptide = fields("peptide"), identity = blobs("identity"), payload = blobs("payload"),
-      status = blobs("status"))
+      status = blobs("status"), linked = vapply(records, `[[`, 0L, "linked"))
     DBI::dbWithTransaction(db, DBI::dbAppendTable(db, "candidates", rows))
     maximum <<- max(maximum, bytes)
     pages <<- pages + 1
@@ -46,6 +51,15 @@ predictor_prepare_disk <- function(candidates, provider, task, capability, path,
     id <- candidate$candidate_id
     if (!is.character(id) || length(id) != 1L || is.na(id) || !nzchar(id))
       stop("Candidates must have unique canonical IDs")
+    linked <- isTRUE(attr(candidate, "neo_linked_origins"))
+    if (linked && is.null(candidate_links)) stop("Linked Candidate requires an Origin link visitor")
+    if (linked) {
+      if (!is.list(candidate$origin_ids) || length(candidate$origin_ids))
+        stop("Linked Candidate must not contain an Origin array")
+      predictor_link_intern_pages(db, id, candidate$n_origins,
+        function(accept) candidate_links(candidate, accept))
+      linked_count <<- linked_count + 1
+    }
     allele <- NA_character_
     pair <- NA_character_
     status <- raw()
@@ -66,7 +80,7 @@ predictor_prepare_disk <- function(candidates, provider, task, capability, path,
     bytes <<- bytes + size
     payload_max <<- max(payload_max, size)
     buffer[[used]] <<- list(id = id, pair = pair, allele = allele, peptide = candidate$ligand_sequence,
-      identity = identity, payload = payload, status = status)
+      identity = identity, payload = payload, status = status, linked = as.integer(linked))
     if (!is.null(tick) && count %% 128L == 0L) tick(count, list(candidates = count, rejected = rejected))
   })
   flush()
@@ -83,7 +97,7 @@ predictor_prepare_disk <- function(candidates, provider, task, capability, path,
   if (!identical(DBI::dbGetQuery(db, "PRAGMA quick_check")[[1L]], "ok"))
     stop("Invalid predictor query inventory")
   plan <- list(path = path, candidates = count, queries = sum(counts), statuses = rejected,
-    pages = pages, max_buffer_bytes = maximum, page_rows = max(1L, min(batch,
+    pages = pages, linked_candidates = linked_count, max_buffer_bytes = maximum, page_rows = max(1L, min(batch,
       floor(byte_limit / max(1, payload_max)))))
   batches <- lapply(counts, function(n) list(first = 1L, count = n))
   list(provider = provider, task = task, capability = capability, query_store = plan, batches = batches)
@@ -180,6 +194,12 @@ predictor_normalization_reader <- function(prepared, db = NULL) {
   pending <- character()
   candidate_pages <- list()
   budget <- wgs_memory_budget()
+  decode_candidates <- function(page) {
+    rows <- peptide_store_decode(page$payload)
+    if (anyNA(page$linked) || any(!page$linked %in% c(0L, 1L))) stop("Invalid query Candidate link marker")
+    for (i in which(page$linked == 1L)) attr(rows[[i]], "neo_linked_origins") <- TRUE
+    rows
+  }
   substitutions <- function(keys) paste(rep("?", length(keys)), collapse = ",")
   flush <- function() {
     if (length(pending))
@@ -210,9 +230,9 @@ predictor_normalization_reader <- function(prepared, db = NULL) {
     sizes <- sizes[sizes$n <= 1024L & sizes$bytes <= bytes, , drop = FALSE]
     small <- sizes$pair[cumsum(sizes$n) <= 1024L & cumsum(sizes$bytes) <= bytes]
     if (length(small)) {
-      rows <- DBI::dbGetQuery(db, paste0("SELECT pair, payload FROM candidates WHERE pair IN (",
+      rows <- DBI::dbGetQuery(db, paste0("SELECT pair, payload, linked FROM candidates WHERE pair IN (",
         substitutions(small), ") ORDER BY pair, id"), params = as.list(small))
-      candidate_pages <<- split(peptide_store_decode(rows$payload), rows$pair)
+      candidate_pages <<- split(decode_candidates(rows), rows$pair)
     }
     invisible(NULL)
   }
@@ -232,10 +252,11 @@ predictor_normalization_reader <- function(prepared, db = NULL) {
         return(invisible(NULL))
       }
       peptide_store_rows(db, "candidates", "id", function(page) {
-        for (record in peptide_store_decode(page$payload)) visit(record)
+        for (record in decode_candidates(page)) visit(record)
         FALSE
-      }, prepared$query_store$page_rows, "id, payload", "pair = ?", list(pair))
+      }, prepared$query_store$page_rows, "id, payload, linked", "pair = ?", list(pair))
     },
+    links = function(candidate, visit) predictor_link_visit(db, candidate, visit),
     state = function(pair, batch, allele) {
       state <- previous[[pair]]
       list(member = isTRUE(state$member), seen = isTRUE(state$seen) || isTRUE(recent[[pair]]))

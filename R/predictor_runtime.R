@@ -132,6 +132,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   target <- file.path(artifact_root,run_id)
   stored <- file.path(target,"result.rds")
   if (file.exists(stored)) return(predictor_read_run(artifact_root, run_id, indexed = indexed))
+  store_result <- predictor_store_selected(prepared)
   dir.create(artifact_root,recursive=TRUE,showWarnings=FALSE)
   artifact_root <- normalizePath(artifact_root, winslash = "/", mustWork = TRUE)
   limit <- if (!is.null(previous)) previous$result$physical_batch_limit else
@@ -300,7 +301,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     capability=prepared$capability, candidate_ids=predictor_candidate_ids(prepared),
     commands=commands, raw_artifacts=artifacts, adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(), options=options)
-  if (predictor_store_selected(prepared)) {
+  if (store_result) {
     if (!is.null(limit)) result$physical_batch_limit <- limit
     result <- predictor_store_normalize(prepared, read_batch, raw_refs, result, temp, progress)
     verified <- predictor_store_open(result, temp)
@@ -337,10 +338,14 @@ predictor_prepare_request <- function(request, peptide_result, events,
     cap = predictor_capability(request$provider, request$executable, request$model_path),
     progress = function(stage, code, detail = list()) force(code), pair_spool = NULL, pair_tick = NULL, query_spool = NULL, query_tick = NULL) {
   candidates <- peptide_result$candidates
+  candidate_links <- peptide_result$candidate_links
+  if (!is.null(candidate_links) && is.null(query_spool))
+    stop("Linked Candidates require SQLite prediction planning")
   plan <- if (isTRUE(request$options$snv_pairs))
     progress("prediction_snv_pair_plan",
       snv_pair_plan(candidates, peptide_result$origins, events, request$task, spool = pair_spool,
-        tick = pair_tick, stream_queries = length(query_spool) > 0L && length(pair_spool) > 0L),
+        tick = pair_tick, stream_queries = length(query_spool) > 0L && length(pair_spool) > 0L,
+        candidate_links = candidate_links),
       function(x) c(list(pairs = snv_plan_count(x$pairs), wild_type_queries =
         if (is.function(x$queries)) x$pairs$template_count else length(x$queries)),
         if (inherits(x$pairs, "neo_snv_plan_spool")) list(storage = "sqlite", written_pages = x$pairs$pages,
@@ -353,7 +358,7 @@ predictor_prepare_request <- function(request, peptide_result, events,
       predictor_prepare_disk(function(visit) {
         predictor_visit_candidate_input(candidates, visit)
         predictor_visit_candidate_input(plan$queries, visit)
-      }, request$provider, request$task, cap, query_spool, query_tick)
+      }, request$provider, request$task, cap, query_spool, query_tick, candidate_links = candidate_links)
     }
   }, predictor_plan_measurement)
   if (!is.null(plan)) prepared$snv_pairs <- plan$pairs

@@ -431,6 +431,57 @@ test_that("disk query inventory preserves batch bytes and bounded candidate fano
   expect_equal(length(x$evidence), 4124L)
 })
 
+test_that("Prediction query and evidence stores transfer Origin pages without materializing them", {
+  n <- asNamespace("Neoantimon2")
+  storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(storage)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = storage), add = TRUE)
+  candidate <- predictor_test_candidate("linked", "ACDEFGHIK")
+  ids <- sprintf("origin-%04d", seq_len(513L))
+  candidate$origin_ids <- as.list(ids)
+  other <- predictor_test_candidate("inline", "ACDEYGHIK")
+  other$origin_ids <- list("inline-origin")
+  cap <- predictor_test_capability("netmhcpan")
+  old_plan <- n$predictor_prepare(list(candidate, other), "netmhcpan", "mhc1_presentation", cap)
+  skeleton <- candidate; skeleton$origin_ids <- list(); skeleton$n_origins <- length(ids)
+  attr(skeleton, "neo_linked_origins") <- TRUE
+  path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(path), add = TRUE)
+  page_sizes <- integer()
+  links <- function(row, visit) {
+    expect_identical(row$candidate_id, candidate$candidate_id)
+    for (first in seq.int(1L, length(ids), by = 128L)) {
+      page <- ids[seq.int(first, min(first + 127L, length(ids)))]
+      page_sizes <<- c(page_sizes, length(page))
+      visit(page)
+    }
+  }
+  plan <- n$predictor_prepare_disk(function(visit) visit(list(skeleton, other)),
+    "netmhcpan", "mhc1_presentation", cap, path, candidate_links = links)
+  expect_equal(plan$query_store$linked_candidates, 1)
+  expect_identical(n$predictor_run_identity(plan), n$predictor_run_identity(old_plan))
+  fp <- function(x) n$predictor_fingerprints(list(), x, list(), peptide_artifact = "fixture")
+  expect_identical(fp(plan), fp(old_plan))
+  allele <- names(plan$batches)[[1L]]
+  raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+    paste(1, allele, "ACDEFGHIK .5 2 11 3"), paste(2, allele, "ACDEYGHIK .3 4 20 5"))), allele)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "legacy")
+  reference <- n$predictor_run(old_plan, tempfile(), fixture_raw = raw)
+  expect_error(n$predictor_run(plan, tempfile(), fixture_raw = raw), "require indexed storage")
+  Sys.unsetenv("NEO_PREDICTION_STORAGE")
+  root <- tempfile()
+  actual <- n$predictor_run(plan, root, fixture_raw = raw, indexed = TRUE)
+  expect_s3_class(actual, "neo_prediction_store")
+  expect_equal(actual$store$link_sets, 1)
+  expect_equal(actual$store$links, length(ids))
+  expect_identical(n$prediction_materialize(actual), reference)
+  expect_identical(n$predictor_read_run(root, actual$run_id), reference)
+  expect_true(length(page_sizes) > 1L && max(page_sizes) <= 128L)
+  previous <- list(result = actual, path = file.path(root, actual$run_id))
+  previous$result$commands[[allele]]$exit_status <- 0L
+  expect_false(is.null(n$predictor_reusable_batch(plan, previous, allele)))
+})
+
 test_that("paged Candidate merge preserves first-record preference and all Origin links", {
   n <- asNamespace("Neoantimon2")
   candidate <- function(id, origins) list(candidate_id = id, origin_ids = as.list(origins))

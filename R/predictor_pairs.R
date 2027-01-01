@@ -74,8 +74,20 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
   }
   predictor_visit_candidate_input(candidates, function(rows) {
     rows <- Filter(function(c) c$hla_class == class, rows)
+    if (is.null(candidate_links) && any(vapply(rows, function(c)
+        isTRUE(attr(c, "neo_linked_origins")), TRUE)))
+      stop("Linked Candidate requires an Origin link visitor")
     if (!is.null(candidate_links)) {
       for (candidate in rows) {
+        if (!isTRUE(attr(candidate, "neo_linked_origins"))) {
+          ids <- candidate$origin_ids
+          if (length(ids)) for (first in seq.int(1L, length(ids), by = 256L)) {
+            part <- unlist(ids[seq.int(first, min(first + 255L, length(ids)))], use.names = FALSE)
+            found <- if (is.function(origins)) origins(part) else by_origin
+            for (oid in part) append_pair(candidate, oid, found[[oid]])
+          }
+          next
+        }
         expected <- candidate$n_origins
         if (!is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
             expected < 0 || expected != floor(expected) || length(candidate$origin_ids))

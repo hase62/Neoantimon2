@@ -31,7 +31,8 @@ predictor_reusable_batch <- function(prepared, previous, batch_id) {
   invalid <- FALSE
   predictor_normalize(batch, stats::setNames(list(path), batch_id),
     previous$result$run_id, stats::setNames(list(raw[[1L]]$file), batch_id),
-    prepared$capability$model_version, raw_paths = TRUE, put = function(field, row, section = 0L) {
+    prepared$capability$model_version, raw_paths = TRUE, put = function(field, row, section = 0L,
+                                                                         link_source = NULL) {
       if (field == "statuses") invalid <<- TRUE
       if (field == "evidence") {
         if (!identical(id, row$candidate_id)) {

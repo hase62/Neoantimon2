@@ -1031,6 +1031,29 @@ test_that("staged Source generation preserves complete typed results", {
   observed <- c(metadata, list(origins = origins, peptides = peptides,
     candidates = ns$source_candidate_materialize(staged$candidates), self_matches = self))
   expect_identical(observed, expected)
+  cap <- predictor_test_capability("netmhcpan")
+  request <- list(provider = "netmhcpan", task = "mhc1_presentation", options = list())
+  old_plan <- ns$predictor_prepare(expected$candidates, request$provider, request$task, cap)
+  alleles <- names(old_plan$batches)
+  raw <- stats::setNames(lapply(alleles, function(allele) {
+    queries <- old_plan$batches[[allele]]
+    c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA", vapply(seq_along(queries), function(i)
+      paste(i, allele, queries[[i]]$peptide, ".5 2 11 3"), ""))
+  }), alleles)
+  old_storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(old_storage)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = old_storage), add = TRUE)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "legacy")
+  reference <- ns$predictor_run(old_plan, tempfile(), fixture_raw = raw)
+  Sys.unsetenv("NEO_PREDICTION_STORAGE")
+  query_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(query_path), add = TRUE)
+  ns$source_candidate_provider(staged$candidates, staged$origins, function(provider) {
+    plan <- ns$predictor_prepare_request(request, provider, list(), cap, query_spool = query_path)
+    expect_equal(plan$query_store$linked_candidates, length(expected$candidates))
+    expect_identical(ns$predictor_run_identity(plan), ns$predictor_run_identity(old_plan))
+    expect_identical(ns$predictor_run(plan, tempfile(), fixture_raw = raw), reference)
+  })
   expect_error(ns$source_extension_stage_internal(p, directory), "already exists")
 })
 

@@ -59,3 +59,39 @@ test_that("Prediction page storage preserves divergent Origin lists and old page
   n$predictor_store_pages(old, "evidence", function(rows) legacy <<- c(legacy, rows), length(blob))
   expect_identical(legacy, list(first))
 })
+
+test_that("Prediction evidence accepts complete link pages without an Origin array", {
+  n <- asNamespace("Neoantimon2")
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  writer <- n$predictor_store_writer(db, list(record_batch = 4L, byte_batch = 1024 * 1024))
+  ids <- sprintf("origin-%04d", seq_len(513L))
+  visits <- 0L
+  source <- list(count = length(ids), visit = function(accept) {
+    for (first in seq.int(1L, length(ids), by = 128L)) {
+      visits <<- visits + 1L
+      accept(ids[seq.int(first, min(first + 127L, length(ids)))])
+    }
+  })
+  skeleton <- list(candidate_id = "candidate", status = "evaluated", biological_peptide_ids = list())
+  writer$put("evidence", skeleton, link_source = source)
+  writer$put("evidence", skeleton, link_source = source)
+  expect_gt(visits, 2L)
+  incomplete <- list(count = 2L, visit = function(accept) accept("origin-0001"))
+  other <- skeleton; other$candidate_id <- "incomplete"
+  expect_error(writer$put("evidence", other, link_source = incomplete), "count mismatch")
+  expect_equal(DBI::dbGetQuery(db, "SELECT count(*) AS n FROM link_sets WHERE candidate = 'incomplete'")$n[[1L]], 0)
+  duplicate <- list(count = 2L, visit = function(accept) accept(c("origin-0001", "origin-0001")))
+  expect_error(writer$put("evidence", other, link_source = duplicate), "link page")
+  conflicting <- source
+  conflicting$visit <- function(accept) accept(sprintf("other-%04d", seq_len(128L)))
+  expect_error(writer$put("evidence", skeleton, link_source = conflicting), "content mismatch")
+  empty <- skeleton; empty$candidate_id <- "empty"
+  writer$put("evidence", empty, link_source = list(count = 0L, visit = function(accept) invisible(NULL)))
+  writer$index()
+  expect_true(n$predictor_link_validate(db, 2, length(ids)))
+  observed <- list()
+  n$predictor_store_pages(db, "evidence", function(rows) observed <<- c(observed, rows), writer$largest())
+  full <- skeleton; full$biological_peptide_ids <- as.list(ids)
+  expect_identical(observed, list(full, full, empty))
+})

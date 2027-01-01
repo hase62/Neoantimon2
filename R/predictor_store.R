@@ -6,6 +6,10 @@ predictor_store_fields <- function() c("evidence", "core_evidence", "statuses", 
 predictor_store_selected <- function(prepared) {
   mode <- Sys.getenv("NEO_PREDICTION_STORAGE", "auto")
   if (!mode %in% c("auto", "legacy", "sqlite")) stop("Invalid NEO_PREDICTION_STORAGE")
+  linked <- !is.null(prepared$query_store) && !is.null(prepared$query_store$linked_candidates) &&
+    prepared$query_store$linked_candidates > 0
+  if (linked && mode == "legacy") stop("Linked Candidate predictions require indexed storage")
+  if (linked) return(TRUE)
   if (mode != "auto") return(mode == "sqlite")
   predictor_plan_counts(prepared)$candidates + snv_plan_count(prepared$snv_pairs) > max(10000L, wgs_memory_budget()$record_batch)
 }
@@ -55,10 +59,16 @@ predictor_store_writer <- function(db, budget) {
     bytes <<- 0
     invisible(NULL)
   }
-  put <- function(field, record, section = 0L) {
+  put <- function(field, record, section = 0L, link_source = NULL) {
     id <- if (is.null(record$candidate_id)) NA_character_ else record$candidate_id
     state <- if (is.null(record$status)) NA_character_ else record$status
-    linked <- identical(field, "evidence") && predictor_link_intern(db, id, record$biological_peptide_ids)
+    if (!is.null(link_source)) {
+      if (!identical(field, "evidence") || !is.list(link_source) ||
+          !is.list(record$biological_peptide_ids) || length(record$biological_peptide_ids))
+        stop("Invalid Prediction linked evidence")
+      linked <- predictor_link_intern_pages(db, id, link_source$count, link_source$visit)
+    } else linked <- identical(field, "evidence") &&
+      predictor_link_intern(db, id, record$biological_peptide_ids)
     if (linked) record$biological_peptide_ids <- list()
     rows[[length(rows) + 1L]] <<- list(field = field, section = section,
       candidate = id, state = state, linked = as.integer(linked), record = record)
