@@ -115,6 +115,10 @@ source_visit_sequence_windows <- function(orf, sequence, policy, emit, batch = 4
   count <- 0
   for (length in peptide_active_lengths(policy)) {
     if (length > n) next
+    # The legacy vectorized substring call rejects a reference comparison
+    # without any in-range differences. Keep that error contract unchanged.
+    if (!is.null(sequence$reference) && !length(differences))
+      stop("invalid substring arguments")
     last <- n - length + 1L
     for (first in seq.int(1L, last, by = batch)) {
       starts <- seq.int(first, min(first + batch - 1L, last))

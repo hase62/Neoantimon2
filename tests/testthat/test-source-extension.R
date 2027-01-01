@@ -677,6 +677,8 @@ test_that("Source sequence window visitor preserves order, differences and WT", 
     c(1L, 7L, 4100L, 4399L) < i + 15L), TRUE)))
   expect_error(ns$source_visit_sequence_windows(orf, item, policy, identity, batch = 0L),
     "Invalid source sequence window batch")
+  item$differences <- integer()
+  expect_error(ns$source_sequence_windows(orf, item, policy), "invalid substring arguments")
 })
 
 test_that("Source ORF visitor preserves novel, junction and insertion annotations", {
