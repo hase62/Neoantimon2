@@ -91,6 +91,14 @@ test_that("the CLI can defer verified Origins and rejects disagreement with its 
   conflict <- full$peptide_origins[[1L]]
   conflict$gene_symbol <- "CONFLICT"
   expect_error(ns$merged_runtime_origins(deferred$peptide_origins, list(conflict)), "ANNOTATION_CONFLICT")
+  extension <- list(origins = list(added), candidates = full$neoantigen_results[1L])
+  legacy_graph <- ns$external_snapshot_graph(p, full, extension, NULL, NULL, NULL)
+  indexed_graph <- ns$external_snapshot_graph(p, deferred, extension, NULL, NULL, NULL)
+  expect_identical(setdiff(names(indexed_graph), "origin_view"), names(legacy_graph))
+  pages <- list()
+  ns$external_candidate_link_pages(indexed_graph$candidates, indexed_graph$origin_view$ids)(
+    function(rows) pages[[length(pages) + 1L]] <<- rows)
+  expect_identical(unlist(pages, recursive = FALSE), legacy_graph$links)
 
   # Even if the supplied snapshot checksum matches the changed artifact, it
   # must agree with the independently verified Peptide checkpoint.

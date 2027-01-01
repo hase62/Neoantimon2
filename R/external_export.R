@@ -244,7 +244,8 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   if (!is.null(priority) || length(source$candidates) || length(lr$candidates))
     graph <- external_measure(project, "export_added_candidates_normalize", {
       graph$candidates <- external_normalize_added_rows(graph$candidates, parsed_candidates, "candidate_id")
-      graph$links <- external_normalize_added_rows(graph$links, parsed_candidates, "candidate_id")
+      if (!indexed || report_extensions)
+        graph$links <- external_normalize_added_rows(graph$links, parsed_candidates, "candidate_id")
       graph
     })
   if (!indexed && length(added_origins))
