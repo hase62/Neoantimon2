@@ -72,6 +72,12 @@ test_that("Evidence parts preserve legacy identity, order, sources, links and re
   paged_raw <- evidence_validate_index(paged_raw, root, paged_outputs)
   expect_identical(paged_raw$storage_version, evidence_paged_storage_version())
   expect_identical(evidence_materialize(paged_raw), old)
+  wrong_count <- paged_raw
+  wrong_count$candidate_paths$count <- wrong_count$candidate_paths$count + 1
+  expect_error(evidence_validate_index(wrong_count, root, paged_outputs), "inventory mismatch")
+  wrong_header <- paged_raw
+  wrong_header$parts$candidate_links[[1L]]$keys$sample_id[[1L]] <- "wrong-sample"
+  expect_error(evidence_validate_index(wrong_header, root, paged_outputs), "identity mismatch")
   cat("damaged", file = file.path(root, paged_raw$candidate_paths$record$path), append = TRUE)
   expect_error(evidence_subset(paged_raw, "candidate_links", "candidate_id",
     candidate$candidate_id), "checksum|integrity")

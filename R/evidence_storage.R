@@ -27,6 +27,7 @@ evidence_writer <- function(root, prefix, progress, paged_links = FALSE) {
   path_candidate <- NULL
   path_count <- 0
   paths_total <- 0
+  path_batches <- 0
   append_paths <- function(candidate, rows) {
     if (!paged_links || !is.character(candidate$candidate_id) || length(candidate$candidate_id) != 1L ||
         is.na(candidate$candidate_id) || !nzchar(candidate$candidate_id) || length(rows) > 128L)
@@ -40,6 +41,9 @@ evidence_writer <- function(root, prefix, progress, paged_links = FALSE) {
         payload = peptide_store_blobs(rows))))
     path_count <<- path_count + n
     paths_total <<- paths_total + n
+    path_batches <<- path_batches + 1
+    progress("candidate_paths", list(rows = n, batch = path_batches,
+      batch_bytes = as.numeric(utils::object.size(rows))))
     invisible(NULL)
   }
   finish_candidate <- function(row) {
@@ -124,6 +128,42 @@ evidence_output_records <- function(raw) {
   c(do.call(c, records), if (!is.null(raw$candidate_paths)) list(raw$candidate_paths$record))
 }
 
+evidence_validate_path_database <- function(raw, root) {
+  record <- raw$candidate_paths$record
+  verify_checkpoint_outputs(list(output_records = list(record)), root)
+  db <- predictor_store_db(file.path(root, record$path))
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  totals <- DBI::dbGetQuery(db, paste("SELECT (SELECT count(*) FROM candidates) AS candidates,",
+    "(SELECT count(*) FROM candidate_paths) AS paths"))
+  headers <- sum(vapply(raw$parts$candidate_links, `[[`, 0L, "rows"))
+  invalid <- DBI::dbGetQuery(db, paste("SELECT c.candidate FROM candidates c",
+    "LEFT JOIN candidate_paths p ON p.candidate = c.candidate GROUP BY c.candidate",
+    "HAVING count(p.ordinal) <> c.n OR (c.n > 0 AND",
+    "(min(p.ordinal) <> 1 OR max(p.ordinal) <> c.n)) LIMIT 1"))
+  orphan <- DBI::dbGetQuery(db, paste("SELECT p.candidate FROM candidate_paths p",
+    "LEFT JOIN candidates c ON c.candidate = p.candidate WHERE c.candidate IS NULL LIMIT 1"))
+  if (totals$candidates[[1L]] != headers || totals$paths[[1L]] != raw$candidate_paths$count ||
+      nrow(invalid) || nrow(orphan)) stop("Candidate evidence path inventory mismatch")
+  DBI::dbExecute(db, "CREATE TEMP TABLE seen_evidence_headers (candidate TEXT PRIMARY KEY) WITHOUT ROWID")
+  for (part in raw$parts$candidate_links) {
+    ids <- part$keys$candidate_id
+    samples <- part$keys$sample_id
+    if (length(ids)) for (first in seq.int(1L, length(ids), by = 256L)) {
+      at <- seq.int(first, min(first + 255L, length(ids)))
+      marks <- paste(rep("?", length(at)), collapse = ",")
+      found <- DBI::dbGetQuery(db, paste0("SELECT candidate, sample FROM candidates WHERE candidate IN (",
+        marks, ")"), params = as.list(ids[at]))
+      pos <- match(ids[at], found$candidate)
+      if (anyNA(pos) || !identical(samples[at], found$sample[pos]))
+        stop("Candidate evidence path identity mismatch")
+      tryCatch(peptide_store_transaction(db,
+          peptide_store_append(db, "seen_evidence_headers", data.frame(candidate = ids[at]))),
+        error = function(e) stop("Duplicate Candidate evidence path header", call. = FALSE))
+    }
+  }
+  invisible(TRUE)
+}
+
 evidence_validate_index <- function(raw, root, registered) {
   if (!is.character(raw$storage_version) || length(raw$storage_version) != 1L ||
       is.na(raw$storage_version) || !raw$storage_version %in% c(evidence_storage_version(), evidence_paged_storage_version()) ||
@@ -143,11 +183,15 @@ evidence_validate_index <- function(raw, root, registered) {
   for (field in evidence_fields()) for (part in raw$parts[[field]]) {
     if (length(part$rows) != 1L || part$rows < 1L ||
         any(lengths(part$keys) != part$rows) ||
+        (identical(raw$storage_version, evidence_paged_storage_version()) && field == "candidate_links" &&
+          !identical(names(part$keys), c("candidate_id", "sample_id"))) ||
         (field == "event_evidence" && (length(part$offsets) != part$rows ||
           any(!is.finite(part$offsets)) || part$offsets[[1L]] != 0 ||
           is.unsorted(part$offsets, strictly = TRUE))))
       stop("Invalid evidence part index")
   }
+  if (identical(raw$storage_version, evidence_paged_storage_version()))
+    evidence_validate_path_database(raw, root)
   attr(raw, "evidence_root") <- root
   raw
 }

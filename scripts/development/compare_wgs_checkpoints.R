@@ -291,7 +291,14 @@ compare_input_evidence <- function() {
     stop("Input evidence exists on one side only")
   }
   fields <- ns$evidence_fields()
-  metadata <- function(raw) raw[setdiff(names(raw), c(fields, "run_id", "storage_version", "parts"))]
+  # The v2 candidate-path record is a physical storage inventory. Its
+  # checksum is verified by input_evidence_open/accessor; compare the typed
+  # Candidate/Origin paths below rather than treating that inventory as
+  # scientific metadata.
+  metadata <- function(raw) {
+    physical <- if (identical(raw$storage_version, ns$evidence_paged_storage_version())) "candidate_paths"
+    raw[setdiff(names(raw), c(fields, "run_id", "storage_version", "parts", physical))]
+  }
   if (!identical(metadata(left), metadata(right))) stop("Different input evidence metadata")
   size <- function(raw, field) {
     if (ns$evidence_is_index(raw)) sum(vapply(raw$parts[[field]], `[[`, 0L, "rows"))

@@ -29,7 +29,16 @@ if (mode == "write") {
     reconstruction_ids = list("reconstruction:synthetic"))), ids)
   event_lookup <- function(ids) stats::setNames(lapply(ids, function(x) list(event_id = x,
     evidence_id = "evidence:synthetic", source_event_role = "somatic")), ids)
-  writer <- ns$evidence_writer(root, "paths-", function(...) NULL, paged_links = TRUE)
+  written <- 0
+  next_update <- 10000
+  progress <- function(field, detail) if (identical(field, "candidate_paths")) {
+    written <<- written + detail$rows
+    if (written >= next_update) {
+      cat("PROGRESS synthetic_paths=", written, "\n", sep = "")
+      next_update <<- next_update + 10000
+    }
+  }
+  writer <- ns$evidence_writer(root, "paths-", progress, paged_links = TRUE)
   on.exit(writer$close(), add = TRUE)
   producer <- function(row, visit) for (first in seq.int(1L, n, by = 256L))
     visit(id(seq.int(first, min(first + 255L, n))))
