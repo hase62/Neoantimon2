@@ -81,8 +81,7 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
           peptide_runtime_store(project, fields = c("origins", "candidates")))
         indexed <- inherits(peptide, "neo_peptide_store")
         snapshot$peptide_origins <- if (indexed) peptide else peptide$origins
-        snapshot$neoantigen_results <- if (indexed) peptide_store_read(peptide, "candidates")$candidates
-          else peptide$candidates
+        snapshot$neoantigen_results <- if (indexed) peptide else peptide$candidates
         mutate_manifest(project, function(m) {
           m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
           m

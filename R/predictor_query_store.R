@@ -280,22 +280,6 @@ predictor_plan_measurement <- function(prepared) {
       max_buffer_bytes = store$max_buffer_bytes, spool_bytes = file.size(store$path)))
 }
 
-predictor_peptide_candidate_pages <- function(store) {
-  force(store)
-  function(visit) {
-    count <- with_peptide_store(store, function(db)
-      peptide_store_rows(db, "candidates", "id", function(page) {
-        records <- peptide_store_decode(page$payload)
-        if (!identical(vapply(records, `[[`, "", "candidate_id"), page$id))
-          stop("Peptide Candidate index identity mismatch")
-        visit(records)
-        FALSE
-      }, min(256L, store$index$batch)))
-    if (count != store$index$counts[["candidates"]]) stop("Peptide Candidate count mismatch")
-    invisible(NULL)
-  }
-}
-
 predictor_merge_candidate_pages <- function(core, added) {
   force(core)
   if (!length(added)) return(core)

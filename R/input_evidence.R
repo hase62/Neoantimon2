@@ -206,11 +206,33 @@ validate_evidence_generated <- function(raw, events, peptide) {
   if (!identical(evidence_keys(raw, "event_evidence", "event_id"), vapply(events, `[[`, "", "event_id")) ||
       !identical(evidence_keys(raw, "event_evidence", "sample_id"), vapply(events, `[[`, "", "sample_id")) ||
       anyDuplicated(evidence_keys(raw, "event_evidence", "evidence_id")) ||
-      !identical(evidence_keys(raw, "candidate_links", "candidate_id"), vapply(peptide$candidates, `[[`, "", "candidate_id")) ||
-      !identical(evidence_keys(raw, "candidate_links", "sample_id"), vapply(peptide$candidates, `[[`, "", "sample_id")) ||
       sum(vapply(raw$parts$evidence_rows, `[[`, 0L, "rows")) !=
         25 * length(events) + 2 * length(raw$expression_evidence))
     stop("Source evidence count, ID or sample mismatch")
+  parts <- raw$parts$candidate_links
+  part <- 1L
+  offset <- 0L
+  check <- function(batch) {
+    first <- 1L
+    while (first <= length(batch)) {
+      if (part > length(parts)) stop("Source evidence candidate inventory is incomplete")
+      keys <- parts[[part]]$keys
+      take <- min(length(batch) - first + 1L, parts[[part]]$rows - offset)
+      from <- seq.int(first, length.out = take)
+      at <- seq.int(offset + 1L, length.out = take)
+      for (key in c("candidate_id", "sample_id"))
+        if (!identical(vapply(batch[from], `[[`, "", key), keys[[key]][at]))
+          stop("Source evidence candidate ID or sample mismatch")
+      first <- first + take
+      offset <<- offset + take
+      if (offset == parts[[part]]$rows) {
+        part <<- part + 1L
+        offset <<- 0L
+      }
+    }
+  }
+  if (is.function(peptide$candidates)) peptide$candidates(check) else check(peptide$candidates)
+  if (part <= length(parts)) stop("Unexpected source evidence candidate inventory")
   invisible(TRUE)
 }
 

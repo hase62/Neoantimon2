@@ -280,29 +280,38 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
   })
   write_expression()
   compose <- somatic_link_projector(peptide$origins, peptide$peptides, relations, expression, sources)
-  candidate_ids <- vapply(peptide$candidates, `[[`, "", "candidate_id")
-  if (anyDuplicated(candidate_ids)) stop("Duplicate candidate identity in evidence links")
-  evidence_write_parallel(length(candidate_ids), function(i) compose(peptide$candidates[i])[[1L]],
-    writer, "candidate_links", budget)
+  if (!is.function(peptide$candidates) && anyDuplicated(vapply(peptide$candidates, `[[`, "", "candidate_id")))
+    stop("Duplicate candidate identity in evidence links")
+  evidence_write_records(function(accept) {
+    emit <- function(batch) for (candidate in batch) accept(compose(list(candidate)))
+    if (is.function(peptide$candidates)) peptide$candidates(emit) else emit(peptide$candidates)
+  }, writer, "candidate_links", budget)
   list(schema_version = somatic_evidence_version(), run_id = run_id,
     expression_evidence = expression, cn_segments = do.call(c, unname(segments)),
     source_provenance = lapply(sources, somatic_source_provenance))
 }
 
 evidence_write_parallel <- function(n, get, writer, field, budget = wgs_memory_budget()) {
+  evidence_write_records(function(accept) {
+    for (i in seq_len(n)) accept(list(get(i)))
+  }, writer, field, budget)
+}
+
+evidence_write_records <- function(visit, writer, field, budget) {
   rows <- list()
   bytes <- 0
-  for (i in seq_len(n)) {
-    record <- get(i)
-    weight <- as.numeric(utils::object.size(record))
-    if (length(rows) >= budget$record_batch || (length(rows) && bytes + weight > budget$byte_batch)) {
-      writer$append(field, rows, bytes)
-      rows <- list()
-      bytes <- 0
+  visit(function(batch) {
+    for (record in batch) {
+      weight <- as.numeric(utils::object.size(record))
+      if (length(rows) >= budget$record_batch || (length(rows) && bytes + weight > budget$byte_batch)) {
+        writer$append(field, rows, bytes)
+        rows <<- list()
+        bytes <<- 0
+      }
+      rows[[length(rows) + 1L]] <<- record
+      bytes <<- bytes + weight
     }
-    rows[[length(rows) + 1L]] <- record
-    bytes <- bytes + weight
-  }
+  })
   writer$append(field, rows, bytes)
   invisible(NULL)
 }

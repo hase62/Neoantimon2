@@ -203,3 +203,28 @@ test_that("fast report JSON preserves legacy bytes and uncommon types", {
   expect_error(fast(stats::setNames(list(1, 2), c("x", "x"))), "unique")
   expect_error(fast(stats::setNames(list(1), "")), "nonempty")
 })
+
+test_that("streamed Event representatives preserve scopes, summaries and table bytes", {
+  ns <- asNamespace("Neoantimon2")
+  fixture <- report_test_fixture()
+  fixture$graph$events[[length(fixture$graph$events) + 1L]] <-
+    list(event_id = "sample-without-candidates", sample_id = "s2", event_role = "somatic")
+  expected <- report_test_build(fixture, defer_raw = TRUE)
+  expect_identical(expected$tables$event_best_by_channel$scope_id[
+    expected$tables$event_best_by_channel$sample_id == "s2"], "no_candidate_scope")
+  root <- withr::local_tempdir()
+  for (format in c("tsv", "tsv-gzip")) {
+    streamed <- report_test_build(fixture, defer_raw = TRUE,
+      emit_rows = function(name, produce, required, replay = NULL)
+        ns$report_spool_rows(produce, required, file.path(root, paste(name, format)), format, replay))
+    expect_identical(streamed$selection, expected$selection)
+    expect_identical(streamed$metadata, expected$metadata)
+    for (name in c("event_best_by_channel", "event_summary")) {
+      wanted <- ns$report_sort_table(name, expected$tables[[name]])
+      manifest <- ns$report_write_table(wanted, file.path(root, paste("expected", name, format)), format)
+      expect_identical(streamed$tables[[name]]$rows, manifest$rows)
+      expect_identical(streamed$tables[[name]]$columns, manifest$columns)
+      expect_identical(streamed$tables[[name]]$sha256, manifest$sha256)
+    }
+  }
+})

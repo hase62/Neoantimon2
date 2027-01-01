@@ -76,6 +76,22 @@ peptide_store_origins <- function(store, db, visit, group = NULL) {
   invisible(count)
 }
 
+peptide_candidate_pages <- function(store) {
+  force(store)
+  function(visit) {
+    count <- with_peptide_store(store, function(db)
+      peptide_store_rows(db, "candidates", "id", function(page) {
+        records <- peptide_store_decode(page$payload)
+        if (!identical(vapply(records, `[[`, "", "candidate_id"), page$id))
+          stop("Peptide Candidate index identity mismatch")
+        visit(records)
+        FALSE
+      }, min(256L, store$index$batch)))
+    if (count != store$index$counts[["candidates"]]) stop("Peptide Candidate count mismatch")
+    invisible(NULL)
+  }
+}
+
 peptide_store_read <- function(store, fields = NULL) {
   if (is.null(fields)) fields <- store$index$order
   if (any(!fields %in% store$index$order)) stop("Unknown peptide field")

@@ -78,7 +78,7 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     requests <- predictor_policy(project$config$predictors)
     if (!length(requests)) stop("No saved prediction requests")
     candidates <- if (is.null(core)) peptide_read(project, "candidates")$candidates else
-      predictor_peptide_candidate_pages(core)
+      peptide_candidate_pages(core)
     peptide <- list(candidates = candidates, origins = origins)
     inputs <- prediction_inputs(peptide, source_read(project), long_read_read(project))
     relative_root <- function(attempt) file.path("intermediate", "prediction-retries",

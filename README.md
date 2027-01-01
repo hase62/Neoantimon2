@@ -142,7 +142,9 @@ the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
 for streamed run identity, physical NetMHCpan batches and retry. Indexed
 runs read Candidate records from the Peptide checkpoint in pages and keep the
-ordered provider queries and their Candidate mappings on disk. Mutant/WT
+ordered provider queries and their Candidate mappings on disk. Evidence
+linking and scientific snapshot validation also visit Candidate pages.
+Large reports spool per-Event representatives to the staging directory. Mutant/WT
 plans are generated and read in pages for identity and result assembly. Large
 Native predictions save
 scores, statuses and WT comparisons in a typed checkpoint that CLI reporting

@@ -23,11 +23,14 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
   m <- x$run_manifest
   indexed <- !is.null(origin_db)
   origins <- x$peptide_origins
+  candidates <- x$neoantigen_results
+  indexed_candidates <- inherits(candidates, "neo_peptide_store")
   walk_origins <- if (indexed) function(visit) peptide_store_origins(origins, origin_db, visit)
     else function(visit) visit(origins)
   validate_record(m, contract$tables$run_manifest, contract, "run_manifest")
   for (t in setdiff(names(contract$tables), "run_manifest")) {
-    if (t %in% names(x) && !(indexed && t == "peptide_origins"))
+    if (t %in% names(x) && !(indexed && t == "peptide_origins") &&
+        !(indexed_candidates && t == "neoantigen_results"))
       validate_table(x[[t]], t, contract, progress)
     expected_version <- if (is.null(contract$output_schema_versions))
       contract$schema_version else contract$output_schema_versions[[t]]
@@ -78,8 +81,7 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
       if (ct$self_subject_role == "recipient") ct$self_subject_id else ct$source_subject_id, "Patient compatibility field mismatch")
     for (n in grep("_subject_(id|role)$", names(r), value = TRUE)) if (present(r[[n]])) eq(r[[n]], ct[[n]], "Role projection mismatch")
   }
-  for (t in c("events", "neoantigen_results"))
-    for (r in x[[t]]) validate_binding(r)
+  for (r in x$events) validate_binding(r)
   for (i in seq_along(x$events)) {
     e <- x$events[[i]]
     if (!is.null(progress) && i %% 16384L == 0L) progress("event_relations", i)
@@ -136,8 +138,14 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
     for (j in seq_along(rows)) validate_origin(rows[[j]], position + j)
     position <<- position + length(rows)
   })
-  for (i in seq_along(x$neoantigen_results)) {
-    r <- x$neoantigen_results[[i]]
+  candidate_def <- contract$tables$neoantigen_results
+  candidate_fields <- vapply(candidate_def$fields, `[[`, "", "name")
+  if (indexed_candidates && !identical(unlist(candidate_def$primary_key, use.names = FALSE), "candidate_id"))
+    fail("Unsupported primary key for indexed Candidates")
+  validate_candidate <- function(r, i) {
+    if (indexed_candidates) validate_record(r, candidate_def, contract,
+      paste0("neoantigen_results[", i, "]"), candidate_fields)
+    validate_binding(r)
     if (!is.null(progress) && i %% 16384L == 0L) progress("candidate_relations", i)
     ct <- lookup(contexts,"context_id",r$analysis_context)
     eq(r$ligand_sequence,r$peptide_sequence,"Ligand alias mismatch")
@@ -274,6 +282,13 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
       }
     }
   }
+  validate_candidates <- if (indexed_candidates) peptide_candidate_pages(candidates)
+    else function(visit) visit(candidates)
+  position <- 0
+  validate_candidates(function(rows) {
+    for (j in seq_along(rows)) validate_candidate(rows[[j]], position + j)
+    position <<- position + length(rows)
+  })
   for (s in x$multisample_summary) {
     ct <- lookup(contexts,"context_id",s$analysis_context)
     if (ct$mode != "somatic") fail("Allo multisample is unsupported")

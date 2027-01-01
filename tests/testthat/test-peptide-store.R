@@ -55,7 +55,10 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   snapshot$neoantigen_results <- actual$candidates
   contract <- Neoantimon2:::runtime_contract(snapshot)
   expect_true(Neoantimon2:::validate_snapshot(snapshot, contract))
-  Neoantimon2:::write_runtime_snapshot(project, snapshot)
+  streamed <- snapshot
+  streamed$neoantigen_results <- store
+  expect_true(Neoantimon2:::validate_snapshot(streamed, contract))
+  Neoantimon2:::write_runtime_snapshot(project, streamed)
   legacy <- snapshot
   legacy$peptide_origins <- actual$origins
   emitted <- jsonlite::read_json(Neoantimon2:::runtime_snapshot_path(project))
@@ -77,6 +80,11 @@ test_that("the CLI can defer verified Origins and rejects disagreement with its 
   p <- peptide_test_run()
   full <- ns$read_runtime_snapshot(p)
   deferred <- ns$read_runtime_snapshot(p, indexed = TRUE)
+  streamed <- ns$read_runtime_snapshot(p, indexed = TRUE, stream_candidates = TRUE)
+  expect_s3_class(streamed$neoantigen_results, "neo_peptide_store")
+  candidates <- list()
+  ns$peptide_candidate_pages(streamed$neoantigen_results)(function(rows) candidates <<- c(candidates, rows))
+  expect_identical(ns$external_plain_peptides(candidates), full$neoantigen_results)
   expect_s3_class(deferred$peptide_origins, "neo_peptide_store")
   expect_identical(ns$runtime_origin_count(deferred$peptide_origins), as.double(length(full$peptide_origins)))
   ids <- vapply(full$peptide_origins, `[[`, "", "origin_id")
@@ -109,4 +117,15 @@ test_that("the CLI can defer verified Origins and rejects disagreement with its 
   step <- which(vapply(manifest$checkpoints, function(cp) cp$step_id == "pipeline", TRUE))
   manifest$checkpoints[[step]]$output_records <- list(ns$runtime_output_record(p))
   expect_error(ns$read_runtime_snapshot(p, manifest, indexed = TRUE), "Origins differ")
+
+  for (change in c("modify", "reorder", "omit")) {
+    bogus <- full
+    if (change == "modify") bogus$neoantigen_results[[1L]]$ligand_sequence <- "ACDEFGHIK"
+    if (change == "reorder") bogus$neoantigen_results <- rev(bogus$neoantigen_results)
+    if (change == "omit") bogus$neoantigen_results <- bogus$neoantigen_results[-1L]
+    ns$atomic_json(bogus, ns$runtime_snapshot_path(p))
+    manifest$checkpoints[[step]]$output_records <- list(ns$runtime_output_record(p))
+    expect_error(ns$read_runtime_snapshot(p, manifest, indexed = TRUE, stream_candidates = TRUE),
+      "Candidates differ|neoantigen_results inventory differs")
+  }
 })

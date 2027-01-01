@@ -290,10 +290,9 @@ report_prediction_rows <- function(graph, runs, external) {
   rows
 }
 
-report_best <- function(events, event_links, graph, native, predictions, selectors) {
-  candidates <- external_value_index(vapply(graph$candidates, `[[`, "", "candidate_id"), graph$candidates)
-  origins <- external_value_index(vapply(graph$origins, `[[`, "", "origin_id"), graph$origins)
-  nr <- external_value_index(vapply(native, `[[`, "", "candidate_id"), native)
+report_best <- function(events, graph, candidates, origins, nr, predictions, selectors,
+                        event_index, origin_link_index, origin_event_index,
+                        emit = NULL, summarize = NULL) {
   # Native policy ranks are consumed, never reconstructed from Grade labels.
   native_scopes <- unique(vapply(graph$candidates, function(c) report_key(c$sample_id, c$hla_class,
     report_scalar(nr[[c$candidate_id]]$policy_version), report_scalar(c$analysis_context)), ""))
@@ -335,22 +334,24 @@ report_best <- function(events, event_links, graph, native, predictions, selecto
         scopes[[length(scopes)+1L]]<-sc
       }
   }
-  best<-list()
-  event_index<-report_index(event_links,"event_ref");origin_link_index<-report_index(graph$links,"origin_id")
-  source_origin_index<-report_index(Filter(function(l)isTRUE(l$is_source),event_links),"origin_id")
+  best <- list()
+  if (is.null(emit)) emit <- function(row) best[[length(best) + 1L]] <<- row
   scopes<-lapply(scopes,function(sc) {
     if(!is.null(sc$predictions))sc$prediction_index<-report_index(sc$predictions,"candidate_id")
     sc
   })
   scope_of<-new.env(hash = TRUE, parent = emptyenv())
   for(sc in scopes)for(id in sc$candidate_ids)scope_of[[id]]<-c(scope_of[[id]],sc$scope_id)
-  for(e in events) {
+  scopes_by_sample <- report_index(scopes, "sample_id")
+  for (i in seq_along(events)) {
+    e <- events[[i]]
     el<-Filter(function(l)isTRUE(l$is_source),event_index[[e$event_ref]])
     oids<-unique(vapply(el,`[[`,"","origin_id"))
     linked<-report_gather(origin_link_index,oids)
     cids<-unique(vapply(linked,`[[`,"","candidate_id"))
-    own_scopes<-Filter(function(sc)identical(sc$sample_id,e$sample_id),scopes)
+    own_scopes <- scopes_by_sample[[e$sample_id]]
     if(!length(own_scopes))own_scopes<-list(list(source="Native",sample_id=e$sample_id,hla_class=NA_character_,scope_id="no_candidate_scope",candidate_ids=character()))
+    selected_count <- 0L
     for(sc in own_scopes) {
       ids<-cids[vapply(cids,function(id)sc$scope_id %in% scope_of[[id]],TRUE)];available<-character();pick<-NULL
       if(sc$source=="Native") {
@@ -390,7 +391,7 @@ report_best <- function(events, event_links, graph, native, predictions, selecto
         r$best_origin_is_native_priority_origin<-!is.null(preferred)&&!is.na(preferred)&&identical(oid,preferred)
         r$native_grade_scope<-"persisted_candidate_global_grade; not recomputed for the Event-specific Origin"
         r$origin_selection_policy<-"native_priority_origin_if_Event_associated_else_lexical_associated_origin_v1"
-        ol<-source_origin_index[[oid]]
+        ol <- Filter(function(link) isTRUE(link$is_source), origin_event_index[[oid]])
         r$joint_source_event_refs<-as.list(sort(unique(vapply(ol,`[[`,"","event_ref")),method="radix"))
         r$compound_source_context<-length(r$joint_source_event_refs)>1L;r$independent_causation_claimed<-FALSE
         if(sc$source=="External") {
@@ -399,8 +400,10 @@ report_best <- function(events, event_links, graph, native, predictions, selecto
         } else r$prediction_status<-n$primary_prediction_status
         r$reason<-"Representative only; every alternative remains exported"
       }
-      best[[length(best)+1L]]<-r
+      emit(r)
+      if (!is.null(pick)) selected_count <- selected_count + 1L
     }
+    if (!is.null(summarize)) summarize(i, e$sample_id, selected_count, own_scopes)
   }
   best
 }
@@ -539,24 +542,49 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   }
   if (!stream_predictions) predictions <- lapply(seq_along(predictions), function(i)
     prediction_row(predictions[[i]], i))
-  best<-report_best(catalog$events,event_links,graph,native,predictions,external_channels)
+  visit_best <- function(emit = NULL, summarize = NULL)
+    report_best(catalog$events, graph, candidate_by_id, origin_by_id, ni, predictions, external_channels,
+      event_link_index, origin_link_index, origin_event_index, emit, summarize)
+  best_required <- c("event_ref", "event_id", "scope_id", "source", "status", "best_candidate_id")
+  if (is.null(emit_rows)) {
+    best <- visit_best()
+    best_event_index <- report_index(best, "event_ref")
+  } else {
+    # The scopes for an Event depend only on its sample. Preserve their order
+    # once per sample and retain one selected count per Event for its summary.
+    selected <- integer(length(catalog$events))
+    scope_ids <- new.env(hash = TRUE, parent = emptyenv())
+    best_table <- emit_rows("event_best_by_channel", function(emit) {
+      visit_best(emit, function(i, sample, count, scopes) {
+        selected[[i]] <<- count
+        if (is.null(scope_ids[[sample]]))
+          scope_ids[[sample]] <- as.list(vapply(scopes, `[[`, "", "scope_id"))
+      })
+    }, best_required)
+  }
   event_row <- function(e) with_raw(c(e[setdiff(names(e), "raw")], list(original_event_record = e$raw)), e$raw)
-  best_event_index<-report_index(best,"event_ref")
-  event_summary <- function(e) {
+  event_summary <- function(e, i = NULL) {
     ol<-event_link_index[[e$event_ref]]
     so<-unique(vapply(Filter(function(l)isTRUE(l$is_source),ol),`[[`,"","origin_id"))
     co<-unique(vapply(Filter(function(l)!isTRUE(l$is_source),ol),`[[`,"","origin_id"))
     ls<-report_gather(origin_link_index,so);lc<-report_gather(origin_link_index,co)
     cs<-sort(unique(vapply(ls,`[[`,"","candidate_id")),method="radix")
     ps<-unique(vapply(mget(so, origin_by_id, inherits = FALSE),`[[`,"","peptide_sequence"))
-    reps<-best_event_index[[e$event_ref]]
+    if (is.null(i)) {
+      reps <- best_event_index[[e$event_ref]]
+      n_selected <- sum(vapply(reps, function(r) identical(r$status, "SELECTED"), TRUE))
+      representative_ids <- as.list(vapply(reps, `[[`, "", "scope_id"))
+    } else {
+      n_selected <- selected[[i]]
+      representative_ids <- scope_ids[[e$sample_id]]
+    }
     c(e[setdiff(names(e),"raw")],list(n_distinct_peptides=length(ps),n_candidate_peptides=length(unique(vapply(
       mget(cs, candidate_by_id, inherits = FALSE),`[[`,"","peptide_sequence"))),
       n_pmhc_candidates=length(cs),n_origins=length(so),n_candidate_origin_links=length(ls),n_context_candidates=length(unique(vapply(lc,`[[`,"","candidate_id"))),
       candidate_ids=as.list(cs),origin_ids=as.list(sort(so,method="radix")),context_origin_ids=as.list(co),
       compound_origin_count=length(unique(vapply(Filter(function(l)l$origin_id %in% so&&isTRUE(l$compound_source_context),ol),`[[`,"","origin_id"))),
-      n_selected_representative_scopes=sum(vapply(reps,function(r)identical(r$status,"SELECTED"),TRUE)),
-      representative_scope_ids=as.list(vapply(reps,`[[`,"","scope_id")),
+      n_selected_representative_scopes=n_selected,
+      representative_scope_ids=representative_ids,
       status=if(e$record_status!="PRESERVED_SOURCE_RECORD")"SOURCE_RECORD_UNAVAILABLE" else if(length(cs))"ASSOCIATED_CANDIDATES_RETAINED" else if(length(lc))"CONTEXT_ONLY_NOT_CAUSATIVE" else "NO_CANDIDATE_IN_EXPORT_SCOPE",
       source_association_policy="declared joint generation source set; not independent per-Event causation"))
   }
@@ -638,9 +666,16 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
     }, required, replay = if (resident) function(indices) lapply(rows[indices], project_row))
   }
   add_row_table("events", catalog$events, c("event_ref", "event_domain", "event_id", "sample_id"), event_row)
-  add_row_table("event_summary", catalog$events, c("event_ref", "event_id", "n_pmhc_candidates"), event_summary)
-  add_row_table("event_best_by_channel", best, c("event_ref","event_id","scope_id","source","status","best_candidate_id"),
-    resident = TRUE)
+  summary_required <- c("event_ref", "event_id", "n_pmhc_candidates")
+  if (is.null(emit_rows)) {
+    add_row_table("event_summary", catalog$events, summary_required, event_summary)
+    add_row_table("event_best_by_channel", best, best_required)
+  } else {
+    tables$event_summary <- emit_rows("event_summary", function(emit) {
+      for (i in seq_along(catalog$events)) emit(event_summary(catalog$events[[i]], i))
+    }, summary_required)
+    tables$event_best_by_channel <- best_table
+  }
   add_row_table("peptide_summary", peptide_keys, c("peptide_unit_id","sample_id","peptide_sequence"), peptide_row,
     resident = TRUE)
   required_candidates <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key")

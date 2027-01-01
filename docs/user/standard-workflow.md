@@ -505,14 +505,19 @@ DBI and RSQLite are installed by the workflow bootstrap. The reader
 continues to support monolithic and version 1 partitioned Peptide RDS.
 Source exact-self lookup, WT planning and input Evidence look up linked
 Origins or sequences by ID, and the export writer can visit annotation
-pages. Before committing the runtime snapshot, validation visits indexed
-Origin pages and checks Candidate membership against each indexed peptide
-group. The snapshot writer emits those Origins in the existing JSON layout.
-Report recovery uses the same path when verified checkpoints can reconstruct
-a missing snapshot. Large CLI reports project candidate, peptide and link
-rows in batches. They retain column kinds and sort keys, then project the
-requested rows from resident input in report order. One-way producers such
-as the long prediction table still spool rows to the report staging directory.
+pages. Input Evidence builds and validates Candidate links in Candidate
+order from the verified checkpoint. In the split scientific worker,
+validation visits both indexed tables, checks Candidate membership against
+the indexed peptide group, and verifies the serialized inventory before
+handing the run to export. The snapshot writer emits Candidate and Origin
+pages in the existing JSON schema. Report recovery uses these pages to
+construct a missing snapshot from verified checkpoints.
+Large CLI reports project candidate, peptide and link rows in batches.
+They retain column kinds and sort keys, then project the requested rows
+from resident input in report order. The long prediction table and the
+per-Event representatives spool rows to the report staging directory.
+The Event summaries reuse the representative counts and scope IDs from
+this pass.
 
 For standard somatic CLI runs with an indexed Peptide checkpoint, the
 snapshot reader checks the Origin JSON against the typed checkpoint page by
@@ -561,8 +566,9 @@ query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
 for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
-The public R API can materialize all prediction records on request. Result
-Candidate IDs, postprediction Candidate materialization, parts of CLI
+The public R API can materialize all prediction records on request. CLI
+export and report still materialize the Candidate table, and optional
+somatic priority uses full Candidate records. Result IDs, parts of CLI
 coverage and report joins, and an individual large record still require
 memory that varies with the run. Patient-specific SNP self-search still uses
 the complete Candidate input. The MHCflurry adapter reads the complete

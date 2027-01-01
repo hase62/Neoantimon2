@@ -34,6 +34,19 @@ test_that("Evidence parts preserve legacy identity, order, sources, links and re
   raw <- evidence_validate_index(index, root, outputs)
   expect_length(raw$parts$event_evidence, 2L)
   expect_identical(evidence_materialize(raw), old)
+  paged <- peptide
+  paged$candidates <- function(visit) for (candidate in peptide$candidates) visit(list(candidate))
+  streamed <- evidence_writer(root, "paged-", function(...) NULL)
+  streamed <- streamed$finish(evidence_construct(events, paged, sources, "evidence-fixture", streamed,
+    budget = list(record_batch = 1L, byte_batch = 5000L)))
+  validate_evidence_generated(streamed, events, paged)
+  expect_identical(evidence_materialize(evidence_validate_index(streamed, root,
+    evidence_output_records(streamed))), old)
+  broken <- streamed
+  broken$parts$candidate_links[[1L]]$keys$sample_id[[1L]] <- "foreign-sample"
+  expect_error(validate_evidence_generated(broken, events, paged), "candidate ID or sample mismatch")
+  broken$parts$candidate_links <- list()
+  expect_error(validate_evidence_generated(broken, events, paged), "candidate inventory is incomplete")
   expect_identical(evidence_subset(raw, "event_evidence", "event_id", second$event_id), old$event_evidence[2])
   expect_identical(evidence_subset(raw, "evidence_rows", "evidence_id", old$evidence_rows[[49L]]$evidence_id),
     old$evidence_rows[49])

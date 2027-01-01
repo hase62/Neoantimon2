@@ -32,7 +32,7 @@ prediction_inputs <- function(peptide, extension, long_read) {
   prediction_input
 }
 
-default_runtime_adapter <- function(project) {
+default_runtime_adapter <- function(project, stream_candidates = FALSE) {
   snapshot <- empty_runtime_snapshot(project)
   if (longitudinal_aggregate(project)) return(snapshot)
   if (project$fixture_kind == "real") {
@@ -101,9 +101,8 @@ default_runtime_adapter <- function(project) {
       }
       long_read <- run_progress_stage(project, "long_read",
         long_read_stage_run(project, long_prior, reference(TRUE)))
-      if (indexed && !index_queries)
-        peptide$candidates <<- peptide_store_read(core_peptide, "candidates")$candidates
-      candidates <- if (index_queries) predictor_peptide_candidate_pages(core_peptide) else peptide$candidates
+      candidates <- if (index_queries) peptide_candidate_pages(core_peptide) else if (indexed)
+        peptide_store_read(core_peptide, "candidates")$candidates else peptide$candidates
       prediction_input <- prediction_inputs(list(candidates = candidates, origins = peptide$origins),
         extension, long_read)
       if (isTRUE(project$config$patient_snp_self))
@@ -131,10 +130,12 @@ default_runtime_adapter <- function(project) {
     rm(prediction_input, prediction_events)
     if (separate_events) snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
       phase_read_checkpoint(project))
-    if (index_queries) peptide$candidates <- run_progress_stage(project, "postprediction_candidates",
-      peptide_store_read(core_peptide, "candidates")$candidates)
+    if (indexed) peptide$candidates <- peptide_candidate_pages(core_peptide)
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
+    if (indexed && (!stream_candidates || !is.null(somatic)))
+      peptide$candidates <- run_progress_stage(project, "postprediction_candidates",
+        peptide_store_read(core_peptide, "candidates")$candidates)
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)
     mutate_manifest(project, function(m) {
       m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
@@ -142,7 +143,7 @@ default_runtime_adapter <- function(project) {
     })
     snapshot$run_manifest <- read_manifest(project$path)$run_manifest
     snapshot$peptide_origins <- if (indexed) core_peptide else peptide$origins
-    snapshot$neoantigen_results <- peptide$candidates
+    snapshot$neoantigen_results <- if (is.function(peptide$candidates)) core_peptide else peptide$candidates
   }
   else if (length(project$inputs)) stop("Fixture inputs require an injected internal adapter", call. = FALSE)
   snapshot
@@ -181,6 +182,13 @@ write_runtime_snapshot <- function(project, value) {
       })
     }
   }
+  candidates <- value$neoantigen_results
+  if (inherits(candidates, "neo_peptide_store")) {
+    value$neoantigen_results <- list()
+    if (candidates$index$counts[["candidates"]] > 0)
+      fragments$neoantigen_results <- function(emit, encode, leaf_bytes)
+        json_write_array_batches(peptide_candidate_pages(candidates), emit, encode, leaf_bytes)
+  }
   atomic_json(value, runtime_snapshot_path(project), fast = TRUE, fragments = fragments)
 }
 
@@ -212,7 +220,8 @@ runtime_snapshot_origin_index <- function(project, manifest) {
 }
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
-                                  progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL) {
+                                  progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL,
+                                  stream_candidates = FALSE) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -243,24 +252,33 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   read_projected <- function() {
     if (is.null(store)) return(parse_snapshot(projection))
     with_peptide_store(store, function(db) {
-      seen <- 0
-      last <- NULL
+      tables <- c(peptide_origins = "origins", neoantigen_results = "candidates")
+      if (!stream_candidates) tables <- tables["peptide_origins"]
+      seen <- stats::setNames(numeric(length(tables)), names(tables))
+      last <- stats::setNames(vector("list", length(tables)), names(tables))
       value <- parse_snapshot(function(field, rows) {
-        if (field != "peptide_origins") return(rows)
+        table <- tables[field]
+        if (is.na(table)) return(rows)
         # Compare the persisted JSON and typed checkpoint in the same radix
         # order; matching individual IDs would miss duplicates and omissions.
-        page <- DBI::dbGetQuery(db, paste("SELECT id, origin FROM origins",
-          if (length(last)) "WHERE id > ?" else "", "ORDER BY id LIMIT ?"),
-          params = c(last, list(length(rows))))
-        expected <- external_plain_peptides(peptide_store_decode(page$origin))
-        if (!identical(rows, expected)) stop("Runtime snapshot Origins differ from verified peptide checkpoint")
-        seen <<- seen + length(rows)
-        last <<- list(page$id[[nrow(page)]])
+        payload <- if (table == "origins") "origin" else "payload"
+        cursor <- last[[field]]
+        page <- DBI::dbGetQuery(db, paste("SELECT id,", payload, "FROM", table,
+          if (length(cursor)) "WHERE id > ?" else "", "ORDER BY id LIMIT ?"),
+          params = c(cursor, list(length(rows))))
+        expected <- external_plain_peptides(peptide_store_decode(page[[payload]]))
+        if (!identical(rows, expected))
+          stop("Runtime snapshot ", if (field == "peptide_origins") "Origins" else "Candidates",
+            " differ from verified peptide checkpoint")
+        seen[[field]] <<- seen[[field]] + length(rows)
+        last[field] <<- list(page$id[[nrow(page)]])
         NULL
       })
-      if (!"peptide_origins" %in% names(value) || seen != store$index$counts[["origins"]])
-        stop("Runtime snapshot Origin inventory differs from verified peptide checkpoint")
-      value$peptide_origins <- store
+      for (field in names(tables)) {
+        if (!field %in% names(value) || seen[[field]] != store$index$counts[[tables[[field]]]])
+          stop("Runtime snapshot ", field, " inventory differs from verified peptide checkpoint")
+        value[[field]] <- store
+      }
       value
     })
   }
@@ -364,7 +382,8 @@ run_runtime <- function(project, adapter = NULL, finish = function(project, snap
     if (!is.function(adapter)) stop("adapter must be a function", call. = FALSE)
     if (!project$fixture_kind %in% c("synthetic", "mock"))
       stop("Injected adapters are restricted to synthetic/mock projects", call. = FALSE)
-  } else adapter <- default_runtime_adapter
+  } else adapter <- function(project) default_runtime_adapter(project,
+    stream_candidates = indexed && !is.null(finish_science) && runtime_indexed_origins_allowed(project))
   if (is.null(project$path)) project <- initialize_run(project)
   with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish,
     indexed = indexed, finish_science = finish_science))
@@ -384,7 +403,9 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
                                 finish_science = NULL) {
   manifest <- read_manifest(project$path)
   completed <- manifest$status == "COMPLETED"
-  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project), indexed = indexed)
+  stream_candidates <- indexed && !is.null(finish_science)
+  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project),
+    indexed = indexed, stream_candidates = stream_candidates)
   else {
     update_run_status(project, "RUNNING")
     snapshot <- tryCatch({
@@ -411,7 +432,8 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
       }
-      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project), indexed = indexed)
+      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project),
+        indexed = indexed, stream_candidates = stream_candidates)
       update_run_status(project, "COMPLETED")
       value
     }, error = function(e) {
