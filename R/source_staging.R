@@ -124,3 +124,40 @@ source_staged_open <- function(project, directory, inventory_sha256) {
   source_validate_extension(c(x$metadata, list(origins = list(), candidates = list())), project)
   x
 }
+
+# Compatibility helper for callers explicitly requesting the complete result.
+# This deliberately allocates the full result and is not the bounded CLI path.
+source_staged_materialize <- function(staged, materialize_hypotheses = TRUE) {
+  if (!inherits(staged, "neo_source_staged_extension")) stop("Invalid Source staging")
+  count <- staged$origins$count
+  origins <- peptides <- vector("list", count)
+  seen <- 0
+  source_record_visit(staged$origins, function(o, p, ordinal) {
+    positions <- seen + seq_along(o)
+    origins[positions] <<- o
+    peptides[positions] <<- p
+    seen <<- seen + length(o)
+  })
+  if (seen != count) stop("Source Origin materialization count mismatch")
+  self <- source_self_with(staged$self, function(db) {
+    result <- vector("list", staged$self$count)
+    keys <- character(staged$self$count)
+    query <- DBI::dbSendQuery(db, "SELECT seq, payload FROM self ORDER BY seq")
+    on.exit(DBI::dbClearResult(query))
+    used <- 0
+    repeat {
+      page <- DBI::dbFetch(query, n = 256L)
+      if (!nrow(page)) break
+      positions <- used + seq_len(nrow(page))
+      keys[positions] <- page$seq
+      result[positions] <- lapply(as.list(page$payload), unserialize)
+      used <- used + nrow(page)
+    }
+    if (used != staged$self$count) stop("Source self materialization count mismatch")
+    stats::setNames(result, keys)
+  })
+  metadata <- staged$metadata
+  if (materialize_hypotheses) metadata$hypotheses <- source_hypothesis_collect(metadata$hypotheses)
+  c(metadata, list(origins = origins, peptides = peptides,
+    candidates = source_candidate_materialize(staged$candidates), self_matches = self))
+}
