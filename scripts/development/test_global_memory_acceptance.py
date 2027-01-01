@@ -3,6 +3,8 @@ import tempfile
 import unittest
 import sqlite3
 import os
+import json
+import io
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +14,7 @@ from verify_global_memory_acceptance import (compare_limits, inventory, oom_unch
                                               sha256, storage_environment, validate_storage_settings,
                                               verify_storage_artifacts, verify_storage_environment,
                                               verify_fixture_scope, verify_job,
-                                              verify_run_processes)
+                                              verify_run_processes, main as verify_main)
 
 
 class AcceptanceGate(unittest.TestCase):
@@ -21,6 +23,17 @@ class AcceptanceGate(unittest.TestCase):
         verify_storage_environment(values, {"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1"})
         with self.assertRaisesRegex(ValueError, "differ from synthetic"):
             verify_storage_environment(values, {})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "storage-settings.json").write_text(json.dumps(values))
+            (root / "acceptance.json").write_text("{}")
+            errors = io.StringIO()
+            with patch.dict(os.environ, {}, clear=True), patch("sys.stderr", errors), \
+                    patch("sys.argv", ["verify", "full", str(root), "--require-receipt", "--require-storage-env"]):
+                with self.assertRaises(SystemExit) as refused:
+                    verify_main()
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("storage settings differ", errors.getvalue())
         with self.assertRaisesRegex(ValueError, "requires Peptide v3"):
             storage_environment({"NEO_SOURCE_STORAGE": "sqlite-v1"})
         with self.assertRaisesRegex(ValueError, "Invalid NEO_SOURCE_STORAGE"):

@@ -522,6 +522,8 @@ def main():
     try:
         path = args.evidence / ("site-limit.json" if args.scope == "site-limit" else "acceptance.json")
         prior = load(path) if args.require_receipt else None
+        if args.require_storage_env:
+            verify_storage_environment(load(args.evidence / "storage-settings.json"), os.environ)
         result = verify(args.scope, args.evidence, args.fixed_head)
         if args.require_storage_env:
             verify_storage_environment(result["storage_settings"], os.environ)
