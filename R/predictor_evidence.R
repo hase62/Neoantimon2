@@ -68,6 +68,12 @@ predictor_validate_result <- function(result) {
     else all(vapply(result[fields], is.list, TRUE))
   if (!present || !is.list(result$raw_artifacts))
     stop("Prediction result arrays required")
+  if (inherits(result, "neo_prediction_store") &&
+      identical(result$store$version, "neo_prediction_sqlite_v2")) {
+    link_db <- predictor_store_db(result$store$path)
+    on.exit(DBI::dbDisconnect(link_db), add = TRUE)
+    predictor_link_validate(link_db, result$store$link_sets, result$store$links)
+  }
   membership <- predictor_validation_membership(result$candidate_ids,
     disk = inherits(result, "neo_prediction_store") && length(result$candidate_ids) > 100000L)
   on.exit(membership$close(), add = TRUE)
@@ -99,7 +105,7 @@ predictor_validate_result <- function(result) {
           !identical(row$evidence_schema_version,result$evidence_schema_version))
         stop("Prediction row version mismatch")
     }
-  })
+  }, resolve_links = FALSE)
   prediction_visit(result, "core_evidence", function(rows) {
     membership$prepare(rows)
     for (core in rows) {

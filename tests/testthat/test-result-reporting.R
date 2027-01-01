@@ -230,6 +230,41 @@ test_that("frozen native measurement records and provider statuses remain separa
   expect_identical(pr$prediction_status[pr$record_kind=="provider_status"],"unsupported")
   expect_equal(nrow(x$native_run_statuses),1)
 })
+
+test_that("normalized Prediction links preserve raw report rows and TSV bytes", {
+  n <- asNamespace("Neoantimon2")
+  f <- report_test_fixture()
+  ids <- as.list(rep(c("o1", "o2"), length.out = 513L))
+  evidence <- list(candidate_id = "c1", predictor = "synthetic-provider", predictor_version = "1",
+    model_version = "1", task = "mhc1_binding", metric = "affinity", unit = "nM",
+    raw_score = 42, score_direction = "lower_is_better", status = "evaluated",
+    biological_peptide_ids = ids)
+  legacy <- list(run_id = "native-run", provider = "synthetic-provider", evidence = list(evidence),
+    statuses = list())
+  path <- tempfile(fileext = ".sqlite")
+  plain <- tempfile(fileext = ".tsv")
+  indexed <- tempfile(fileext = ".tsv")
+  on.exit(unlink(c(path, plain, indexed)), add = TRUE)
+  db <- n$predictor_store_db(path, write = TRUE)
+  writer <- n$predictor_store_writer(db, list(record_batch = 4L, byte_batch = 1024 * 1024))
+  writer$put("evidence", evidence)
+  writer$index()
+  largest <- writer$largest()
+  DBI::dbDisconnect(db)
+  store <- structure(list(run_id = legacy$run_id, provider = legacy$provider,
+    store = list(version = "neo_prediction_sqlite_v2", path = path,
+      counts = c(evidence = 1, core_evidence = 0, statuses = 0), max_page_bytes = largest)),
+    class = "neo_prediction_store")
+  reference <- n$report_construct(f$graph, f$native, runs = list(legacy))$tables$pmhc_predictions
+  observed <- n$report_construct(f$graph, f$native, runs = list(store))$tables$pmhc_predictions
+  expect_identical(observed, reference)
+  n$report_write_table(reference, plain)
+  n$report_write_table(observed, indexed)
+  expect_identical(n$external_sha(plain), n$external_sha(indexed))
+  raw <- jsonlite::fromJSON(read.delim(indexed, check.names = FALSE)$source_record_json[[1L]],
+    simplifyVector = FALSE)
+  expect_identical(raw$biological_peptide_ids, ids)
+})
 test_that("sampling and MHC class scopes prevent accidental pooled ranking", {
   f<-report_test_fixture();f$graph$events[[length(f$graph$events)+1]]<-list(event_id="other",sample_id="s2",event_role="somatic")
   o<-f$graph$origins[[3]];o$origin_id<-"s2-origin";o$sample_id<-"s2";o$source_event_ids<-list("other");o$germline_context_ids<-list()

@@ -117,7 +117,7 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
   append_rows <- function(batch) utils::write.table(somatic_flat(batch, fields), predictions_path,
     sep = "\t", row.names = FALSE, col.names = FALSE, quote = TRUE, na = "", append = TRUE)
   for (run in runs) {
-    prediction_visit(run, "evidence", append_rows)
+    prediction_visit(run, "evidence", append_rows, resolve_links = FALSE)
     prediction_visit(run, "statuses", function(batch)
       append_rows(lapply(batch, function(s) c(list(run_id = run$run_id, predictor = run$provider), s))))
   }

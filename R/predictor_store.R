@@ -29,7 +29,9 @@ predictor_store_db <- function(path, write = FALSE) {
 predictor_store_writer <- function(db, budget) {
   DBI::dbExecute(db, "CREATE TABLE pages (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
   DBI::dbExecute(db, paste("CREATE TABLE records (ordinal INTEGER PRIMARY KEY, field TEXT NOT NULL,",
-    "section INTEGER NOT NULL, candidate TEXT, state TEXT, page INTEGER NOT NULL, offset INTEGER NOT NULL)"))
+    "section INTEGER NOT NULL, candidate TEXT, state TEXT, page INTEGER NOT NULL, offset INTEGER NOT NULL,",
+    "linked INTEGER NOT NULL)"))
+  predictor_link_store_init(db)
   rows <- list()
   bytes <- 0
   page <- 0L
@@ -42,7 +44,8 @@ predictor_store_writer <- function(db, budget) {
     largest <<- max(largest, bytes, length(payload))
     data <- data.frame(field = vapply(rows, `[[`, "", "field"),
       section = vapply(rows, `[[`, 0, "section"), candidate = vapply(rows, `[[`, "", "candidate"),
-      state = vapply(rows, `[[`, "", "state"), page = page, offset = seq_along(rows))
+      state = vapply(rows, `[[`, "", "state"), page = page, offset = seq_along(rows),
+      linked = vapply(rows, `[[`, 0L, "linked"))
     DBI::dbWithTransaction(db, {
       DBI::dbExecute(db, "INSERT INTO pages (id, payload) VALUES (?, ?)",
         params = list(page, list(memCompress(payload, "gzip"))))
@@ -55,8 +58,10 @@ predictor_store_writer <- function(db, budget) {
   put <- function(field, record, section = 0L) {
     id <- if (is.null(record$candidate_id)) NA_character_ else record$candidate_id
     state <- if (is.null(record$status)) NA_character_ else record$status
+    linked <- identical(field, "evidence") && predictor_link_intern(db, id, record$biological_peptide_ids)
+    if (linked) record$biological_peptide_ids <- list()
     rows[[length(rows) + 1L]] <<- list(field = field, section = section,
-      candidate = id, state = state, record = record)
+      candidate = id, state = state, linked = as.integer(linked), record = record)
     bytes <<- bytes + as.numeric(utils::object.size(record))
     if (length(rows) >= limit || bytes >= budget$byte_batch / 8) flush()
     invisible(NULL)
@@ -69,9 +74,12 @@ predictor_store_writer <- function(db, budget) {
   list(put = put, flush = flush, index = index, largest = function() largest)
 }
 
-predictor_store_decoder <- function(db, largest) {
+predictor_store_decoder <- function(db, largest, resolve_links = TRUE) {
   cache <- new.env(hash = TRUE, parent = emptyenv())
   order <- character()
+  linked_storage <- DBI::dbExistsTable(db, "evidence_links")
+  last_candidate <- NULL
+  last_links <- NULL
   limit <- max(1L, min(64L, floor(wgs_memory_budget()$byte_batch / max(1, largest) / 4)))
   get <- function(page) {
     key <- as.character(page)
@@ -87,19 +95,38 @@ predictor_store_decoder <- function(db, largest) {
     cache[[key]] <- data
     data
   }
-  function(index) {
+  decode <- function(index) {
     rows <- Map(function(page, offset) get(page)[[offset]], index$page, index$offset)
     extract <- function(key) vapply(rows, function(row)
       if (is.null(row[[key]])) NA_character_ else row[[key]], "")
     if (!identical(extract("candidate_id"), index$candidate) ||
         !identical(extract("status"), index$state)) stop("Prediction record index identity mismatch")
+    if (linked_storage) {
+      if (is.null(index$linked) || anyNA(index$linked) || any(!index$linked %in% c(0L, 1L)))
+        stop("Invalid Prediction link marker")
+      for (i in which(index$linked == 1L)) {
+        candidate <- rows[[i]]$candidate_id
+        if (is.null(candidate) || !is.list(rows[[i]]$biological_peptide_ids) ||
+            length(rows[[i]]$biological_peptide_ids)) stop("Prediction link payload mismatch")
+        if (resolve_links) {
+          if (!identical(last_candidate, candidate)) {
+            last_links <<- predictor_link_collect(db, candidate)
+            last_candidate <<- candidate
+          }
+          rows[[i]]$biological_peptide_ids <- last_links
+        } else rows[[i]]$biological_peptide_ids <- NULL
+      }
+    }
     rows
   }
+  attr(decode, "linked_storage") <- linked_storage
+  decode
 }
 
-predictor_store_pages <- function(db, field, visit, largest) {
-  decode <- predictor_store_decoder(db, largest)
-  query <- paste("SELECT section, ordinal, candidate, state, page, offset FROM records",
+predictor_store_pages <- function(db, field, visit, largest, resolve_links = TRUE) {
+  decode <- predictor_store_decoder(db, largest, resolve_links)
+  query <- paste("SELECT section, ordinal, candidate, state, page, offset",
+    if (isTRUE(attr(decode, "linked_storage"))) ", linked" else "", "FROM records",
     "WHERE field = ? AND (section, ordinal) > (?, ?) ORDER BY section, ordinal LIMIT 256")
   section <- -1L
   ordinal <- 0L
@@ -118,11 +145,12 @@ predictor_store_pages <- function(db, field, visit, largest) {
 
 predictor_store_lookup <- function(db, field, candidate, decode, shared = FALSE) {
   member <- if (shared) "(candidate = ? OR candidate IS NULL)" else "candidate = ?"
-  decode(DBI::dbGetQuery(db, paste("SELECT candidate, state, page, offset FROM records",
+  decode(DBI::dbGetQuery(db, paste("SELECT candidate, state, page, offset",
+    if (isTRUE(attr(decode, "linked_storage"))) ", linked" else "", "FROM records",
     "WHERE field = ? AND", member, "ORDER BY section, ordinal"), params = list(field, candidate)))
 }
 
-prediction_visit <- function(run, field, visit) {
+prediction_visit <- function(run, field, visit, resolve_links = TRUE) {
   if (!inherits(run, "neo_prediction_store")) {
     if (length(run[[field]])) visit(run[[field]])
     return(invisible(NULL))
@@ -130,7 +158,7 @@ prediction_visit <- function(run, field, visit) {
   if (!field %in% names(run$store$counts)) return(invisible(NULL))
   db <- predictor_store_db(run$store$path)
   on.exit(DBI::dbDisconnect(db), add = TRUE)
-  if (predictor_store_pages(db, field, visit, run$store$max_page_bytes) != run$store$counts[[field]])
+  if (predictor_store_pages(db, field, visit, run$store$max_page_bytes, resolve_links) != run$store$counts[[field]])
     stop("Prediction record count mismatch: ", field)
   invisible(NULL)
 }
@@ -184,11 +212,15 @@ predictor_store_open <- function(result, target) {
   allowed <- predictor_store_fields()
   counts <- index$counts
   natural <- function(x) is.numeric(x) && all(is.finite(x) & x >= 0 & x == floor(x))
-  if (!identical(index$version, "neo_prediction_sqlite_v1") ||
+  if (!is.character(index$version) || length(index$version) != 1L || is.na(index$version) ||
+      !index$version %in% c("neo_prediction_sqlite_v1", "neo_prediction_sqlite_v2") ||
       !identical(names(counts), allowed[seq_along(counts)]) || length(counts) < 3L ||
       !natural(counts) || length(index$max_page_bytes) != 1L ||
       !natural(index$max_page_bytes) || length(index$sha256) != 1L ||
       !grepl("^[0-9a-f]{64}$", index$sha256)) stop("Invalid prediction store inventory")
+  if (identical(index$version, "neo_prediction_sqlite_v2") &&
+      (length(index$link_sets) != 1L || !natural(index$link_sets) ||
+       length(index$links) != 1L || !natural(index$links))) stop("Invalid prediction link inventory")
   path <- file.path(target, predictor_store_file())
   if (!file.exists(path) || !identical(digest::digest(file = path, algo = "sha256", serialize = FALSE),
       index$sha256)) stop("Prediction record store integrity failure")
@@ -211,12 +243,14 @@ predictor_store_normalize <- function(prepared, read_batch, raw_refs, result, te
   })
   fields <- predictor_store_fields()[1:3]
   if (!is.null(prepared$snv_pairs)) {
-    decode <- predictor_store_decoder(db, writer$largest())
+    decode <- predictor_store_decoder(db, writer$largest(), resolve_links = FALSE)
     progress("prediction_pair_evidence", snv_pair_evidence(prepared$snv_pairs, result,
       get = function(field, candidate) predictor_store_lookup(db, field, candidate, decode), put = writer$put))
     writer$flush()
     DBI::dbExecute(db, paste("DELETE FROM records WHERE field <> 'snv_pairs'",
       "AND candidate GLOB 'snv-wt:*'"))
+    DBI::dbExecute(db, "DELETE FROM evidence_links WHERE candidate GLOB 'snv-wt:*'")
+    DBI::dbExecute(db, "DELETE FROM link_sets WHERE candidate GLOB 'snv-wt:*'")
     result$candidate_ids <- Filter(function(id) !startsWith(id, "snv-wt:"), result$candidate_ids)
     fields <- predictor_store_fields()
   }
@@ -225,9 +259,14 @@ predictor_store_normalize <- function(prepared, read_batch, raw_refs, result, te
   counts[sizes$field] <- as.numeric(sizes$n)
   if (!identical(DBI::dbGetQuery(db, "PRAGMA quick_check")[[1L]], "ok"))
     stop("Invalid prediction record store")
+  links <- DBI::dbGetQuery(db, paste("SELECT (SELECT COUNT(*) FROM link_sets) AS sets,",
+    "(SELECT COUNT(*) FROM evidence_links) AS links"))
+  predictor_link_validate(db, links$sets[[1L]], links$links[[1L]])
   DBI::dbDisconnect(db)
-  result$store <- list(version = "neo_prediction_sqlite_v1", counts = counts,
-    max_page_bytes = writer$largest(), sha256 = digest::digest(file = path, algo = "sha256", serialize = FALSE))
+  result$store <- list(version = "neo_prediction_sqlite_v2", counts = counts,
+    max_page_bytes = writer$largest(), link_sets = as.double(links$sets[[1L]]),
+    links = as.double(links$links[[1L]]),
+    sha256 = digest::digest(file = path, algo = "sha256", serialize = FALSE))
   structure(result, class = "neo_prediction_store")
 }
 
@@ -262,6 +301,6 @@ prediction_columns <- function(run, field, columns) {
     for (column in columns) data[[column]][idx] <<- vapply(rows, function(row)
       if (is.null(row[[column]])) "" else row[[column]], "")
     offset <<- offset + length(rows)
-  })
+  }, resolve_links = "biological_peptide_ids" %in% columns)
   data
 }

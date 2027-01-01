@@ -124,6 +124,42 @@ test_that("paged prediction membership matches the in-memory index", {
     "Invalid prediction candidate identity")
 })
 
+test_that("indexed Prediction deduplicates large Origin arrays without changing evidence", {
+  n <- asNamespace("Neoantimon2")
+  previous <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(previous)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = previous))
+  candidate <- predictor_test_candidate("synthetic-large", "ACDEFGHIK")
+  candidate$origin_ids <- as.list(sprintf("origin-%05d", seq_len(513L)))
+  prepared <- n$predictor_prepare(list(candidate), "netmhcpan", "mhc1_presentation",
+    predictor_test_capability("netmhcpan"))
+  allele <- names(prepared$batches)[[1L]]
+  raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+    paste(1, allele, "ACDEFGHIK .5 2 11 3"))), allele)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "legacy")
+  expected <- n$predictor_run(prepared, tempfile(), fixture_raw = raw)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "sqlite")
+  root <- tempfile()
+  actual <- n$predictor_run(prepared, root, fixture_raw = raw, indexed = TRUE)
+  expect_identical(actual$store$version, "neo_prediction_sqlite_v2")
+  expect_equal(actual$store$link_sets, 1)
+  expect_equal(actual$store$links, length(candidate$origin_ids))
+  expect_identical(n$prediction_materialize(actual), expected)
+  expect_identical(n$predictor_read_run(root, actual$run_id), expected)
+  projected <- list()
+  n$prediction_visit(actual, "evidence", function(rows) projected <<- c(projected, rows),
+    resolve_links = FALSE)
+  expect_length(projected, length(expected$evidence))
+  expect_true(all(vapply(projected, function(row) !"biological_peptide_ids" %in% names(row), TRUE)))
+  expect_identical(lapply(projected, function(row) row$raw_score),
+    lapply(expected$evidence, function(row) row$raw_score))
+  db <- DBI::dbConnect(RSQLite::SQLite(), actual$store$path)
+  DBI::dbExecute(db, "DELETE FROM evidence_links WHERE ordinal = 1")
+  DBI::dbDisconnect(db)
+  expect_error(n$predictor_validate_result(actual), "link")
+  expect_error(n$predictor_read_run(root, actual$run_id, indexed = TRUE), "record store integrity")
+})
+
 test_that("paged WT planning preserves no-call, compound and phase reasons", {
   n <- asNamespace("Neoantimon2")
   candidate <- predictor_test_candidate("mutant", "ACDEFGHIK")
