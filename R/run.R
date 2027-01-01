@@ -222,7 +222,8 @@ runtime_snapshot_origin_index <- function(project, manifest) {
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
                                   progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL,
-                                  stream_candidates = FALSE, export_events = NULL, stream_report = FALSE) {
+                                  stream_candidates = FALSE, export_events = NULL, stream_report = FALSE,
+                                  validation_events = NULL) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -248,6 +249,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
     report_native_view_allowed(project, list(neoantigen_results = store, peptide_origins = store,
       run_manifest = manifest$run_manifest))
   if (stream_report && !stream_candidates) export_events <- NULL
+  if (!is.null(validation_events) && (!stream_candidates || compact || is.null(store) ||
+      !is.null(export_events) || !is.null(validated_sha256)))
+    stop("Indexed Event validation requires indexed Candidates and Origins")
   if (!is.null(export_events) && (!stream_candidates || is.null(validated_sha256) || compact))
     stop("Indexed Event projection requires an already validated snapshot")
   started <- proc.time()
@@ -264,8 +268,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       seen <- stats::setNames(numeric(length(tables)), names(tables))
       last <- stats::setNames(vector("list", length(tables)), names(tables))
       value <- parse_snapshot(function(field, rows) {
-        if (field == "events" && !is.null(export_events)) {
-          export_events$append(rows)
+        if (field == "events" && (!is.null(export_events) || !is.null(validation_events))) {
+          event_store <- if (!is.null(validation_events)) validation_events else export_events
+          event_store$append(rows)
           return(NULL)
         }
         table <- tables[field]
@@ -291,6 +296,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
         value[[field]] <- store
       }
       if (!is.null(export_events)) value$events <- export_events
+      if (!is.null(validation_events)) value$events <- validation_events
       value
     })
   }
@@ -416,8 +422,19 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
   manifest <- read_manifest(project$path)
   completed <- manifest$status == "COMPLETED"
   stream_candidates <- indexed && !is.null(finish_science)
-  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project),
-    indexed = indexed, stream_candidates = stream_candidates)
+  load_snapshot <- function(manifest) {
+    if (stream_candidates && runtime_indexed_origins_allowed(project) &&
+        !is.null(runtime_snapshot_origin_index(project, manifest))) {
+      events <- external_event_store()
+      on.exit(events$close())
+      read_runtime_snapshot(project, manifest, run_progress_path(project),
+        indexed = TRUE, stream_candidates = TRUE, validation_events = events)
+      return(NULL)
+    }
+    read_runtime_snapshot(project, manifest, run_progress_path(project),
+      indexed = indexed, stream_candidates = stream_candidates)
+  }
+  if (completed) snapshot <- load_snapshot(manifest)
   else {
     update_run_status(project, "RUNNING")
     snapshot <- tryCatch({
@@ -444,8 +461,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
       }
-      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project),
-        indexed = indexed, stream_candidates = stream_candidates)
+      value <- load_snapshot(read_manifest(project$path))
       update_run_status(project, "COMPLETED")
       value
     }, error = function(e) {
