@@ -524,9 +524,13 @@ finish_run_worker <- function() {
     if (worker == "report" && (!file.exists(export_manifest) ||
         !identical(sha(export_manifest), receipt$export_manifest_sha256)))
       stop("Interoperability export changed between workflow workers")
+    export_events <- if (worker == "export" && !file.exists(export_manifest) &&
+        internal("runtime_indexed_origins_allowed")(project)) internal("external_event_store")()
+    if (!is.null(export_events)) on.exit(export_events$close(), add = TRUE)
     snapshot <- workflow_stage("cli_committed_snapshot", internal("read_runtime_snapshot")(project,
       progress_path = internal("run_progress_path")(project), indexed = TRUE,
-      validated_sha256 = receipt$snapshot_sha256))
+      validated_sha256 = receipt$snapshot_sha256, stream_candidates = worker == "export",
+      export_events = export_events))
     receipt$processes[[worker]] <- Sys.getpid()
     if (worker == "report") return(finish_workflow(project, snapshot, run_processes = receipt$processes))
     internal("run_progress_stage")(project, "result_optional_postrun",

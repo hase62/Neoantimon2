@@ -150,7 +150,9 @@ Native predictions save
 scores, statuses and WT comparisons in a typed checkpoint that CLI reporting
 and reopen read in pages. The standard CLI runs analysis,
 interoperability export and report in consecutive R processes so each worker
-releases its heap before the next starts.
+releases its heap before the next starts. For indexed somatic runs, the export
+worker reads Core Candidates in order from the Peptide checkpoint and
+indexes Events and the query inventory in temporary SQLite files.
 Large reconstruction and translation stages write typed Contexts to indexed
 checkpoints as they are generated. Peptide generation reads translated
 Contexts in order and writes Origins, their occurrences and Candidate records

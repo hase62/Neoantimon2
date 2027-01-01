@@ -221,7 +221,7 @@ runtime_snapshot_origin_index <- function(project, manifest) {
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
                                   progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL,
-                                  stream_candidates = FALSE) {
+                                  stream_candidates = FALSE, export_events = NULL) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -238,6 +238,8 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   if (!is.null(validated_sha256) && (!identical(manifest$status, "COMPLETED") ||
       !identical(validated_sha256, cp[[1L]]$output_records[[1L]]$checksum$value)))
     stop("Previously validated runtime snapshot differs from the current checkpoint")
+  if (!is.null(export_events) && (!stream_candidates || is.null(validated_sha256) || compact))
+    stop("Export Event projection requires an already validated snapshot")
   projection <- if (compact) function(field, rows) switch(field,
     neoantigen_results = lapply(rows, function(row) row[c("candidate_id", "hla_class")]),
     peptide_origins = list(length(rows)), NULL)
@@ -257,6 +259,10 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       seen <- stats::setNames(numeric(length(tables)), names(tables))
       last <- stats::setNames(vector("list", length(tables)), names(tables))
       value <- parse_snapshot(function(field, rows) {
+        if (field == "events" && !is.null(export_events)) {
+          export_events$append(rows)
+          return(NULL)
+        }
         table <- tables[field]
         if (is.na(table)) return(rows)
         # Compare the persisted JSON and typed checkpoint in the same radix
@@ -279,6 +285,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
           stop("Runtime snapshot ", field, " inventory differs from verified peptide checkpoint")
         value[[field]] <- store
       }
+      if (!is.null(export_events)) value$events <- export_events
       value
     })
   }

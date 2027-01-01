@@ -129,3 +129,72 @@ test_that("the CLI can defer verified Origins and rejects disagreement with its 
       "Candidates differ|neoantigen_results inventory differs")
   }
 })
+
+test_that("indexed Candidate export writes the same bundle without materializing Core Candidates", {
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite")
+  ns <- asNamespace("Neoantimon2")
+  p <- peptide_test_run()
+  eager <- ns$read_runtime_snapshot(p, indexed = TRUE)
+  indexed <- ns$read_runtime_snapshot(p, indexed = TRUE, stream_candidates = TRUE)
+  root <- withr::local_tempdir()
+  target <- file.path(root, c("full", "indexed", "indexed-events"))
+  left <- ns$export_bundle(p, target[[1L]], eager, return_graph = FALSE)
+  right <- ns$export_bundle(p, target[[2L]], indexed, return_graph = FALSE)
+  expect_identical(right, left)
+  manifest <- ns$read_manifest(p$path)
+  pipeline <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]
+  checksum <- pipeline$output_records[[1L]]$checksum$value
+  events <- ns$external_event_store()
+  on.exit(events$close(), add = TRUE)
+  expect_error(ns$read_runtime_snapshot(p, indexed = TRUE, stream_candidates = TRUE,
+    export_events = events), "already validated snapshot")
+  deferred <- ns$read_runtime_snapshot(p, indexed = TRUE, stream_candidates = TRUE,
+    validated_sha256 = checksum, export_events = events)
+  expect_s3_class(deferred$events, "neo_export_event_store")
+  third <- ns$export_bundle(p, target[[3L]], deferred, return_graph = FALSE)
+  expect_identical(third, left)
+  for (file in c("manifest.json", ns$external_export_files())) for (path in target[-1L])
+    expect_identical(ns$external_sha(file.path(target[[1L]], file)),
+      ns$external_sha(file.path(path, file)), info = file)
+
+  base <- eager$neoantigen_results[[1L]]
+  extra <- lapply(c(sprintf("a:%04d", 1:260), base$candidate_id, sprintf("z:%04d", 1:260)),
+    function(id) {
+      row <- base
+      row$candidate_id <- id
+      row$origin_ids <- list("added-origin")
+      row
+    })
+  duplicate <- extra[[1L]]
+  duplicate$origin_ids <- list("another-origin")
+  extra <- c(extra, list(duplicate))
+  expected <- ns$external_merge_graph(c(eager$neoantigen_results, extra),
+    list(), origin_ids = character(), materialize_links = FALSE)$candidates
+  actual <- list()
+  visit <- ns$external_merged_candidate_pages(indexed$neoantigen_results, extra)
+  visit(function(batch) {
+    expect_lte(length(batch), 512L)
+    actual <<- c(actual, batch)
+  })
+  expect_identical(actual, expected)
+  conflicts <- extra
+  conflicts[[261L]]$mhc_key <- "unrelated"
+  expect_error(ns$external_merged_candidate_pages(indexed$neoantigen_results, conflicts)(identity),
+    "ANNOTATION_CONFLICT")
+  origins <- ns$merged_runtime_origins(indexed$peptide_origins, list())
+  expect_error(ns$external_indexed_candidate_links(visit, origins)(identity), "MISSING_ORIGIN")
+})
+
+test_that("export Event spool rejects duplicate keys and reads by Event ID order", {
+  ns <- asNamespace("Neoantimon2")
+  store <- ns$external_event_store()
+  on.exit(store$close(), add = TRUE)
+  late <- list(event_id = "event-z", sample_id = "sample", detail = list(utf8 = "由来", value = 1L))
+  early <- list(event_id = "event-a", sample_id = "sample", detail = list(utf8 = "行", value = NULL))
+  store$append(list(late))
+  store$append(list(early))
+  actual <- list()
+  store$visit(function(rows) actual <<- c(actual, rows))
+  expect_identical(actual, list(early, late))
+  expect_error(store$append(list(late)), "UNIQUE constraint")
+})

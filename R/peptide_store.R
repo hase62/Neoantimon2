@@ -76,8 +76,9 @@ peptide_store_origins <- function(store, db, visit, group = NULL) {
   invisible(count)
 }
 
-peptide_candidate_pages <- function(store) {
+peptide_candidate_pages <- function(store, batch = min(256L, store$index$batch)) {
   force(store)
+  force(batch)
   function(visit) {
     count <- with_peptide_store(store, function(db)
       peptide_store_rows(db, "candidates", "id", function(page) {
@@ -86,7 +87,7 @@ peptide_candidate_pages <- function(store) {
           stop("Peptide Candidate index identity mismatch")
         visit(records)
         FALSE
-      }, min(256L, store$index$batch)))
+      }, batch))
     if (count != store$index$counts[["candidates"]]) stop("Peptide Candidate count mismatch")
     invisible(NULL)
   }

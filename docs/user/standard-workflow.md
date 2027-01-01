@@ -520,12 +520,17 @@ The Event summaries reuse the representative counts and scope IDs from
 this pass.
 
 For standard somatic CLI runs with an indexed Peptide checkpoint, the
-snapshot reader checks the Origin JSON against the typed checkpoint page by
-page. Export reuses that verified index for the complete Origin table and
-writes Candidate–Origin links in batches. Report keeps an Origin projection
-for the joins and reads the complete records in batches when writing the
-Origin table. This reads the checkpoint more than once to reduce resident
-payload.
+export worker checks the Origin and Candidate JSON against the typed
+checkpoint page by page. It indexes Events from that same verified snapshot
+in a private SQLite file, merges Source and long-read Candidates with Core
+pages in Candidate ID order, and writes Candidate–Origin links after
+checking the linked Origin IDs. The peptide and peptide/HLA query
+inventories use a staging SQLite file. These indexes are temporary and do
+not change the format or identity of the published files. Allow scratch
+space for the serialized Events and the query inventory in addition to
+space for the export. The worker removes both indexes when done.
+Report keeps an Origin projection for the joins and reads the complete
+Origin records in batches when writing its table.
 
 Reconstruction and translation publish small Context arrays as ordinary RDS.
 Larger outputs spill as they are generated to a versioned SQLite checkpoint
@@ -566,11 +571,11 @@ query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
 for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
-The public R API can materialize all prediction records on request. CLI
-export and report still materialize the Candidate table, and optional
-somatic priority uses full Candidate records. Result IDs, parts of CLI
-coverage and report joins, and an individual large record still require
-memory that varies with the run. Patient-specific SNP self-search still uses
+The public R API can materialize all prediction records on request. The
+standard report and optional somatic priority still use full Candidate
+records. Source and long-read extension objects, parts of CLI coverage
+and report joins, and an individual large record still require memory
+that varies with the run. Patient-specific SNP self-search still uses
 the complete Candidate input. The MHCflurry adapter reads the complete
 output CSV for each logical batch.
 
