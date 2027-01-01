@@ -14,7 +14,81 @@ report_link_store <- function(directory) {
   DBI::dbExecute(db, "PRAGMA synchronous=OFF")
   DBI::dbExecute(db, paste("CREATE TABLE links (event_ref TEXT, origin_id TEXT,",
     "is_source INTEGER NOT NULL, compound_source_context INTEGER NOT NULL, payload BLOB NOT NULL)"))
+  DBI::dbExecute(db, paste("CREATE TABLE mappings (origin_id TEXT NOT NULL, domain TEXT NOT NULL,",
+    "event_id TEXT NOT NULL, source_field TEXT NOT NULL)"))
   DBI::dbBegin(db)
+  mapping_pending <- vector("list", 256L)
+  mapping_used <- 0L
+  mapping_count <- mapping_bytes <- 0
+  mapping_flush <- function() {
+    if (!mapping_used) return(invisible(NULL))
+    rows <- mapping_pending[seq_len(mapping_used)]
+    DBI::dbAppendTable(db, "mappings", data.frame(
+      origin_id = vapply(rows, `[[`, "", "origin_id"),
+      domain = vapply(rows, `[[`, "", "domain"),
+      event_id = vapply(rows, `[[`, "", "id"),
+      source_field = vapply(rows, `[[`, "", "field")))
+    mapping_count <<- mapping_count + length(rows)
+    mapping_pending <<- vector("list", 256L)
+    mapping_used <<- 0L
+    mapping_bytes <<- 0
+    invisible(NULL)
+  }
+  mapping_append <- function(row) {
+    charge <- as.numeric(utils::object.size(row))
+    if (mapping_used && mapping_bytes + charge > budget) mapping_flush()
+    mapping_used <<- mapping_used + 1L
+    mapping_pending[[mapping_used]] <<- row
+    mapping_bytes <<- mapping_bytes + charge
+    if (mapping_used == length(mapping_pending) || mapping_bytes >= budget) mapping_flush()
+    invisible(NULL)
+  }
+  mapping_seal <- function() {
+    mapping_flush()
+    DBI::dbExecute(db, "CREATE INDEX mappings_by_origin ON mappings (origin_id)")
+    if (DBI::dbGetQuery(db, "SELECT count(*) FROM mappings")[[1L]] != mapping_count)
+      stop("Report peptide/Origin mapping inventory mismatch")
+    invisible(NULL)
+  }
+  mapping_visit <- function(origin_id, visit) {
+    if (!mapping_count) return(invisible(NULL))
+    cursor <- 0
+    repeat {
+      sizes <- DBI::dbGetQuery(db, paste("SELECT rowid AS ordinal,",
+        "length(CAST(domain AS BLOB)) + length(CAST(event_id AS BLOB)) +",
+        "length(CAST(source_field AS BLOB)) AS bytes FROM mappings",
+        "WHERE origin_id = ? AND rowid > ? ORDER BY rowid LIMIT 256"),
+        params = list(origin_id, cursor))
+      if (!nrow(sizes)) break
+      if (anyNA(sizes$bytes)) stop("Invalid report mapping inventory")
+      last <- 1L
+      bytes <- sizes$bytes[[1L]]
+      while (last < nrow(sizes) && bytes + sizes$bytes[[last + 1L]] <= budget) {
+        last <- last + 1L
+        bytes <- bytes + sizes$bytes[[last]]
+      }
+      page <- DBI::dbGetQuery(db, paste("SELECT rowid AS ordinal, domain, event_id, source_field",
+        "FROM mappings WHERE origin_id = ? AND rowid > ? AND rowid <= ? ORDER BY rowid"),
+        params = list(origin_id, cursor, sizes$ordinal[[last]]))
+      actual_bytes <- nchar(page$domain, type = "bytes") + nchar(page$event_id, type = "bytes") +
+        nchar(page$source_field, type = "bytes")
+      if (!identical(as.double(page$ordinal), as.double(sizes$ordinal[seq_len(last)])) ||
+          !identical(as.double(actual_bytes), as.double(sizes$bytes[seq_len(last)])))
+        stop("Invalid report mapping page")
+      for (i in seq_len(nrow(page))) visit(list(origin_id = origin_id,
+        domain = page$domain[[i]], id = page$event_id[[i]], field = page$source_field[[i]]))
+      cursor <- page$ordinal[[nrow(page)]]
+    }
+    invisible(NULL)
+  }
+  mapping_presence <- function(ids) {
+    if (!mapping_count || !length(ids)) return(character())
+    ids <- unique(ids)
+    if (length(ids) > 128L || anyNA(ids)) stop("Invalid report mapping presence page")
+    marks <- paste(rep("?", length(ids)), collapse = ",")
+    DBI::dbGetQuery(db, paste0("SELECT DISTINCT origin_id FROM mappings WHERE origin_id IN (",
+      marks, ")"), params = as.list(ids))$origin_id
+  }
   pending <- vector("list", 256L)
   used <- 0L
   bytes <- count <- 0
@@ -105,5 +179,7 @@ report_link_store <- function(directory) {
     "SELECT DISTINCT event_ref FROM links WHERE is_source = 1 ORDER BY event_ref")$event_ref
   ready <- TRUE
   list(append = append, seal = seal, visit = visit, replay = replay, index = index,
+    mapping_append = mapping_append, mapping_seal = mapping_seal,
+    mapping_visit = mapping_visit, mapping_presence = mapping_presence,
     source_refs = source_refs, close = close)
 }

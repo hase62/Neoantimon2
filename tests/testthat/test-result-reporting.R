@@ -63,6 +63,57 @@ test_that("same literal Event IDs in source and long-read stay separate and expl
   expect_error(report_test_build(f),"Ambiguous structural")
 })
 
+test_that("disk mapping preserves Source and long-read links in high fan-out order", {
+  ns <- asNamespace("Neoantimon2")
+  graph <- report_test_fixture()$graph
+  ids <- sprintf("source-%04d", seq_len(300L))
+  graph$annotations$source <- list(
+    canonical_events = lapply(ids, function(id) list(source_event_id = id,
+      structure = list(sample_id = "s1"))),
+    peptides = lapply(ids, function(id) list(origin_id = "o1", source_event_id = id)))
+  graph$annotations$source$peptides[[301L]] <- graph$annotations$source$peptides[[1L]]
+  graph$annotations$long_read <- list(events = list(list(long_read_source_event_id = "lr",
+    context = list(sample_id = "s1"))),
+    peptides = list(list(origin_id = "o1", long_read_source_event_id = "lr")))
+  expected <- ns$report_catalog(graph)
+  store <- ns$report_link_store(withr::local_tempdir())
+  on.exit(store$close(), add = TRUE)
+  actual <- ns$report_catalog(graph, store)
+  links <- list()
+  store$visit(function(row) links[[length(links) + 1L]] <<- row)
+  expect_identical(links, expected$links)
+  own <- Filter(function(row) identical(row$origin_id, "o1"), links)
+  refs <- sort(unique(vapply(Filter(function(row) isTRUE(row$is_source), own),
+    `[[`, "", "event_ref")), method = "radix")
+  expected_set <- paste0("report-source-set:", ns$report_hash(as.list(refs)))
+  expect_true(all(vapply(own, function(row) identical(row$source_set_id, expected_set) &&
+    identical(row$source_set_event_refs, as.list(refs)), TRUE)))
+  events <- list()
+  actual$visit(function(rows) events <<- c(events, rows), raw = TRUE)
+  expect_identical(events, expected$events)
+})
+
+test_that("disk mapping preserves UTF-8, duplicate rows, and missing Origins", {
+  ns <- asNamespace("Neoantimon2")
+  store <- ns$report_link_store(withr::local_tempdir())
+  on.exit(store$close(), add = TRUE)
+  row <- list(origin_id = "origin-α", domain = "source", id = "event-é",
+    field = "source.peptides.source_event_id")
+  store$mapping_append(row)
+  store$mapping_append(row)
+  large <- row
+  large$id <- strrep("x", 9L * 1024L * 1024L)
+  store$mapping_append(large)
+  store$mapping_seal()
+  expect_identical(store$mapping_presence(c("missing", "origin-α")), "origin-α")
+  result <- list()
+  store$mapping_visit("origin-α", function(x) result[[length(result) + 1L]] <<- x)
+  expect_identical(result, list(row, row, large))
+  absent <- list()
+  store$mapping_visit("missing", function(x) absent[[length(absent) + 1L]] <<- x)
+  expect_length(absent, 0L)
+})
+
 test_that("indexed Native and Event link reporting preserve the full report bytes", {
   withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite")
   ns <- asNamespace("Neoantimon2")

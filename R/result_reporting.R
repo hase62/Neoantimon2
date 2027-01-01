@@ -183,21 +183,32 @@ report_catalog <- function(graph, link_store = NULL) {
   lr <- external_annotation_records(graph, "long_read", "events")
   for (e in source) add("source", e$source_event_id, e, e$structure$sample_id)
   for (e in lr) add("long_read", e$long_read_source_event_id, e, e$context$sample_id)
-  mappings <- list()
+  mappings <- if (is.null(link_store)) list() else NULL
   for (family in c("source", "long_read")) {
     field <- if (family == "source") "source_event_id" else "long_read_source_event_id"
     for (p in external_annotation_records(graph, family, "peptides"))
-      if (!is.null(p$origin_id) && !is.null(p[[field]])) mappings[[length(mappings) + 1L]] <-
-        list(origin_id = p$origin_id, domain = family, id = p[[field]], field = paste(family, "peptides", field, sep = "."))
+      if (!is.null(p$origin_id) && !is.null(p[[field]])) {
+        mapping <- list(origin_id = p$origin_id, domain = family, id = p[[field]],
+          field = paste(family, "peptides", field, sep = "."))
+        if (is.null(link_store)) mappings[[length(mappings) + 1L]] <- mapping
+        else link_store$mapping_append(mapping)
+      }
   }
-  mapping_index <- report_index(mappings, "origin_id")
+  if (is.null(link_store)) mapping_index <- report_index(mappings, "origin_id")
+  else link_store$mapping_seal()
   sets <- new.env(hash = TRUE, parent = emptyenv())
   set_cache_budget <- 4 * 1024^2
   set_cache_bytes <- 0
   links <- if (is.null(link_store)) vector("list", length(graph$origins))
   unlinked <- logical(length(graph$origins))
   core <- list()
+  mapped_origins <- character()
+  link_page_budget <- if (!is.null(link_store)) min(8 * 1024^2, wgs_memory_budget()$byte_batch)
   for (i in seq_along(graph$origins)) {
+    if (!is.null(link_store) && (i - 1L) %% 128L == 0L) {
+      page <- graph$origins[seq.int(i, min(i + 127L, length(graph$origins)))]
+      mapped_origins <- link_store$mapping_presence(vapply(page, `[[`, "", "origin_id"))
+    }
     if (indexed && (i - 1L) %% 128L == 0L) {
       page <- graph$origins[seq.int(i, min(i + 127L, length(graph$origins)))]
       ids <- report_chars(lapply(page, function(o)
@@ -230,9 +241,14 @@ report_catalog <- function(graph, link_store = NULL) {
     for (id in report_chars(o$germline_context_ids)) put("core", id, "germline_context_ids", TRUE)
     for (id in setdiff(report_chars(o$phase_unresolved_event_ids), report_chars(o$source_event_ids)))
       put("core", id, "phase_unresolved_event_ids")
-    ext <- mapping_index[[o$origin_id]]
-    for (m in ext) put(m$domain, m$id, m$field)
-    if (!length(ext) && !is.null(o$source_antigen_key) && !identical(o$source_domain, "provided_peptide")) {
+    mapped <- FALSE
+    add_mapping <- function(m) {
+      mapped <<- TRUE
+      put(m$domain, m$id, m$field)
+    }
+    if (is.null(link_store)) for (m in mapping_index[[o$origin_id]]) add_mapping(m)
+    else if (o$origin_id %in% mapped_origins) link_store$mapping_visit(o$origin_id, add_mapping)
+    if (!mapped && !is.null(o$source_antigen_key) && !identical(o$source_domain, "provided_peptide")) {
       # Exact registered identity only. Never infer a namespace from an ID prefix.
       at <- structure_by_id[[o$source_antigen_key]]
       if (length(at) == 1L) put(at[[1L]]$event_domain, at[[1L]]$event_id, "source_antigen_key_exact_registered")
@@ -244,12 +260,22 @@ report_catalog <- function(graph, link_store = NULL) {
       keys <- vapply(own, function(l) report_key(l$event_ref, l$link_role), "")
       own <- own[!duplicated(keys)]
       sources <- sort(unique(vapply(Filter(function(l) l$is_source, own), `[[`, "", "event_ref")), method = "radix")
+      # All links for this Origin carry the same immutable source-set array.
+      # Construct it once: allocating a separate copy for each link is
+      # quadratic when a single Origin has many causative Events.
+      source_refs <- as.list(sources)
       set_id <- NA_character_
       if (length(sources)) {
-        key <- paste(sources, collapse = "\037")
+        # Keep the fast short-set cache while avoiding R's name length limit
+        # for one Origin with many independent sources. The source-set ID
+        # itself is always computed by the existing report hash.
+        key_bytes <- sum(nchar(sources, type = "bytes")) + length(sources) - 1
+        hashed <- key_bytes > 8192
+        key <- if (hashed) paste0("hash:", report_hash(source_refs)) else
+          paste0("short:", paste(sources, collapse = "\037"))
         set_id <- sets[[key]]
         if (is.null(set_id)) {
-          set_id <- paste0("report-source-set:", report_hash(as.list(sources)))
+          set_id <- paste0("report-source-set:", if (hashed) substring(key, 6L) else report_hash(source_refs))
           bytes <- nchar(key, type = "bytes") + 256
           if (bytes <= set_cache_budget) {
             if (set_cache_bytes + bytes > set_cache_budget) {
@@ -262,11 +288,18 @@ report_catalog <- function(graph, link_store = NULL) {
         }
       }
       own <- lapply(own, function(l) {
-        l$source_set_id <- set_id; l$source_set_event_refs <- as.list(sources)
+        l$source_set_id <- set_id; l$source_set_event_refs <- source_refs
         l$compound_source_context <- length(sources) > 1L
         l$independent_causation_claimed <- FALSE; l
       })
-      if (is.null(link_store)) links[[i]] <- own else link_store$append(own)
+      if (is.null(link_store)) links[[i]] <- own else {
+        # Each persisted link includes the complete source-set array. Bound
+        # serialization pages by that array's size, not only link count.
+        charge <- max(1, as.numeric(utils::object.size(source_refs)))
+        batch <- max(1L, min(128L, as.integer(floor(link_page_budget / charge))))
+        for (start in seq.int(1L, length(own), by = batch))
+          link_store$append(own[seq.int(start, min(start + batch - 1L, length(own)))])
+      }
     }
   }
   if (!is.null(link_store)) link_store$seal()
