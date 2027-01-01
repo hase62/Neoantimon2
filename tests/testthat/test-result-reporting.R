@@ -91,6 +91,11 @@ test_that("indexed Native and Event link reporting preserve the full report byte
     expect_false(any(grepl("[.]sqlite", list.files(indexed$path, all.files = TRUE))))
   }
   id <- legacy$candidate_id[[1L]]
+  selected_eager <- ns$report_bundle(project, tempfile("report-selected-eager-"), candidate_id = id,
+    snapshot = snapshot, native = legacy, runs = runs, return_tables = FALSE)
+  selected_indexed <- ns$report_bundle(project, tempfile("report-selected-indexed-"), candidate_id = id,
+    snapshot = indexed_snapshot, runs = runs, return_tables = FALSE)
+  expect_identical(selected_indexed$manifest, selected_eager$manifest)
   expect_identical(ns$neo_explain_core(project, candidate_id = id, snapshot = indexed_snapshot, runs = runs),
     ns$neo_explain_core(project, candidate_id = id, snapshot = snapshot, runs = runs))
 
@@ -107,6 +112,31 @@ test_that("indexed Native and Event link reporting preserve the full report byte
   expect_identical(display$native, ns$report_rows(legacy[legacy$candidate_id == id, , drop = FALSE]))
   expect_identical(vapply(display$merged[[1L]]$dna_vaf_display$origin_observations, `[[`, "", "origin_id"),
     as.character(unlist(merged[[1L]]$origin_ids)))
+})
+
+test_that("Candidate link ordinals preserve report sort and reject incompatible Origins", {
+  ns <- asNamespace("Neoantimon2")
+  origins <- list(o2 = list(origin_id = "o2", sample_id = "NA", peptide_sequence = "PEP"),
+    o1 = list(origin_id = "o1", sample_id = "NA", peptide_sequence = "PEP"),
+    o3 = list(origin_id = "o3", sample_id = NA_character_, peptide_sequence = "PEP"))
+  candidates <- list(c0 = list(candidate_id = "c0", sample_id = NA_character_,
+    peptide_sequence = "PEP", origin_ids = list("o3")),
+    c2 = list(candidate_id = "c2", sample_id = "NA", peptide_sequence = "PEP", origin_ids = list("o2", "o1")),
+    c1 = list(candidate_id = "c1", sample_id = "NA", peptide_sequence = "PEP", origin_ids = list("o1")))
+  folder <- withr::local_tempdir()
+  store <- ns$report_candidate_link_store(candidates, origins, folder, "tsv")
+  on.exit(store$close(), add = TRUE)
+  expect_identical(store$lookup(c("o3", "missing", "o1", "o3")),
+    list("c0", NULL, c("c1", "c2"), "c0"))
+  output <- store$write()
+  expect_identical(readLines(file.path(folder, output$file)),
+    c('"candidate_id"\t"origin_id"\t"sample_id"', '"c1"\t"o1"\t"NA"',
+      '"c2"\t"o1"\t"NA"', '"c2"\t"o2"\t"NA"', '"c0"\t"o3"\t'))
+  incompatible <- candidates
+  incompatible$c2$peptide_sequence <- "DIFFERENT"
+  expect_error(ns$report_candidate_link_store(incompatible, origins, folder, "tsv"), "sample or peptide")
+  incompatible$c2$origin_ids <- list("missing")
+  expect_error(ns$report_candidate_link_store(incompatible, origins, folder, "tsv"), "Unresolved")
 })
 
 test_that("paged Event catalogs retain namespaces, raw rows, and unresolved references", {
@@ -129,6 +159,11 @@ test_that("paged Event catalogs retain namespaces, raw rows, and unresolved refe
   expect_identical(actual, eager$events)
   expect_identical(indexed$links, eager$links)
   expect_identical(indexed$count, length(eager$events))
+  links <- ns$report_link_store(withr::local_tempdir())
+  on.exit(links$close(), add = TRUE)
+  ns$report_catalog(graph, links)
+  expected_refs <- unique(vapply(Filter(function(link) link$is_source, eager$links), `[[`, "", "event_ref"))
+  expect_setequal(links$source_refs(), expected_refs)
 })
 test_that("all model metrics stay long and model selection only changes representatives", {
   f<-report_test_fixture();base<-report_test_build(f)

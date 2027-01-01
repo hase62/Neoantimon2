@@ -584,8 +584,10 @@ The split CLI report worker pages through verified Core Events in an index.
 It reads compact Event fields for joins, summaries and representative
 selection, and reads full Event records for the Event table. A recovery that
 performs its own full snapshot validation still reads the Event table.
-The report worker holds compact Candidate and Origin projections,
-Candidate–Origin links, and the structural Event catalog. Somatic priority, long-read
+The report worker holds compact Candidate and Origin projections and the
+structural Event catalog. It writes Candidate–Origin relations as integer
+pairs to a scratch index, reads them by Origin, and writes their table in
+the public order directly from that index. Somatic priority, long-read
 extensions and other optional overlays can also need full Native result
 tables. Source extension outputs, CLI coverage and a single very large
 record can require additional memory. Patient-specific SNP self-search

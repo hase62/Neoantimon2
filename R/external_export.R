@@ -262,10 +262,6 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
       })
       graph$candidates <- unlist(pages, recursive = FALSE)
       if (!length(graph$candidates)) graph$candidates <- list()
-      links <- list()
-      external_candidate_link_pages(graph$candidates, view$ids)(function(rows)
-        links[[length(links) + 1L]] <<- rows)
-      graph$links <- if (length(links)) unlist(links, recursive = FALSE) else list()
     }
   } else if (!is.null(priority) || length(added_candidates))
     graph <- external_measure(project, "export_added_candidates_normalize", {

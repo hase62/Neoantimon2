@@ -101,6 +101,9 @@ report_link_store <- function(directory) {
       values[match(keys, unique_keys)]
     }
   }
+  source_refs <- function() DBI::dbGetQuery(db,
+    "SELECT DISTINCT event_ref FROM links WHERE is_source = 1 ORDER BY event_ref")$event_ref
   ready <- TRUE
-  list(append = append, seal = seal, visit = visit, replay = replay, index = index, close = close)
+  list(append = append, seal = seal, visit = visit, replay = replay, index = index,
+    source_refs = source_refs, close = close)
 }
