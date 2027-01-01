@@ -102,7 +102,9 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide,
 
 source_extension_construct <- function(project, bundle = reference_bundle(project,
   retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list(),
-  prior_self = NULL, put_hypothesis = NULL) {
+  prior_self = NULL, put_hypothesis = NULL, .record_sink = NULL) {
+  if (!is.null(.record_sink) && !is.function(.record_sink))
+    stop("Source record sink must be a function")
   inputs <- source_inputs(project)
   policy <- peptide_policy(project$config$peptides)
   reference <- event_reference_open(bundle)
@@ -160,7 +162,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   groups_seen <- pairs_seen <- structures_seen <- 0L
   report_work <- function(i) tick(i, c(list(events_started = groups_seen,
     pairs_examined = pairs_seen, structures_started = structures_seen,
-    hypotheses = hypothesis_count, origins = length(origins)), work_counts()))
+    hypotheses = hypothesis_count, origins = origin_count), work_counts()))
   observation_ids <- lapply(groups, function(g)
     as.list(sort(vapply(g, `[[`, "", "observation_id"))))
   present_structural <- any(vapply(events, function(e)
@@ -188,6 +190,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   bnd_observations <- sum(vapply(events, function(e)
     identical(e$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"), TRUE))
   hypotheses <- list(); origins <- list(); peptide_records <- list()
+  origin_count <- 0
   hypothesis_count <- 0
   summaries <- vector("list", length(groups))
   record_hypothesis <- function(record) {
@@ -298,15 +301,19 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
             if (is.null(prepared)) prepared <<- source_origin_context(project, event, altered, orf)
             if (!is.null(measure)) measure$windows <- measure$windows + 1
             origin <- source_origin(project, event, hypothesis, altered, orf, p, prepared)
-            origins[[length(origins) + 1L]] <<- origin
-            peptide_records[[length(peptide_records) + 1L]] <<- list(
+            peptide_record <- list(
               origin_id = origin$origin_id, peptide_key = origin$peptide_key,
               source_event_id = event$source_event_id,
               transcript_structure_id = hypothesis,
               orf_hypothesis_id = orf$orf_hypothesis_id,
               source_type = event$source_type,
               peptide = p)
-            if (length(origins) %% 128L == 0L) report_work(length(origins))
+            origin_count <<- origin_count + 1
+            if (is.null(.record_sink)) {
+              origins[[length(origins) + 1L]] <<- origin
+              peptide_records[[length(peptide_records) + 1L]] <<- peptide_record
+            } else .record_sink(origin, peptide_record)
+            if (origin_count %% 128L == 0L) report_work(origin_count)
           })
           if (supplied) source_visit_sequence_windows(orf, altered, policy, emit_window) else
             source_visit_peptide_windows(orf, policy, emit_window)
@@ -335,7 +342,12 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     canonical_events = length(groups), bnd_observations = bnd_observations,
     canonical_bnd_events = bnd_groups, reciprocal_bnd_junctions = physical_junctions(),
     hypotheses = hypothesis_count,
-    origins = length(origins)), work_counts()))
+    origins = origin_count), work_counts()))
+  # Internal ingestion is deliberately not a Source extension result: its
+  # candidate assembly, self matching, and downstream validation have not run.
+  # The normal runtime never supplies a sink until those consumers can page.
+  if (!is.null(.record_sink)) return(structure(list(origin_count = origin_count,
+    hypothesis_count = hypothesis_count), class = "neo_source_ingestion"))
   if (length(origins)) {
     keep <- !duplicated(vapply(origins, `[[`, "", "origin_id"))
     origins <- origins[keep]

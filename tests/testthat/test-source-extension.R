@@ -911,6 +911,34 @@ test_that("source hypothesis checkpoint streams typed records in model order", {
     ignore.case = TRUE)
 })
 
+test_that("Source ingestion streams generated Origin and peptide records in legacy order", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  expected <- ns$source_extension_construct(p)
+  expect_gt(length(expected$origins), 0L)
+  path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(path), add = TRUE)
+  writer <- ns$source_record_writer(path, list(record_batch = 3L, byte_batch = 1024))
+  on.exit(writer$close(), add = TRUE)
+  ingestion <- ns$source_extension_construct(p, .record_sink = writer$add)
+  expect_s3_class(ingestion, "neo_source_ingestion")
+  expect_gte(ingestion$origin_count, length(expected$origins))
+  expect_identical(ingestion$hypothesis_count, as.double(length(expected$hypotheses)))
+  index <- writer$finish()
+  store <- ns$source_record_open(index, pending = path)
+  origins <- peptides <- list()
+  ns$source_record_visit(store, function(o, q, ordinal) {
+    origins <<- c(origins, o)
+    peptides <<- c(peptides, q)
+  })
+  expect_identical(origins, expected$origins)
+  expect_identical(peptides, expected$peptides)
+  expect_error(ns$source_extension_construct(p, .record_sink = "invalid"), "sink")
+  expect_error(ns$source_extension_construct(p, .record_sink = function(...) stop("sink failed")),
+    "sink failed")
+})
+
 test_that("large typed hypothesis arrays retain the legacy JSON layout", {
   ns <- asNamespace("Neoantimon2")
   build <- function(n, repeats) {
