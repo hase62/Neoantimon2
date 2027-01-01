@@ -398,7 +398,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   }
   status_flush <- function() {
     if (!statuses) return(invisible(NULL))
-    peptide_store_append(db, "statuses", data.frame(payload = I(status_buffer[seq_len(statuses)])))
+    peptide_store_transaction(db, peptide_store_append(db, "statuses",
+      data.frame(payload = I(status_buffer[seq_len(statuses)]))))
     status_buffer[seq_len(statuses)] <<- list(NULL)
     statuses <<- 0L; status_bytes <<- 0
   }
@@ -434,7 +435,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     # once and each group uses the existing native exact matcher.
     peptide_store_rows(db, "sequences", "seq", function(page) {
       self <- peptide_self_search(page$seq, self_path, self_identity, sec_encoding)
-      peptide_store_append(db, "self", data.frame(seq = names(self), payload = peptide_store_blobs(self)))
+      peptide_store_transaction(db, peptide_store_append(db, "self",
+        data.frame(seq = names(self), payload = peptide_store_blobs(self))))
       FALSE
     }, min(32768L, max(2048L, as.integer(budget$byte_batch / 1024))))
   })
@@ -443,9 +445,9 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     pending_candidates <- list()
     flush_candidates <- function() {
       if (length(pending_candidates)) {
-        peptide_store_append(db, "candidates", data.frame(
+        peptide_store_transaction(db, peptide_store_append(db, "candidates", data.frame(
           id = vapply(pending_candidates, `[[`, "", "candidate_id"),
-          payload = peptide_store_blobs(pending_candidates)))
+          payload = peptide_store_blobs(pending_candidates))))
         pending_candidates <<- list()
       }
     }
@@ -512,8 +514,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
         flags[peptide_phase_resolved(states)] <- as.raw(1L)
         flags[states %in% c("phase_dependent", "undetermined")] <- as.raw(2L)
         if (linked_candidates) {
-          peptide_store_append(db, "candidate_origin_links", data.frame(grp = key,
-            id = page$id[part], phase_flag = as.integer(flags)))
+          peptide_store_transaction(db, peptide_store_append(db, "candidate_origin_links", data.frame(grp = key,
+            id = page$id[part], phase_flag = as.integer(flags))))
           group$count <- group$count + length(part)
         } else {
           group$ids[[length(group$ids) + 1L]] <- page$id[part]

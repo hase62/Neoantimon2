@@ -1,13 +1,15 @@
 #!/usr/bin/env Rscript
 # Synthetic storage stress, not a WGS or biological-identity validation.
 # From the repository root: Rscript scripts/development/stress_peptide_candidate_links.R
-#   setup|v2|v3|compare ABSOLUTE_SCRATCH [FANOUT]
+#   setup|v2|v3|compare ABSOLUTE_SCRATCH [FANOUT] [V2_BASELINE_SCRATCH]
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 2L || length(args) > 3L || !args[[1L]] %in% c("setup", "v2", "v3", "compare") ||
-    !grepl("^/", args[[2L]])) stop("Expected setup|v2|v3|compare ABSOLUTE_SCRATCH [FANOUT]")
+if (length(args) < 2L || length(args) > 4L || !args[[1L]] %in% c("setup", "v2", "v3", "compare") ||
+    !grepl("^/", args[[2L]]) || (length(args) == 4L &&
+      (!identical(args[[1L]], "compare") || !grepl("^/", args[[4L]]))))
+  stop("Expected setup|v2|v3|compare ABSOLUTE_SCRATCH [FANOUT] [V2_BASELINE_SCRATCH]")
 mode <- args[[1L]]
 root <- args[[2L]]
-n <- if (length(args) == 3L) suppressWarnings(as.integer(args[[3L]])) else 50000L
+n <- if (length(args) >= 3L) suppressWarnings(as.integer(args[[3L]])) else 50000L
 if (length(n) != 1L || is.na(n) || n < 2L || n > 999999L) stop("Invalid synthetic Origin fanout")
 pkgload::load_all(".", quiet = TRUE)
 library(Neoantimon2)
@@ -70,7 +72,7 @@ main <- function() {
     return(invisible(NULL))
   }
   open <- function(mode) {
-    directory <- file.path(root, mode)
+    directory <- file.path(if (mode == "v2" && length(args) == 4L) args[[4L]] else root, mode)
     ns$peptide_open_artifact(directory, "intermediate/peptide_candidates.rds",
       readRDS(file.path(directory, "outputs.rds")))
   }
