@@ -413,14 +413,19 @@ finish_workflow <- function(project, snapshot,
     workflow_stage("cli_report_input_evidence", internal("input_evidence_open")(project))
   native <- NULL
   generated <- NULL
+  summary_candidates <- NULL
+  indexed_report <- generate && internal("report_native_view_allowed")(project, snapshot)
   if (generate && !dir.exists(report_path)) {
     if (large) gc()
-    native <- workflow_stage("cli_report_native_projection",
-      internal("results_from_snapshot")(project, snapshot, raw = raw, runs = stored))
+    if (!indexed_report)
+      native <- workflow_stage("cli_report_native_projection",
+        internal("results_from_snapshot")(project, snapshot, raw = raw, runs = stored))
     if (large) gc()
-    generated <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
+    result <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
       snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE,
-      format = report_format))$manifest
+      format = report_format))
+    generated <- result$manifest
+    summary_candidates <- result$candidate_summary
   }
   report <- if (dir.exists(report_path)) workflow_stage("cli_report_validation", {
     manifest <- if (is.null(generated)) jsonlite::read_json(file.path(report_path, "manifest.json")) else generated
@@ -455,8 +460,12 @@ finish_workflow <- function(project, snapshot,
       list(candidates = candidates, origins = sum(unlist(snapshot$peptide_origins)) +
         length(source$origins) + length(long_read$origins))
     } else {
-      if (is.null(native) && extensions) native <- internal("results_from_snapshot")(project, snapshot, runs = stored)
-      candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
+      if (indexed_report && is.null(summary_candidates))
+        summary_candidates <- internal("report_candidate_summary")(snapshot, internal("source_read")(project))
+      if (is.null(native) && extensions && !indexed_report)
+        native <- internal("results_from_snapshot")(project, snapshot, runs = stored)
+      candidates <- if (!is.null(summary_candidates)) summary_candidates else
+        if (!is.null(native)) native[c("candidate_id", "hla_class")] else
         data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
           hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
       origins <- internal("runtime_origin_count")(snapshot$peptide_origins)

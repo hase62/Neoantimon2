@@ -571,13 +571,20 @@ query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
 for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
-The public R API can materialize all prediction records on request. The
-standard report and optional somatic priority still use full Candidate
-records. Source and long-read extension objects, parts of CLI coverage
-and report joins, and an individual large record still require memory
-that varies with the run. Patient-specific SNP self-search still uses
-the complete Candidate input. The MHCflurry adapter reads the complete
-output CSV for each logical batch.
+The public R API can materialize all prediction records on request. Large
+indexed somatic CLI reports assemble Native Candidate views and VAF
+provenance in pages. They look up Origin–Event links in a temporary SQLite
+database under the report staging directory. Budget scratch space for the
+index, sorted output and report together. The private index is discarded
+before the completed report is published.
+
+The report still holds Core Candidate records, Event rows, compact Origin
+projections and Candidate–Origin links. Somatic priority, long-read
+extensions and other optional overlays can also need full Native result
+tables. Source extension outputs, CLI coverage and a single very large
+record can require additional memory. Patient-specific SNP self-search
+still uses the complete Candidate input. The MHCflurry adapter reads the
+complete output CSV for each logical batch.
 
 The standard CLI runs scientific analysis, interoperability export and
 reporting in three consecutive R processes. Each worker releases its heap

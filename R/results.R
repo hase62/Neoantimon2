@@ -23,6 +23,13 @@ schema_table_frame <- function(rows, table, contract = schema_contract()) {
                 optional = TRUE)
 }
 
+results_core_frame <- function(rows, contract, display = FALSE) {
+  out <- schema_table_frame(rows, "neoantigen_results", contract)
+  if (display || any(vapply(rows, function(row) !is.null(row$dna_vaf_display), TRUE)))
+    out$dna_vaf_provenance <- I(lapply(rows, `[[`, "dna_vaf_display"))
+  out
+}
+
 validate_filter <- function(x, name) {
   if (is.null(x)) return(invisible(NULL))
   if (!is.character(x) || !length(x) || anyNA(x) || any(!nzchar(x)))
@@ -62,9 +69,7 @@ results_from_snapshot <- function(project, snapshot, grade = NULL, prediction_st
     prediction_status = prediction_status, grading_status = grading_status,
     sample_id = sample_id, candidate_id = candidate_id), reason)
   rows <- input_display_rows(project,rows,snapshot$peptide_origins,raw)
-  out <- schema_table_frame(rows, "neoantigen_results", runtime_contract(snapshot))
-  if (any(vapply(rows,function(r)!is.null(r$dna_vaf_display),TRUE)))
-    out$dna_vaf_provenance <- I(lapply(rows, `[[`, "dna_vaf_display"))
+  out <- results_core_frame(rows, runtime_contract(snapshot))
   if (!is.null(priority)) {
     fields <- c("grade_status","grade_reason_codes","technical_eligibility",
       "primary_prediction_status","primary_predictor","primary_metric","primary_rank",

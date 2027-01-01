@@ -62,6 +62,27 @@ test_that("same literal Event IDs in source and long-read stay separate and expl
   f$graph$origins[[1]]$source_antigen_key<-"same"
   expect_error(report_test_build(f),"Ambiguous structural")
 })
+
+test_that("indexed Native and Event link reporting preserve the full report bytes", {
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite")
+  ns <- asNamespace("Neoantimon2")
+  project <- peptide_test_run()
+  snapshot <- ns$read_runtime_snapshot(project, indexed = TRUE)
+  expect_s3_class(snapshot$peptide_origins, "neo_peptide_store")
+  runs <- ns$somatic_prediction_runs(project, indexed = TRUE)
+  legacy <- ns$results_from_snapshot(project, snapshot, runs = runs)
+  testthat::local_mocked_bindings(report_native_view_allowed = function(...) TRUE,
+    .package = "Neoantimon2")
+  for (format in c("tsv", "tsv-gzip")) {
+    eager <- ns$report_bundle(project, tempfile("report-legacy-"), snapshot = snapshot,
+      native = legacy, runs = runs, return_tables = FALSE, format = format)
+    indexed <- ns$report_bundle(project, tempfile("report-indexed-"), snapshot = snapshot,
+      runs = runs, return_tables = FALSE, format = format)
+    expect_identical(indexed$manifest, eager$manifest)
+    expect_identical(indexed$candidate_summary, legacy[c("candidate_id", "hla_class")])
+    expect_false(any(grepl("[.]sqlite", list.files(indexed$path, all.files = TRUE))))
+  }
+})
 test_that("all model metrics stay long and model selection only changes representatives", {
   f<-report_test_fixture();base<-report_test_build(f)
   selected<-report_test_build(f,external_channels=list(list(analysis_id="high")))

@@ -272,7 +272,8 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
 external_graph <- function(project, snapshot = read_runtime_snapshot(project),
                            raw = external_measure(project, "export_input_evidence_read",
                              input_evidence_open(project)), include_core_peptides = TRUE,
-                           report_extensions = FALSE) {
+                           report_extensions = FALSE, source = source_read(project),
+                           display = TRUE) {
   snapshot <- external_completed(project, snapshot)
   if (longitudinal_aggregate(project)) {
     graphs <- longitudinal_sample_graphs(project, longitudinal_settings(project))
@@ -292,14 +293,14 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
     graph <- external_measure(project, "export_graph_normalize", external_plain(graph))
   } else {
     parts <- external_measure(project, "export_extension_read",
-      list(source = source_read(project), long_read = long_read_read(project),
+      list(source = source, long_read = long_read_read(project),
         priority = somatic_priority_original_read(project, snapshot)))
     peptide <- if (include_core_peptides && file.exists(peptide_stage_path(project)))
       external_measure(project, "export_peptide_read", peptide_read(project, "peptides")$peptides) else NULL
     graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read,
       parts$priority, peptide, report_extensions = report_extensions)
   }
-  if (is.null(graph$origin_view) || report_extensions) graph$candidates <-
+  if (display && (is.null(graph$origin_view) || report_extensions)) graph$candidates <-
     external_measure(project, "export_display_evidence",
       input_display_rows(project, graph$candidates, graph$origins, raw))
   graph

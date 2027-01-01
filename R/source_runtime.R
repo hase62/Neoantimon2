@@ -525,6 +525,10 @@ source_results_append <- function(out, project, filters, runs = somatic_predicti
   if (is.null(extension)) return(out)
   all_source <- filter_records(source_candidates_with_prediction(project, extension, runs),
     filters$values, filters$reason)
+  source_results_merge(out, extension, all_source)
+}
+
+source_results_merge <- function(out, extension, all_source) {
   rows <- Filter(function(x) !x$candidate_id %in% out$candidate_id, all_source)
   added <- schema_table_frame(rows, "neoantigen_results", peptide_contract())
   for (name in setdiff(names(out), names(added)))

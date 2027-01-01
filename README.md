@@ -160,7 +160,9 @@ to an indexed checkpoint. The pipeline validates and writes
 the indexed Origins to the runtime snapshot in pages. In standard somatic
 CLI runs, export and report read verified Origins by ID or in pages from the
 same checkpoint. Large CLI reports also write projected candidate, peptide
-and link rows in batches. The
+and link rows in batches. For large indexed somatic reports, the CLI joins
+Origin and Event records through a scratch index and assembles Native
+Candidate details one output page at a time. The
 [WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
 describes storage compatibility and the remaining whole-result operations.
 The [SHIROKANE synthetic WGS acceptance](docs/user/shirokane-wgs-acceptance.md)
