@@ -338,6 +338,10 @@ phase_write_projected <- function(rows, path, project = NULL) {
   primary <- unlist(def$primary_key, use.names = FALSE)
   keys <- if (identical(primary, "event_id")) vapply(rows, `[[`, "", "event_id") else
     vapply(rows, function(row) canonical_bytes(unname(row[primary])), "")
+  if (identical(primary, "event_id")) {
+    keys <- stringi::stri_trans_nfc(enc2utf8(keys))
+    if (anyNA(keys)) stop("Invalid UTF-8")
+  }
   if (anyDuplicated(keys)) stop("events: duplicate primary key")
   projection <- phase_event_projection(rows, project)
   tick <- run_progress_tick(project, "phase_json_write")

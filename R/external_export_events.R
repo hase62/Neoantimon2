@@ -22,14 +22,27 @@ external_event_store <- function(report = FALSE) {
     paste(", ordinal INTEGER NOT NULL, report_ref TEXT NOT NULL, sample_id TEXT,",
       "event_role TEXT NOT NULL, summary BLOB NOT NULL") else ", ordinal INTEGER NOT NULL"
   DBI::dbExecute(db, paste0("CREATE TABLE events (id TEXT PRIMARY KEY",
-    definition, ", payload BLOB NOT NULL) WITHOUT ROWID"))
+    definition, ", canonical_id TEXT, payload BLOB NOT NULL) WITHOUT ROWID"))
   DBI::dbExecute(db, "CREATE UNIQUE INDEX events_by_ordinal ON events(ordinal)")
   required <- c("event_id", "sample_id")
   payload <- count <- maximum <- 0
+  check_primary <- FALSE
+  enforce_primary <- function() {
+    if (count) stop("Cannot enable Event primary-key validation after insertion")
+    if (!check_primary) {
+      DBI::dbExecute(db, "CREATE UNIQUE INDEX events_by_canonical_id ON events(canonical_id)")
+      check_primary <<- TRUE
+    }
+    invisible(NULL)
+  }
   append <- function(rows) {
     blobs <- peptide_store_blobs(rows)
     page <- data.frame(id = vapply(rows, `[[`, "", "event_id"), payload = blobs)
     page$ordinal <- count + seq_along(rows)
+    if (check_primary) {
+      page$canonical_id <- stringi::stri_trans_nfc(enc2utf8(page$id))
+      if (anyNA(page$canonical_id)) stop("Invalid UTF-8")
+    }
     if (report) {
       page$report_ref <- vapply(page$id, function(id) report_event_ref("core", id), "")
       page$sample_id <- vapply(rows, function(row) report_scalar(row$sample_id), "")
@@ -99,6 +112,7 @@ external_event_store <- function(report = FALSE) {
   structure(list(append = append, fields = function() required, visit = visit,
     visit_original = visit_original, close = close,
     count = function() if (count <= .Machine$integer.max) as.integer(count) else count,
+    enforce_primary = enforce_primary,
     lookup = lookup, visit_summary = visit_summary,
     charge = function() external_record_charge(payload, count),
     stream = function() payload > 64 * 1024^2 && count > 16L),

@@ -31,6 +31,7 @@ phase_read_indexed <- function(project, store) {
   definition <- contract$tables$events
   if (!identical(unlist(definition$primary_key, use.names = FALSE), "event_id"))
     stop("Unsupported Event identity for indexed Phase checkpoint")
+  store$enforce_primary()
   fields <- vapply(definition$fields, `[[`, "", "name")
   seen <- 0
   run_progress_stage(project, "phase_validation", json_read_records(phase_stage_path(project),

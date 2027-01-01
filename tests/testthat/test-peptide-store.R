@@ -198,3 +198,24 @@ test_that("export Event spool rejects duplicate keys and reads by Event ID order
   expect_identical(actual, list(early, late))
   expect_error(store$append(list(late)), "UNIQUE constraint")
 })
+
+test_that("indexed Event primary keys use the contract's NFC identity", {
+  n <- asNamespace("Neoantimon2")
+  composed <- "event-\u00e9"
+  decomposed <- "event-e\u0301"
+  expect_false(identical(composed, decomposed))
+  expect_identical(n$canonical_bytes(list(composed)), n$canonical_bytes(list(decomposed)))
+  store <- n$external_event_store()
+  on.exit(store$close(), add = TRUE)
+  store$enforce_primary()
+  first <- list(event_id = composed, sample_id = "sample")
+  store$append(list(first))
+  expect_error(store$append(list(list(event_id = decomposed, sample_id = "sample"))),
+    "UNIQUE constraint")
+  actual <- list()
+  store$visit_original(function(rows) actual <<- c(actual, rows))
+  expect_identical(actual, list(first))
+  expect_error(store$enforce_primary(), "after insertion")
+  expect_error(n$phase_write_projected(list(first, list(event_id = decomposed)), tempfile()),
+    "duplicate primary key")
+})

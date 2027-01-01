@@ -175,6 +175,29 @@ test_that("phase checkpoint projection preserves Event values, order and validat
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
 })
 
+test_that("indexed Phase reread rejects canonical duplicate Event keys", {
+  ns <- asNamespace("Neoantimon2")
+  input <- normalizePath(testthat::test_path("..", "fixtures", "phase", "source_a.vcf"))
+  p <- phase_event_test_project(input, "somatic_vcf", "source_a")
+  rows <- ns$phase_resolve_events(ns$event_import_project(p))
+  first <- rows[[1L]]
+  first$event_id <- "event-\u00e9"
+  second <- first
+  second$event_id <- "event-e\u0301"
+  expect_error(ns$validate_table(list(first, second), "events"), "duplicate primary key")
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  ns$atomic_json(list(first, second), path)
+  testthat::local_mocked_bindings(
+    phase_stage_path = function(project) path,
+    phase_stage_fingerprints = function(project) list(),
+    checkpoint_reusable = function(...) TRUE,
+    .package = "Neoantimon2")
+  store <- ns$external_event_store()
+  on.exit(store$close(), add = TRUE)
+  expect_error(ns$phase_read_indexed(p, store), "UNIQUE constraint")
+})
+
 test_that("source target validation indexes Events only for targeted evidence", {
   ns <- asNamespace("Neoantimon2")
   events <- list(list(event_id = "a", sample_id = "one"))
