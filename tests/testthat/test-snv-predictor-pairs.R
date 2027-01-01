@@ -82,3 +82,57 @@ test_that("indexed prediction records match typed legacy rows, including error o
   cat("damage", file = saved$store$path, append = TRUE)
   expect_error(n$predictor_read_run(root, saved$run_id, indexed = TRUE), "record store integrity")
 })
+
+test_that("WT planning pages preserve canonical bytes, native artifacts and all pair records", {
+  n <- asNamespace("Neoantimon2")
+  storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(storage)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = storage))
+  Sys.setenv(NEO_PREDICTION_STORAGE = "sqlite")
+  native <- predictor_test_candidate("mutant", "ACDEFGHIK")
+  native$origin_ids <- as.list(paste0("source-", seq_len(513L)))
+  origins <- lapply(seq_along(native$origin_ids), function(i)
+    list(origin_id = native$origin_ids[[i]], source_event_ids = list("snv"),
+      wt_peptide_sequence = if (i %% 2L) "ACDEYGHIK" else NULL,
+      peptide_phase_status = "resolved", germline_context_ids = list(),
+      wt_comparison_status = "COORDINATE_ALIGNED", normal_sequence_ref = "normal-é"))
+  by_id <- stats::setNames(origins, unlist(native$origin_ids))
+  request <- list(provider = "netmhcpan", task = "mhc1_presentation", options = list(snv_pairs = TRUE))
+  compare <- function(lookup, spool = NULL) n$predictor_prepare_request(request,
+    list(candidates = list(native), origins = lookup), "snv", predictor_test_capability("netmhcpan"),
+    pair_spool = spool)
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  reference <- compare(origins)
+  indexed <- compare(function(ids) by_id[ids], path)
+  iterator <- indexed$snv_pairs
+  expect_s3_class(iterator, "neo_snv_plan_spool")
+  expect_equal(n$snv_plan_count(iterator), 513L)
+  expect_gt(iterator$pages, 1L)
+  expect_true(iterator$page_rows <= 256L)
+  n$canonical_write(list(pairs = n$snv_plan_canonical(iterator)), canonical_file <- tempfile(), TRUE)
+  on.exit(unlink(canonical_file), add = TRUE)
+  expect_identical(readBin(canonical_file, "raw", n = file.size(canonical_file)),
+    charToRaw(n$infra_canonical_bytes(list(pairs = reference$snv_pairs))))
+  expect_identical(n$predictor_run_identity(indexed), n$predictor_run_identity(reference))
+  fp <- function(plan) n$predictor_fingerprints(list(), plan, request$options, peptide_artifact = "fixture")
+  expect_identical(fp(indexed), fp(reference))
+  expect_identical(indexed$batches, reference$batches)
+
+  allele <- names(indexed$batches)[[1L]]
+  raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+    paste(1, allele, "ACDEFGHIK .5 2 11 3"), paste(2, allele, "ACDEYGHIK .5 2 13 3"))), allele)
+  old <- n$predictor_run(reference, tempfile(), fixture_raw = raw)
+  root <- tempfile()
+  new <- n$predictor_run(indexed, root, fixture_raw = raw, indexed = TRUE)
+  expect_identical(n$prediction_materialize(new), old)
+  expect_identical(n$predictor_read_run(root, new$run_id), old)
+
+  empty_path <- tempfile()
+  on.exit(unlink(empty_path), add = TRUE)
+  empty <- n$snv_pair_plan(list(), list(), "snv", request$task, spool = empty_path)
+  expect_identical(n$infra_stream_hash(list(pairs = n$snv_plan_canonical(empty$pairs))),
+    n$infra_hash(list(pairs = list())))
+  iterator$count <- iterator$count + 1
+  expect_error(n$snv_plan_visit(iterator, function(pair) NULL), "plan count mismatch")
+})

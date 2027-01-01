@@ -140,9 +140,11 @@ For constrained memory, see [WGS memory and storage](docs/user/standard-workflow
 for streamed export annotations and Origin reports, the projected CLI reopen,
 the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
-for streamed run identity, physical NetMHCpan batches and retry. Large Native
-predictions save scores, statuses and WT comparisons in a typed checkpoint
-that CLI reporting and reopen read in pages. The standard CLI runs analysis,
+for streamed run identity, physical NetMHCpan batches and retry. Indexed
+Origin runs write the mutant/WT comparison plan as they generate it and read
+it in pages for identity and result assembly. Large Native predictions save
+scores, statuses and WT comparisons in a typed checkpoint that CLI reporting
+and reopen read in pages. The standard CLI runs analysis,
 interoperability export and report in consecutive R processes so each worker
 releases its heap before the next starts.
 Large reconstruction and translation stages write typed Contexts to indexed

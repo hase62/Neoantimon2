@@ -538,10 +538,21 @@ checkpoint. Report and independent `reopen` read those records in pages. The
 raw predictor files, query ordering and logical prediction identity stay the
 same. Existing prediction RDS files are readable. For a storage comparison
 in a fresh project, set `NEO_PREDICTION_STORAGE=legacy` or `sqlite`.
+With indexed Origins, the CLI and prediction retry write the mutant/WT
+comparison plan to a temporary SQLite file as they generate its rows. Run
+identity, checkpoint fingerprinting and pair-result assembly read the plan in
+the original Candidate/Origin order. The complete Origin association is
+saved with each pair; repeating a WT query across Origins requires only one
+query template. The temporary plan uses the R session's scratch space
+(`TMPDIR`) and is regenerated when required. Completed raw predictor batches
+retain their existing reuse checks. Use `NEO_PREDICTION_PLAN_STORAGE=legacy`
+or `sqlite` to compare the two plan paths in independent projects.
+
 The public R API can materialize all prediction records on request. An
-individual record, the query plan, and parts of CLI coverage and report joins
-can require memory proportional to the run size. The MHCflurry adapter still
-reads the complete CSV for each logical batch.
+individual record, the Candidate and unique-query inventory, their reverse
+mapping, and parts of CLI coverage and report joins can require memory
+proportional to the run size. The MHCflurry adapter still reads the complete
+CSV for each logical batch.
 
 The standard CLI runs scientific analysis, interoperability export and
 reporting in three consecutive R processes. Each worker releases its heap

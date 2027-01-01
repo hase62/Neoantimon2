@@ -78,8 +78,12 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     receipt <- file.path(retry_dir, "attempt.json")
     source_root <- if (is.null(from)) predictor_artifact_root(project) else
       file.path(project$path, relative_root(from))
+    pair_spools <- character()
+    on.exit(unlink(pair_spools), add = TRUE)
     pending <- lapply(requests, function(request) {
-      prepared <- predictor_prepare_request(request, inputs, events)
+      spool <- if (isTRUE(request$options$snv_pairs)) snv_plan_spool(origins)
+      pair_spools <<- c(pair_spools, spool)
+      prepared <- predictor_prepare_request(request, inputs, events, pair_spool = spool)
       options <- request$options
       if (!is.null(from)) options$retry_token <- from
       old_id <- predictor_run_identity(prepared, options)

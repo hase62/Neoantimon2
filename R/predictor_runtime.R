@@ -21,7 +21,7 @@ predictor_run_identity <- function(prepared, options = list()) {
     executable_checksum=cap$executable_checksum, availability=cap$availability_status,
     adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(), options=options)
-  if (!is.null(prepared$snv_pairs)) identity$snv_pairs <- prepared$snv_pairs
+  if (!is.null(prepared$snv_pairs)) identity$snv_pairs <- snv_plan_canonical(prepared$snv_pairs)
   paste0("predictor-run-", infra_stream_hash(identity))
 }
 
@@ -78,7 +78,7 @@ predictor_fingerprints <- function(project, prepared, options,
                                    peptide_artifact = peptide_stage_output(project)) checkpoint_fingerprints(
   inputs=c(list(peptide_artifact=peptide_artifact,
     candidates=canonical_projection(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
-    if (!is.null(prepared$snv_pairs)) list(snv_pairs=prepared$snv_pairs)),
+    if (!is.null(prepared$snv_pairs)) list(snv_pairs=snv_plan_canonical(prepared$snv_pairs))),
   config=list(provider=prepared$provider, task=prepared$task, options=options,
     adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version()),
@@ -335,11 +335,15 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
 
 predictor_prepare_request <- function(request, peptide_result, events,
     cap = predictor_capability(request$provider, request$executable, request$model_path),
-    progress = function(stage, code, detail = list()) force(code)) {
+    progress = function(stage, code, detail = list()) force(code), pair_spool = NULL, pair_tick = NULL) {
   candidates <- peptide_result$candidates
   plan <- if (isTRUE(request$options$snv_pairs))
-    progress("prediction_snv_pair_plan", snv_pair_plan(candidates, peptide_result$origins, events, request$task),
-      function(x) list(pairs = length(x$pairs), wild_type_queries = length(x$queries)))
+    progress("prediction_snv_pair_plan",
+      snv_pair_plan(candidates, peptide_result$origins, events, request$task, spool = pair_spool,
+        tick = pair_tick),
+      function(x) c(list(pairs = snv_plan_count(x$pairs), wild_type_queries = length(x$queries)),
+        if (inherits(x$pairs, "neo_snv_plan_spool")) list(storage = "sqlite", written_pages = x$pairs$pages,
+          max_buffer_bytes = x$pairs$max_buffer_bytes, spool_bytes = file.size(x$pairs$path))))
   prepared <- progress("prediction_prepare_queries",
     predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap),
     function(x) list(provider = x$provider, task = x$task, candidate_requests = length(x$candidates),
@@ -371,7 +375,11 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
   capabilities <- new.env(hash = TRUE, parent = emptyenv())
   peptide_artifact <- progress("prediction_peptide_artifact_checksum", peptide_stage_output(project))
   out <- list()
+  pair_spool <- NULL
+  on.exit(if (length(pair_spool)) unlink(pair_spool), add = TRUE)
   for (request in policy) {
+    if (length(pair_spool)) unlink(pair_spool)
+    pair_spool <- if (isTRUE(request$options$snv_pairs)) snv_plan_spool(peptide_result$origins)
     key <- infra_hash(list(provider = request$provider, executable = request$executable,
       model_path = request$model_path))
     cap <- capabilities[[key]]
@@ -381,7 +389,8 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
         list(provider = request$provider))
       capabilities[[key]] <- cap
     }
-    prepared <- predictor_prepare_request(request, peptide_result, events, cap, progress)
+    prepared <- predictor_prepare_request(request, peptide_result, events, cap, progress, pair_spool,
+      if (!is.null(path)) run_progress_tick(project, "prediction_snv_pair_plan"))
     options <- request$options
     run_id <- progress("prediction_run_identity", predictor_run_identity(prepared,options))
     step <- paste0("prediction_",sub("^predictor-run-","",run_id))

@@ -3,17 +3,22 @@ canonical_projection <- function(records, project) {
   structure(list(records = records, project = project), class = "neo_canonical_projection")
 }
 
+canonical_array_stream <- function(visit) {
+  structure(list(visit = visit), class = "neo_canonical_array_stream")
+}
+
 canonical_write <- function(x, path, infra = FALSE) {
   encode <- if (infra) infra_canonical_bytes else canonical_bytes
 
   write_value <- function(value, out, root = FALSE) {
     projected <- inherits(value, "neo_canonical_projection")
-    if (!projected && (!is.list(value) ||
+    streamed <- inherits(value, "neo_canonical_array_stream")
+    if (!projected && !streamed && (!is.list(value) ||
         (!root && utils::object.size(value) < 256 * 1024))) {
       writeBin(charToRaw(encode(value)), out)
       return(invisible(NULL))
     }
-    records <- if (projected) value$records else value
+    records <- if (projected) value$records else if (!streamed) value
     keys <- if (!is.null(names(records))) canonical_object_keys(names(records))
     order <- if (is.null(keys)) seq_along(records) else keys$order
     tag <- if (is.null(keys)) "A" else "O"
@@ -41,15 +46,17 @@ canonical_write <- function(x, path, infra = FALSE) {
         bytes <<- bytes + size
       }
     }
-    for (i in order) {
-      if (!is.null(keys)) append(encode(keys$names[[i]]))
-      record <- records[[i]]
-      if (projected) record <- value$project(record)
-      if (inherits(record, "neo_canonical_projection") ||
+    append_record <- function(record) {
+      if (inherits(record, c("neo_canonical_projection", "neo_canonical_array_stream")) ||
           (is.list(record) && utils::object.size(record) >= 256 * 1024)) {
         flush_buffer()
         write_value(record, payload)
       } else append(encode(record))
+    }
+    if (streamed) value$visit(append_record) else for (i in order) {
+      if (!is.null(keys)) append(encode(keys$names[[i]]))
+      record <- records[[i]]
+      append_record(if (projected) value$project(record) else record)
     }
     flush_buffer()
     flush(payload)

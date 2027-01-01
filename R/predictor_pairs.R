@@ -16,14 +16,21 @@ predictor_somatic_snv_ids <- function(events) {
   vapply(events[snvs], `[[`, "", "event_id")
 }
 
-snv_pair_plan <- function(candidates, origins, events, task) {
+snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick = NULL) {
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
   candidates <- Filter(function(c) c$hla_class == class, candidates)
   by_origin <- if (!is.function(origins)) external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
   snv_ids <- if (is.character(events)) events else predictor_somatic_snv_ids(events)
   is_snv <- external_value_index(snv_ids, rep(list(TRUE), length(snv_ids)))
   query_templates <- new.env(hash = TRUE, parent = emptyenv())
+  query_order <- list()
   pairs <- list()
+  emitted <- 0
+  if (!is.null(spool)) {
+    writer <- snv_plan_writer(spool, wgs_memory_budget())
+    on.exit(writer$close())
+    put <- writer$put
+  } else put <- function(pair) pairs[[length(pairs) + 1L]] <<- pair
   append_pair <- function(candidate, oid, origin) {
     ids <- unlist(origin$phase_causal_event_ids)
     if (!length(ids)) ids <- unlist(origin$source_event_ids)
@@ -43,10 +50,12 @@ snv_pair_plan <- function(candidates, origins, events, task) {
     if (is.null(reason)) {
       query_id <- paste0("snv-wt:", infra_hash(list(context = candidate$analysis_context,
         sample = candidate$sample_id, sequence = wt, hla = candidate$mhc_key)))
-      if (is.null(query_templates[[query_id]]))
+      if (is.null(query_templates[[query_id]])) {
         query_templates[[query_id]] <- predictor_comparison_query(candidate, wt, query_id, character())
+        if (!is.null(spool)) query_order[[length(query_order) + 1L]] <<- query_id
+      }
     }
-    pairs[[length(pairs) + 1L]] <<- list(candidate_id = candidate$candidate_id,
+    put(list(candidate_id = candidate$candidate_id,
       origin_id = oid, sample_id = candidate$sample_id, mhc_key = candidate$mhc_key,
       somatic_event_ids = as.list(ids), mutant_sequence = mutant,
       wild_type_sequence = wt, wild_type_query_id = query_id,
@@ -54,13 +63,15 @@ snv_pair_plan <- function(candidates, origins, events, task) {
         "PATIENT_NORMAL_RECONSTRUCTION" else "REFERENCE_BASED_NORMAL",
       wild_type_source = origin$normal_sequence_ref,
       germline_context_ids = origin$germline_context_ids,
-      wild_type_mapping = origin$wt_comparison_status, reason = reason)
+      wild_type_mapping = origin$wt_comparison_status, reason = reason))
+    emitted <<- emitted + 1
+    if (!is.null(tick) && emitted %% 128L == 0L) tick(emitted, list(pairs = emitted))
   }
   if (is.function(origins)) {
     for (start in seq_len(ceiling(length(candidates) / 64L))) {
       first <- (start - 1L) * 64L + 1L
       candidates_page <- candidates[seq.int(first, min(first + 63L, length(candidates)))]
-      ids <- lapply(candidates_page, function(candidate) unlist(candidate$origin_ids, use.names = FALSE))
+      ids <- lapply(candidates_page, `[[`, "origin_ids")
       small <- sum(lengths(ids)) <= 256L
       if (small) found <- origins(unique(unlist(ids, use.names = FALSE)))
       for (i in seq_along(candidates_page)) {
@@ -68,7 +79,7 @@ snv_pair_plan <- function(candidates, origins, events, task) {
           for (oid in ids[[i]]) append_pair(candidates_page[[i]], oid, found[[oid]])
         } else if (length(ids[[i]])) {
           for (j in seq.int(1L, length(ids[[i]]), by = 256L)) {
-            part <- ids[[i]][seq.int(j, min(j + 255L, length(ids[[i]])))]
+            part <- unlist(ids[[i]][seq.int(j, min(j + 255L, length(ids[[i]])))], use.names = FALSE)
             found <- origins(part)
             for (oid in part) append_pair(candidates_page[[i]], oid, found[[oid]])
           }
@@ -78,6 +89,13 @@ snv_pair_plan <- function(candidates, origins, events, task) {
   } else for (candidate in candidates)
     for (oid in unlist(candidate$origin_ids, use.names = FALSE))
       append_pair(candidate, oid, by_origin[[oid]])
+  if (!is.null(spool)) {
+    # WT query templates are private to the adapter. Their Origin link is
+    # recorded on every pair, not repeated on the temporary score rows used
+    # to compare the pair. Those score rows are never published.
+    queries <- lapply(query_order, function(id) query_templates[[id]])
+    return(list(pairs = writer$finish(), queries = queries))
+  }
   valid <- Filter(function(pair) !is.null(pair$wild_type_query_id), pairs)
   query_ids <- vapply(valid, `[[`, "", "wild_type_query_id")
   groups <- split(vapply(valid, `[[`, "", "origin_id"), factor(query_ids, levels = unique(query_ids)))
@@ -91,9 +109,18 @@ snv_pair_plan <- function(candidates, origins, events, task) {
 
 snv_pair_evidence <- function(pairs, result, get = NULL, put = NULL) {
   if (is.null(get)) {
-    comparable <- which(vapply(pairs, function(p) is.null(p$reason), TRUE))
-    requested <- unique(c(vapply(pairs[comparable], `[[`, "", "candidate_id"),
-      vapply(pairs[comparable], `[[`, "", "wild_type_query_id")))
+    if (inherits(pairs, "neo_snv_plan_spool")) {
+      query_ids <- new.env(hash = TRUE, parent = emptyenv())
+      snv_plan_visit(pairs, function(pair) if (is.null(pair$reason)) {
+        query_ids[[pair$candidate_id]] <- TRUE
+        query_ids[[pair$wild_type_query_id]] <- TRUE
+      })
+      requested <- ls(query_ids, all.names = TRUE, sorted = FALSE)
+    } else {
+      comparable <- which(vapply(pairs, function(p) is.null(p$reason), TRUE))
+      requested <- unique(c(vapply(pairs[comparable], `[[`, "", "candidate_id"),
+        vapply(pairs[comparable], `[[`, "", "wild_type_query_id")))
+    }
     index <- function(rows) {
       if (!length(requested)) return(new.env(parent = emptyenv()))
       keys <- vapply(rows, function(row) {
@@ -159,7 +186,16 @@ snv_pair_evidence <- function(pairs, result, get = NULL, put = NULL) {
     }
     pair
   }
-  if (is.null(put)) return(lapply(pairs, compare))
-  for (pair in pairs) put("snv_pairs", compare(pair))
-  invisible(NULL)
+  if (!is.null(put)) {
+    snv_plan_visit(pairs, function(pair) put("snv_pairs", compare(pair)))
+    return(invisible(NULL))
+  }
+  if (!inherits(pairs, "neo_snv_plan_spool")) return(lapply(pairs, compare))
+  rows <- vector("list", snv_plan_count(pairs))
+  i <- 0
+  snv_plan_visit(pairs, function(pair) {
+    i <<- i + 1
+    rows[[i]] <<- compare(pair)
+  })
+  rows
 }

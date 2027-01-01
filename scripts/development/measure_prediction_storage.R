@@ -104,7 +104,8 @@ events <- ns$predictor_somatic_snv_ids(ns$json_read_records(ns$phase_stage_path(
 requests <- Filter(function(request) request$provider == args[[3L]], ns$predictor_policy(project$config$predictors))
 if (length(requests) != 1L) stop("Expected one declared request for this provider")
 request <- requests[[1L]]
-prepared <- ns$predictor_prepare_request(request, input, events, progress = progress)
+pair_spool <- if (isTRUE(request$options$snv_pairs)) ns$snv_plan_spool(input$origins)
+prepared <- ns$predictor_prepare_request(request, input, events, progress = progress, pair_spool = pair_spool)
 rm(input, events)
 DBI::dbDisconnect(db)
 run <- ns$predictor_run(prepared, file.path(root, "predictions"), request$options,
