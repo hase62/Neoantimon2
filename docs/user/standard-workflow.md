@@ -505,9 +505,18 @@ DBI and RSQLite are installed by the workflow bootstrap. The reader
 continues to support monolithic and version 1 partitioned Peptide RDS.
 Source exact-self lookup, WT planning and input Evidence look up linked
 Origins or sequences by ID, and the export writer can visit annotation
-pages. Some operations still expand all Candidates, all WT plans or all
-runtime Origins. The full R result object also requires memory for the
-returned records.
+pages. Before committing the runtime snapshot, validation visits indexed
+Origin pages and checks Candidate membership against each indexed peptide
+group. The snapshot writer emits those Origins in the existing JSON layout.
+Report recovery uses the same path when verified checkpoints can reconstruct
+a missing snapshot. Large CLI reports spool projected candidate, peptide and
+link rows to the report staging directory and write them in report order.
+This adds temporary disk I/O.
+
+Run still reads the committed snapshot for downstream joins. Report and
+export keep complete Origin and linkage indexes, and prediction planning
+still keeps all Candidates and WT plans. The full R result object requires
+memory for the returned records.
 
 With neither detected nor specified memory, the planning default is
 8192 MiB. Set memory limits in the scheduler or container runtime.

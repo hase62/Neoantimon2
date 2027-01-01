@@ -49,6 +49,21 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
       vapply(p$provenance_occurrences, `[[`, "", "reconstruction_id")), method = "radix")))
   }
 
+  # The pipeline can check the same typed relations and publish its JSON
+  # without loading the complete Origin table into R.
+  snapshot$peptide_origins <- store
+  snapshot$neoantigen_results <- actual$candidates
+  contract <- Neoantimon2:::runtime_contract(snapshot)
+  expect_true(Neoantimon2:::validate_snapshot(snapshot, contract))
+  Neoantimon2:::write_runtime_snapshot(project, snapshot)
+  legacy <- snapshot
+  legacy$peptide_origins <- actual$origins
+  emitted <- jsonlite::read_json(Neoantimon2:::runtime_snapshot_path(project))
+  expect_identical(emitted, jsonlite::fromJSON(Neoantimon2:::json_pretty_legacy(legacy), simplifyVector = FALSE))
+  lost <- snapshot
+  lost$neoantigen_results[[1L]]$origin_ids <- list()
+  expect_error(Neoantimon2:::validate_snapshot(lost, contract), "All origins must be preserved")
+
   cat("damaged", file = store$path, append = TRUE)
   expect_error(Neoantimon2:::peptide_open_artifact(target, path, outputs), "checksum|integrity")
 })

@@ -126,7 +126,7 @@ peptide_read <- function(project, fields = NULL, manifest = read_manifest(projec
     checkpoint[[1L]]$output_records, fields)
 }
 
-peptide_runtime_store <- function(project, manifest = read_manifest(project$path)) {
+peptide_runtime_store <- function(project, manifest = read_manifest(project$path), fields = NULL) {
   checkpoint <- Filter(function(x) identical(x$step_id, "peptide_candidates"), manifest$checkpoints)
   if (length(checkpoint) != 1L || checkpoint[[1L]]$status != "COMPLETED")
     stop("Peptide candidate checkpoint integrity failure")
@@ -134,7 +134,7 @@ peptide_runtime_store <- function(project, manifest = read_manifest(project$path
   relative <- "intermediate/peptide_candidates.rds"
   store <- peptide_open_artifact(project$path, relative, records)
   if (inherits(store, "neo_peptide_store")) store else
-    peptide_read_artifact(project$path, relative, records, opened = store)
+    peptide_read_artifact(project$path, relative, records, fields, opened = store)
 }
 
 peptide_open_artifact <- function(root, relative, records) {

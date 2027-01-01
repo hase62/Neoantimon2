@@ -486,7 +486,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   }
   evrows <- report_rows(evidence)
   ei <- external_value_index(vapply(evrows, `[[`, "", "candidate_id"), evrows)
-  candidate_rows <- lapply(candidates,function(c) {
+  candidate_row <- function(c) {
     r<-c;n<-ni[[c$candidate_id]];e<-ei[[c$candidate_id]]
     r$peptide_unit_id<-report_peptide_ref(c$sample_id,c$peptide_sequence)
     r$native_grade<-n$final_grade;r$native_rank<-n$rank_within_sample_class;r$native_rank_status<-n$rank_status
@@ -499,15 +499,26 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
     rd<-attr(evidence,"reference")$data
     r$experimental_reference_id<-rd$id;r$experimental_reference_version<-rd$version;r$experimental_reference_provenance<-rd$provenance
     with_raw(r,c)
-  })
-  ci <- external_value_index(cids, candidate_rows)
+  }
+  prediction_metadata_fields <- c("native_grade", "native_rank", "native_rank_status",
+    "native_policy_version", "evidence_category", "evidence_status", "B_subtypes",
+    "A_experimental_status", "B1_experimental_status", "B2_experimental_status",
+    "experimental_reference_id", "experimental_reference_version", "reference_endpoint",
+    "reference_assay")
+  prediction_candidate_fields <- c("sample_id", "peptide_sequence", "mhc_key", "hla_class",
+    "peptide_unit_id", "origin_ids", prediction_metadata_fields)
+  candidate_rows <- if (is.null(emit_rows)) lapply(candidates, candidate_row)
+  ci <- external_value_index(cids, if (is.null(emit_rows)) candidate_rows else
+    lapply(candidates, function(c) {
+      row <- candidate_row(c)
+      row[intersect(prediction_candidate_fields, names(row))]
+    }))
   prediction_row <- function(p, i) {
     c<-ci[[p$candidate_id]]
     p$prediction_record_id<-paste0("report-prediction:",report_hash(list(index=i,record=p)))
     p$sample_id<-c$sample_id;p$peptide_sequence<-c$peptide_sequence;p$peptide_length<-nchar(c$peptide_sequence)
     p$mhc_key<-c$mhc_key;p$hla_class<-c$hla_class;p$peptide_unit_id<-c$peptide_unit_id;p$origin_ids<-c$origin_ids
-    for(f in c("native_grade","native_rank","native_rank_status","native_policy_version","evidence_category","evidence_status",
-      "B_subtypes","A_experimental_status","B1_experimental_status","B2_experimental_status","experimental_reference_id","experimental_reference_version","reference_endpoint","reference_assay"))p[f]<-c[f]
+    for (f in prediction_metadata_fields) p[f] <- c[f]
     with_raw(p,p$source_record)
   }
   if (!stream_predictions) predictions <- lapply(seq_along(predictions), function(i)
@@ -552,7 +563,8 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   candidate_groups <- split(candidates, keys)
   peptide_candidates <- external_value_index(names(candidate_groups), candidate_groups)
   peptide_origins <- external_value_index(names(groups), groups)
-  peptide_rows<-lapply(c(names(groups), setdiff(unique(keys), names(groups))),function(key) {
+  peptide_keys <- c(names(groups), setdiff(unique(keys), names(groups)))
+  peptide_row <- function(key) {
     oo <- peptide_origins[[key]]
     cs <- peptide_candidates[[key]]
     first <- if (length(oo)) oo[[1L]] else cs[[1L]]
@@ -580,7 +592,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       } else if(nrow(y))r$planning_status<-"ASSAY_UNIT_PLAN_SEE_UNCHANGED_YIELD_TABLES"
     }
     r
-  })
+  }
   prediction_index <- if (!is.null(yield_plan)) report_index(predictions, "candidate_id")
   prediction_links<-list()
   if(!is.null(yield_plan)) for(p in report_rows(yield_plan$pair_evidence)) {
@@ -603,17 +615,19 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   }
   tables <- list()
   add_table <- function(name, frame) tables[[name]] <<- emit_table(name, frame)
-  add_event_table <- function(name, project_row, required) {
-    if (is.null(emit_rows)) add_table(name, report_frame(lapply(catalog$events, project_row), required))
+  add_row_table <- function(name, rows, required, project_row = identity) {
+    if (is.null(emit_rows)) add_table(name, report_frame(lapply(rows, project_row), required))
     else tables[[name]] <<- emit_rows(name, function(emit) {
-      for (event in catalog$events) emit(project_row(event))
+      for (row in rows) emit(project_row(row))
     }, required)
   }
-  add_event_table("events", event_row, c("event_ref", "event_domain", "event_id", "sample_id"))
-  add_event_table("event_summary", event_summary, c("event_ref", "event_id", "n_pmhc_candidates"))
-  add_table("event_best_by_channel", report_frame(best, c("event_ref","event_id","scope_id","source","status","best_candidate_id")))
-  add_table("peptide_summary", report_frame(peptide_rows, c("peptide_unit_id","sample_id","peptide_sequence")))
-  add_table("pmhc_candidates", report_frame(candidate_rows, c("candidate_id","sample_id","peptide_sequence","mhc_key")))
+  add_row_table("events", catalog$events, c("event_ref", "event_domain", "event_id", "sample_id"), event_row)
+  add_row_table("event_summary", catalog$events, c("event_ref", "event_id", "n_pmhc_candidates"), event_summary)
+  add_row_table("event_best_by_channel", best, c("event_ref","event_id","scope_id","source","status","best_candidate_id"))
+  add_row_table("peptide_summary", peptide_keys, c("peptide_unit_id","sample_id","peptide_sequence"), peptide_row)
+  required_candidates <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key")
+  if (is.null(emit_rows)) add_table("pmhc_candidates", report_frame(candidate_rows, required_candidates))
+  else add_row_table("pmhc_candidates", candidates, required_candidates, candidate_row)
   required_predictions <- c("prediction_record_id", "candidate_id", "source", "analysis_id",
     "raw_score", "prediction_status")
   if (!stream_predictions) add_table("pmhc_predictions", report_frame(predictions, required_predictions))
@@ -627,10 +641,11 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   required_origins <- c("origin_id", "sample_id", "peptide_sequence")
   if (is.null(emit_origins)) add_table("origins", report_frame(lapply(origins, origin_row), required_origins))
   else tables$origins <- emit_origins(origins, origin_row, required_origins)
-  add_table("candidate_origin_links", report_frame(graph$links, c("candidate_id","origin_id","sample_id")))
-  add_table("origin_event_links", report_frame(event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source")))
-  add_table("candidate_peptide_links", report_frame(lapply(candidates,function(c)list(candidate_id=c$candidate_id,sample_id=c$sample_id,
-    peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence))), c("candidate_id","sample_id","peptide_unit_id")))
+  add_row_table("candidate_origin_links", graph$links, c("candidate_id","origin_id","sample_id"))
+  add_row_table("origin_event_links", event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source"))
+  add_row_table("candidate_peptide_links", candidates, c("candidate_id","sample_id","peptide_unit_id"),
+    function(c) list(candidate_id=c$candidate_id,sample_id=c$sample_id,
+      peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence)))
   if (evidence_is_index(raw_evidence) && !is.null(emit_evidence)) {
     tables$molecular_event_evidence <- emit_evidence(raw_evidence)
   } else {

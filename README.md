@@ -142,7 +142,10 @@ the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
 for streamed run identity, physical NetMHCpan batches and retry.
 Large Peptide jobs write Origins, their occurrences and Candidate records to an
-indexed checkpoint as they are generated. The [WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
+indexed checkpoint as they are generated. The pipeline validates and writes
+the indexed Origins to the runtime snapshot in pages. Large CLI reports
+also spool projected candidate, peptide and link rows. The
+[WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
 describes storage compatibility and the remaining whole-result operations.
 The [SHIROKANE synthetic WGS acceptance](docs/user/shirokane-wgs-acceptance.md)
 runs the fixed full-scale test in a native AGE job before real-data reacceptance.

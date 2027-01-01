@@ -13,7 +13,7 @@ peptide_store_rows <- function(db, table, key, visit, batch, columns = "*",
     if (!n) break
     cursor <- list(page[[key]][[n]])
     count <- count + n
-    if (isTRUE(visit(page))) break
+    if (isTRUE(visit(page)) || n < batch) break
   }
   count
 }
@@ -57,6 +57,23 @@ peptide_store_visit <- function(store, field, visit) {
   info <- peptide_store_field(field)
   with_peptide_store(store, function(db) peptide_store_rows(db, info$table, info$key,
     function(page) visit(peptide_store_page(db, field, page)), store$index$batch, info$columns))
+}
+
+# The indexed identity and grouping keys are also part of the typed payload.
+# Verify their correspondence before using the index to prove relationships.
+peptide_store_origins <- function(store, db, visit, group = NULL) {
+  whole <- is.null(group)
+  count <- peptide_store_rows(db, "origins", "id", function(page) {
+    rows <- peptide_store_decode(page$origin)
+    if (!identical(vapply(rows, `[[`, "", "origin_id"), page$id) ||
+        !identical(vapply(rows, `[[`, "", "sample_peptide_id"), page$grp))
+      stop("Peptide Origin index identity mismatch")
+    visit(rows)
+    FALSE
+  }, store$index$batch, "id, grp, origin", if (whole) "1" else "grp = ?",
+  if (whole) list() else list(group))
+  if (whole && count != store$index$counts[["origins"]]) stop("Peptide Origin count mismatch")
+  invisible(count)
 }
 
 peptide_store_read <- function(store, fields = NULL) {

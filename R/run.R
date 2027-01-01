@@ -130,7 +130,7 @@ default_runtime_adapter <- function(project) {
       m
     })
     snapshot$run_manifest <- read_manifest(project$path)$run_manifest
-    snapshot$peptide_origins <- if (indexed) peptide_store_read(core_peptide, "origins")$origins else peptide$origins
+    snapshot$peptide_origins <- if (indexed) core_peptide else peptide$origins
     snapshot$neoantigen_results <- peptide$candidates
   }
   else if (length(project$inputs)) stop("Fixture inputs require an injected internal adapter", call. = FALSE)
@@ -156,6 +156,21 @@ runtime_output_record <- function(project) {
   list(path = "intermediate/t004_runtime_snapshot.json",
        checksum = list(algorithm = "sha256", scope = "file",
                        value = digest::digest(file = path, algo = "sha256", serialize = FALSE)))
+}
+
+write_runtime_snapshot <- function(project, value) {
+  store <- value$peptide_origins
+  fragments <- NULL
+  if (inherits(store, "neo_peptide_store")) {
+    value$peptide_origins <- list()
+    if (store$index$counts[["origins"]] > 0) {
+      fragments <- list(peptide_origins = function(emit, encode, leaf_bytes) {
+        json_write_array_batches(function(accept) with_peptide_store(store, function(db)
+          peptide_store_origins(store, db, accept)), emit, encode, leaf_bytes)
+      })
+    }
+  }
+  atomic_json(value, runtime_snapshot_path(project), fast = TRUE, fragments = fragments)
 }
 
 validate_runtime_manifest <- function(snapshot, project, manifest = read_manifest(project$path)) {
@@ -328,7 +343,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
           validate_runtime_manifest(snapshot, project)
         })
         run_progress_stage(project, "result_serialization",
-          atomic_json(snapshot, runtime_snapshot_path(project), fast = TRUE))
+          write_runtime_snapshot(project, snapshot))
         rm(snapshot)
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
