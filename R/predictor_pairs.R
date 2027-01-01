@@ -88,7 +88,7 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
           }
           next
         }
-        expected <- candidate$n_origins
+        expected <- predictor_candidate_link_count(candidate)
         if (!is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
             expected < 0 || expected != floor(expected) || length(candidate$origin_ids))
           stop("Invalid linked Candidate inventory")

@@ -1053,6 +1053,23 @@ test_that("staged Source generation preserves complete typed results", {
     expect_equal(plan$query_store$linked_candidates, length(expected$candidates))
     expect_identical(ns$predictor_run_identity(plan), ns$predictor_run_identity(old_plan))
     expect_identical(ns$predictor_run(plan, tempfile(), fixture_raw = raw), reference)
+    core <- expected$candidates[[1L]]
+    core$n_origins <- 1L
+    core$origin_ids <- core$origin_ids[1L]
+    merged <- list()
+    ns$predictor_merge_candidate_pages(function(visit) visit(list(core)), expected$candidates)(
+      function(rows) merged <<- c(merged, rows))
+    baseline <- ns$predictor_prepare(merged, request$provider, request$task, cap)
+    ns$predictor_candidate_union(list(core), provider$candidates, provider$candidate_links,
+      function(union) {
+        union_path <- tempfile(fileext = ".sqlite")
+        on.exit(unlink(union_path), add = TRUE)
+        joined <- ns$predictor_prepare_disk(union$candidates, request$provider, request$task,
+          cap, union_path, candidate_links = union$candidate_links)
+        expect_identical(ns$predictor_run_identity(joined), ns$predictor_run_identity(baseline))
+        expect_identical(ns$predictor_run(joined, tempfile(), fixture_raw = raw, indexed = TRUE) |>
+          ns$prediction_materialize(), ns$predictor_run(baseline, tempfile(), fixture_raw = raw))
+      })
   })
   expect_error(ns$source_extension_stage_internal(p, directory), "already exists")
 })

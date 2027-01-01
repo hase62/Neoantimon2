@@ -207,8 +207,9 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
   sorted_candidate <- native; sorted_candidate$origin_ids <- as.list(sorted_ids)
   linked <- native
   linked$origin_ids <- list()
-  linked$n_origins <- length(sorted_ids)
+  linked$n_origins <- 1L
   attr(linked, "neo_linked_origins") <- TRUE
+  attr(linked, "neo_link_count") <- length(sorted_ids)
   page_sizes <- integer()
   links <- function(candidate, visit) {
     stopifnot(identical(candidate$candidate_id, native$candidate_id))

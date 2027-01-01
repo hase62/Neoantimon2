@@ -218,7 +218,7 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
           # runtime instead transfers these links directly between stores.
           ids <- list()
           reader$links(candidate$candidate_id, function(page) ids <<- c(ids, as.list(page)))
-          if (length(ids) != candidate$n_origins) stop("Prediction Candidate link count mismatch")
+          if (length(ids) != predictor_candidate_link_count(candidate)) stop("Prediction Candidate link count mismatch")
           candidate$origin_ids <- ids
           linked <- FALSE
         }
@@ -258,7 +258,7 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
             raw_row_index=as.integer(row_number), predictor_column=column,
             adapter_version=predictor_adapter_version(),
             evidence_schema_version=predictor_evidence_schema_version())
-          if (linked) put("evidence", evidence, link_source = list(count = candidate$n_origins,
+          if (linked) put("evidence", evidence, link_source = list(count = predictor_candidate_link_count(candidate),
             visit = function(accept) reader$links(candidate$candidate_id, accept))) else
             put("evidence", evidence)
         }
