@@ -13,6 +13,11 @@ empty_runtime_snapshot <- function(project) {
 
 prediction_inputs <- function(peptide, extension, long_read) {
   prediction_input <- peptide
+  if (is.function(peptide$candidates)) {
+    prediction_input$candidates <- predictor_merge_candidate_pages(peptide$candidates,
+      c(extension$candidates, long_read$candidates))
+    return(prediction_input)
+  }
   candidates <- c(peptide$candidates, extension$candidates, long_read$candidates)
   if (length(candidates) > length(peptide$candidates)) {
     ids <- vapply(candidates, `[[`, "", "candidate_id")
@@ -84,6 +89,7 @@ default_runtime_adapter <- function(project) {
       peptide$self_matches <- NULL
       rm(core_peptide)
     }
+    index_queries <- indexed && !isTRUE(project$config$patient_snp_self) && predictor_query_indexed(TRUE)
     prediction_input <- local({
       extension <- run_progress_stage(project, "source_extension",
         source_stage_run(project, snapshot$events, prior_self, reference(TRUE)))
@@ -95,8 +101,11 @@ default_runtime_adapter <- function(project) {
       }
       long_read <- run_progress_stage(project, "long_read",
         long_read_stage_run(project, long_prior, reference(TRUE)))
-      if (indexed) peptide$candidates <<- peptide_store_read(core_peptide, "candidates")$candidates
-      prediction_input <- prediction_inputs(peptide[c("candidates", "origins")], extension, long_read)
+      if (indexed && !index_queries)
+        peptide$candidates <<- peptide_store_read(core_peptide, "candidates")$candidates
+      candidates <- if (index_queries) predictor_peptide_candidate_pages(core_peptide) else peptide$candidates
+      prediction_input <- prediction_inputs(list(candidates = candidates, origins = peptide$origins),
+        extension, long_read)
       if (isTRUE(project$config$patient_snp_self))
         run_progress_stage(project, "patient_snp_self",
           patient_snp_self_run(project, prediction_input$candidates))
@@ -122,6 +131,8 @@ default_runtime_adapter <- function(project) {
     rm(prediction_input, prediction_events)
     if (separate_events) snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
       phase_read_checkpoint(project))
+    if (index_queries) peptide$candidates <- run_progress_stage(project, "postprediction_candidates",
+      peptide_store_read(core_peptide, "candidates")$candidates)
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
     if (!is.null(somatic)) somatic_priority_stage_run(project, snapshot$events, peptide, somatic)

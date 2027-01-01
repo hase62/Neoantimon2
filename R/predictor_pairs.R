@@ -16,9 +16,10 @@ predictor_somatic_snv_ids <- function(events) {
   vapply(events[snvs], `[[`, "", "event_id")
 }
 
-snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick = NULL) {
+snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick = NULL,
+                          stream_queries = FALSE) {
+  if (stream_queries && is.null(spool)) stop("Indexed WT queries require a comparison spool")
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
-  candidates <- Filter(function(c) c$hla_class == class, candidates)
   by_origin <- if (!is.function(origins)) external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
   snv_ids <- if (is.character(events)) events else predictor_somatic_snv_ids(events)
   is_snv <- external_value_index(snv_ids, rep(list(TRUE), length(snv_ids)))
@@ -27,7 +28,7 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
   pairs <- list()
   emitted <- 0
   if (!is.null(spool)) {
-    writer <- snv_plan_writer(spool, wgs_memory_budget())
+    writer <- snv_plan_writer(spool, wgs_memory_budget(), stream_queries)
     on.exit(writer$close())
     put <- writer$put
   } else put <- function(pair) pairs[[length(pairs) + 1L]] <<- pair
@@ -50,7 +51,9 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
     if (is.null(reason)) {
       query_id <- paste0("snv-wt:", infra_hash(list(context = candidate$analysis_context,
         sample = candidate$sample_id, sequence = wt, hla = candidate$mhc_key)))
-      if (is.null(query_templates[[query_id]])) {
+      if (stream_queries) {
+        writer$add_query(query_id, predictor_comparison_query(candidate, wt, query_id, character()))
+      } else if (is.null(query_templates[[query_id]])) {
         query_templates[[query_id]] <- predictor_comparison_query(candidate, wt, query_id, character())
         if (!is.null(spool)) query_order[[length(query_order) + 1L]] <<- query_id
       }
@@ -67,34 +70,39 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
     emitted <<- emitted + 1
     if (!is.null(tick) && emitted %% 128L == 0L) tick(emitted, list(pairs = emitted))
   }
-  if (is.function(origins)) {
-    for (start in seq_len(ceiling(length(candidates) / 64L))) {
-      first <- (start - 1L) * 64L + 1L
-      candidates_page <- candidates[seq.int(first, min(first + 63L, length(candidates)))]
-      ids <- lapply(candidates_page, `[[`, "origin_ids")
-      small <- sum(lengths(ids)) <= 256L
-      if (small) found <- origins(unique(unlist(ids, use.names = FALSE)))
-      for (i in seq_along(candidates_page)) {
-        if (small) {
-          for (oid in ids[[i]]) append_pair(candidates_page[[i]], oid, found[[oid]])
-        } else if (length(ids[[i]])) {
-          for (j in seq.int(1L, length(ids[[i]]), by = 256L)) {
-            part <- unlist(ids[[i]][seq.int(j, min(j + 255L, length(ids[[i]])))], use.names = FALSE)
-            found <- origins(part)
-            for (oid in part) append_pair(candidates_page[[i]], oid, found[[oid]])
+  predictor_visit_candidate_input(candidates, function(rows) {
+    rows <- Filter(function(c) c$hla_class == class, rows)
+    if (is.function(origins)) {
+      for (start in seq_len(ceiling(length(rows) / 64L))) {
+        first <- (start - 1L) * 64L + 1L
+        page <- rows[seq.int(first, min(first + 63L, length(rows)))]
+        ids <- lapply(page, `[[`, "origin_ids")
+        small <- sum(lengths(ids)) <= 256L
+        if (small) found <- origins(unique(unlist(ids, use.names = FALSE)))
+        for (i in seq_along(page)) {
+          if (small) {
+            for (oid in ids[[i]]) append_pair(page[[i]], oid, found[[oid]])
+          } else if (length(ids[[i]])) {
+            for (j in seq.int(1L, length(ids[[i]]), by = 256L)) {
+              part <- unlist(ids[[i]][seq.int(j, min(j + 255L, length(ids[[i]])))], use.names = FALSE)
+              found <- origins(part)
+              for (oid in part) append_pair(page[[i]], oid, found[[oid]])
+            }
           }
         }
       }
-    }
-  } else for (candidate in candidates)
-    for (oid in unlist(candidate$origin_ids, use.names = FALSE))
-      append_pair(candidate, oid, by_origin[[oid]])
+    } else for (candidate in rows)
+      for (oid in unlist(candidate$origin_ids, use.names = FALSE))
+        append_pair(candidate, oid, by_origin[[oid]])
+  })
   if (!is.null(spool)) {
     # WT query templates are private to the adapter. Their Origin link is
     # recorded on every pair, not repeated on the temporary score rows used
     # to compare the pair. Those score rows are never published.
-    queries <- lapply(query_order, function(id) query_templates[[id]])
-    return(list(pairs = writer$finish(), queries = queries))
+    saved <- writer$finish()
+    queries <- if (stream_queries) snv_plan_query_input(saved) else
+      lapply(query_order, function(id) query_templates[[id]])
+    return(list(pairs = saved, queries = queries))
   }
   valid <- Filter(function(pair) !is.null(pair$wild_type_query_id), pairs)
   query_ids <- vapply(valid, `[[`, "", "wild_type_query_id")

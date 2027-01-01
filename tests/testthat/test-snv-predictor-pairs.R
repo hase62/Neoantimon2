@@ -128,6 +128,18 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
   expect_identical(n$prediction_materialize(new), old)
   expect_identical(n$predictor_read_run(root, new$run_id), old)
 
+  pair_db <- tempfile()
+  query_db <- tempfile()
+  on.exit(unlink(c(pair_db, query_db)), add = TRUE)
+  fully_indexed <- n$predictor_prepare_request(request,
+    list(candidates = function(visit) visit(list(native)), origins = function(ids) by_id[ids]),
+    "snv", predictor_test_capability("netmhcpan"), pair_spool = pair_db, query_spool = query_db)
+  expect_equal(fully_indexed$snv_pairs$template_count, 1L)
+  expect_equal(n$predictor_plan_counts(fully_indexed)$queries, 2L)
+  expect_identical(n$predictor_run_identity(fully_indexed), n$predictor_run_identity(reference))
+  expect_identical(fp(fully_indexed), fp(reference))
+  expect_identical(n$predictor_run(fully_indexed, tempfile(), fixture_raw = raw), old)
+
   empty_path <- tempfile()
   on.exit(unlink(empty_path), add = TRUE)
   empty <- n$snv_pair_plan(list(), list(), "snv", request$task, spool = empty_path)

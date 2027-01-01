@@ -93,7 +93,9 @@ store <- ns$peptide_runtime_store(project)
 if (!inherits(store, "neo_peptide_store")) stop("Expected indexed Peptide fixture")
 db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
 DBI::dbExecute(db, "PRAGMA cache_size=-16384")
-peptide <- list(candidates = ns$peptide_store_read(store, "candidates")$candidates,
+query_spool <- if (ns$predictor_query_indexed(TRUE)) tempfile("predictor-query-plan-", fileext = ".sqlite")
+peptide <- list(candidates = if (length(query_spool)) ns$predictor_peptide_candidate_pages(store) else
+  ns$peptide_store_read(store, "candidates")$candidates,
   origins = function(ids) ns$peptide_store_get(db, "origins", ids))
 input <- ns$prediction_inputs(peptide, ns$source_read(project), ns$long_read_read(project))
 rm(peptide)
@@ -105,12 +107,13 @@ requests <- Filter(function(request) request$provider == args[[3L]], ns$predicto
 if (length(requests) != 1L) stop("Expected one declared request for this provider")
 request <- requests[[1L]]
 pair_spool <- if (isTRUE(request$options$snv_pairs)) ns$snv_plan_spool(input$origins)
-prepared <- ns$predictor_prepare_request(request, input, events, progress = progress, pair_spool = pair_spool)
+prepared <- ns$predictor_prepare_request(request, input, events, progress = progress, pair_spool = pair_spool,
+  query_spool = query_spool)
 rm(input, events)
 DBI::dbDisconnect(db)
 run <- ns$predictor_run(prepared, file.path(root, "predictions"), request$options,
   progress = progress, indexed = TRUE)
 jsonlite::write_json(list(run_id = run$run_id, task = run$task,
-  logical_queries = length(prepared$queries), evidence = ns$prediction_count(run, "evidence"),
+  logical_queries = ns$predictor_plan_counts(prepared)$queries, evidence = ns$prediction_count(run, "evidence"),
   statuses = ns$prediction_count(run, "statuses"), wild_type_pairs = ns$prediction_count(run, "snv_pairs"),
   candidates = length(run$candidate_ids)), file.path(root, "summary.json"), auto_unbox = TRUE, pretty = TRUE)

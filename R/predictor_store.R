@@ -7,7 +7,7 @@ predictor_store_selected <- function(prepared) {
   mode <- Sys.getenv("NEO_PREDICTION_STORAGE", "auto")
   if (!mode %in% c("auto", "legacy", "sqlite")) stop("Invalid NEO_PREDICTION_STORAGE")
   if (mode != "auto") return(mode == "sqlite")
-  length(prepared$candidates) + snv_plan_count(prepared$snv_pairs) > max(10000L, wgs_memory_budget()$record_batch)
+  predictor_plan_counts(prepared)$candidates + snv_plan_count(prepared$snv_pairs) > max(10000L, wgs_memory_budget()$record_batch)
 }
 
 predictor_store_file <- function() "prediction-records.sqlite"

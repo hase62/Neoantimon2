@@ -175,10 +175,14 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
   rows <- stats::setNames(vector("list", length(fields)), fields)
   if (resident) put <- function(field, row, section = 0L)
     rows[[field]][[length(rows[[field]]) + 1L]] <<- row
-  for (row in prepared$statuses) put("statuses", row)
+  db <- NULL
+  if (!is.null(prepared$query_store)) {
+    db <- predictor_store_db(prepared$query_store$path)
+    on.exit(DBI::dbDisconnect(db))
+  }
+  reader <- predictor_normalization_reader(prepared, db)
+  reader$statuses(function(row) put("statuses", row))
   section <- 0L
-  reverse <- list2env(prepared$reverse_map, hash = TRUE, parent = emptyenv())
-  seen <- new.env(hash = TRUE, parent = emptyenv())
   metrics_by_class <- lapply(c(I = "I", II = "II"), function(class)
     predictor_metric_specs(provider, class))
   for (batch in names(prepared$batches)) {
@@ -187,32 +191,26 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
     allele <- predictor_batch_allele(prepared, batch)
     raw <- if (is.function(raw_by_allele)) raw_by_allele(batch) else raw_by_allele[[batch]]
     if (is.null(raw)) {
-      for (q in prepared$batches[[batch]]) for (c in reverse[[q$pair_key]])
-        status(list(candidate_id=c$candidate_id, status="failed",
-          reason="execution_failure", provider=provider, task=prepared$task))
+      reader$queries(batch, function(pair) reader$candidates(pair, function(candidate)
+        status(list(candidate_id=candidate$candidate_id, status="failed",
+          reason="execution_failure", provider=provider, task=prepared$task))), missing = FALSE)
       next
     }
-    member <- if (!identical(allele, batch)) list2env(stats::setNames(
-      rep(list(TRUE), length(prepared$batches[[batch]])),
-      vapply(prepared$batches[[batch]], `[[`, "", "pair_key")), parent = emptyenv())
-    batch_prefix <- predictor_pair_key(allele, "")
     status_base <- length(rows$statuses)
     add_row <- function(row, row_number) {
       a <- if (provider == "mhcflurry") row$allele else if (provider == "netmhcpan")
         if (is.null(row$HLA)) row$MHC else row$HLA else row$MHC
       sequence <- if (provider == "mhcflurry") row$peptide else row$Peptide
       pair <- predictor_pair_key(a, sequence)
-      recorded <- isTRUE(seen[[pair]])
-      group <- reverse[[pair]]
-      if (is.null(group) || !startsWith(pair, batch_prefix) ||
-          (!is.null(member) && !isTRUE(member[[pair]])) || recorded) {
+      state <- reader$state(pair, batch, allele)
+      if (!state$member || state$seen) {
         status(list(candidate_id=NULL, status="failed",
-          reason=if (recorded) "duplicate_output_row" else "unmapped_output_row",
+          reason=if (state$seen) "duplicate_output_row" else "unmapped_output_row",
           provider=provider, task=prepared$task, batch_allele=allele))
         return(invisible(NULL))
       }
-      seen[[pair]] <- TRUE
-      for (candidate in group) {
+      reader$mark(pair)
+      reader$candidates(pair, function(candidate) {
         metrics <- metrics_by_class[[candidate$hla_class]]
         emitted <- FALSE
         for (column in intersect(names(row),names(metrics))) {
@@ -258,7 +256,7 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
           core$raw_row_index <- as.integer(row_number)
           put("core_evidence", core)
         }
-      }
+      })
     }
     parser_status <- function(reason) list(candidate_id = NULL, status = "failed",
       reason = reason, provider = provider, task = prepared$task, batch_allele = allele)
@@ -271,10 +269,9 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
       if (resident) rows$statuses <- append(rows$statuses, lapply(parsed$problems, parser_status), after = status_base)
       else for (problem in parsed$problems) write_problem(problem)
     }
-    for (q in prepared$batches[[batch]]) if (!isTRUE(seen[[q$pair_key]]))
-      for (candidate in reverse[[q$pair_key]])
-        status(list(candidate_id=candidate$candidate_id,
-          status="failed",reason="missing_output_row",provider=provider,task=prepared$task))
+    reader$queries(batch, function(pair) reader$candidates(pair, function(candidate)
+      status(list(candidate_id=candidate$candidate_id,
+        status="failed",reason="missing_output_row",provider=provider,task=prepared$task))), missing = TRUE)
   }
   if (resident) lapply(rows, function(x) if (is.null(x)) list() else x) else invisible(NULL)
 }

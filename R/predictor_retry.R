@@ -14,26 +14,37 @@ predictor_reusable_batch <- function(prepared, previous, batch_id) {
   path <- file.path(previous$path, raw[[1L]]$file)
   batch <- prepared
   batch$statuses <- list()
+  batch$skip_initial_statuses <- TRUE
   batch$batches <- prepared$batches[batch_id]
-  keys <- vapply(batch$batches[[batch_id]], `[[`, "", "pair_key")
-  batch$reverse_map <- prepared$reverse_map[keys]
+  if (is.null(prepared$query_store)) {
+    keys <- vapply(batch$batches[[batch_id]], `[[`, "", "pair_key")
+    batch$reverse_map <- prepared$reverse_map[keys]
+  }
   required <- predictor_required_metrics(prepared$provider, prepared$task)
-  ids <- unique(unlist(lapply(batch$batches[[batch_id]], `[[`, "candidate_ids"), use.names = FALSE))
-  member <- external_value_index(ids, as.list(seq_along(ids)))
-  metrics <- integer(length(ids))
+  full <- bitwShiftL(1L, length(required)) - 1L
+  # Measurements for one candidate are emitted consecutively. An expected
+  # candidate can occur in only one accepted raw row and a malformed,
+  # repeated or missing row emits a failing status.
+  id <- NULL
+  mask <- 0L
+  complete <- 0
   invalid <- FALSE
   predictor_normalize(batch, stats::setNames(list(path), batch_id),
     previous$result$run_id, stats::setNames(list(raw[[1L]]$file), batch_id),
     prepared$capability$model_version, raw_paths = TRUE, put = function(field, row, section = 0L) {
       if (field == "statuses") invalid <<- TRUE
       if (field == "evidence") {
-        key <- member[[row$candidate_id]]
+        if (!identical(id, row$candidate_id)) {
+          complete <<- complete + (mask == full)
+          mask <<- 0L
+          id <<- row$candidate_id
+        }
         channel <- match(row$metric, required)
-        if (!is.null(key) && !is.na(channel))
-          metrics[[key]] <<- bitwOr(metrics[[key]], bitwShiftL(1L, channel - 1L))
+        if (!is.na(channel)) mask <<- bitwOr(mask, bitwShiftL(1L, channel - 1L))
       }
     })
-  if (invalid || any(metrics != bitwShiftL(1L, length(required)) - 1L)) return(NULL)
+  complete <- complete + (mask == full)
+  if (invalid || complete != predictor_batch_candidate_count(batch, batch_id)) return(NULL)
   list(artifacts = artifacts, command = command)
 }
 
@@ -56,6 +67,7 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     snapshot <- read_runtime_snapshot(project, indexed = TRUE)
     events <- predictor_somatic_snv_ids(snapshot$events)
     origins <- snapshot$peptide_origins
+    core <- if (inherits(origins, "neo_peptide_store") && predictor_query_indexed(TRUE)) origins
     rm(snapshot)
     if (inherits(origins, "neo_peptide_store")) {
       db <- DBI::dbConnect(RSQLite::SQLite(), origins$path, flags = RSQLite::SQLITE_RO)
@@ -65,8 +77,9 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     }
     requests <- predictor_policy(project$config$predictors)
     if (!length(requests)) stop("No saved prediction requests")
-    peptide <- peptide_read(project, "candidates")
-    peptide$origins <- origins
+    candidates <- if (is.null(core)) peptide_read(project, "candidates")$candidates else
+      predictor_peptide_candidate_pages(core)
+    peptide <- list(candidates = candidates, origins = origins)
     inputs <- prediction_inputs(peptide, source_read(project), long_read_read(project))
     relative_root <- function(attempt) file.path("intermediate", "prediction-retries",
       attempt, "prediction_runs")
@@ -78,12 +91,15 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     receipt <- file.path(retry_dir, "attempt.json")
     source_root <- if (is.null(from)) predictor_artifact_root(project) else
       file.path(project$path, relative_root(from))
-    pair_spools <- character()
-    on.exit(unlink(pair_spools), add = TRUE)
+    spools <- character()
+    on.exit(unlink(spools), add = TRUE)
     pending <- lapply(requests, function(request) {
       spool <- if (isTRUE(request$options$snv_pairs)) snv_plan_spool(origins)
-      pair_spools <<- c(pair_spools, spool)
-      prepared <- predictor_prepare_request(request, inputs, events, pair_spool = spool)
+      query_spool <- if (predictor_query_indexed(!is.null(core)))
+        tempfile("predictor-query-plan-", fileext = ".sqlite")
+      spools <<- c(spools, spool, query_spool)
+      prepared <- predictor_prepare_request(request, inputs, events,
+        pair_spool = spool, query_spool = query_spool)
       options <- request$options
       if (!is.null(from)) options$retry_token <- from
       old_id <- predictor_run_identity(prepared, options)

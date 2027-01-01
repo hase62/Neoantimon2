@@ -548,11 +548,23 @@ query template. The temporary plan uses the R session's scratch space
 retain their existing reuse checks. Use `NEO_PREDICTION_PLAN_STORAGE=legacy`
 or `sqlite` to compare the two plan paths in independent projects.
 
-The public R API can materialize all prediction records on request. An
-individual record, the Candidate and unique-query inventory, their reverse
-mapping, and parts of CLI coverage and report joins can require memory
-proportional to the run size. The MHCflurry adapter still reads the complete
-CSV for each logical batch.
+With indexed Peptide checkpoints, the standard CLI and prediction retry
+read Candidate records in pages for provider planning. Temporary SQLite
+indexes bind each distinct allele/peptide query to all its Candidates and
+keep run identity, input order, unsupported statuses and normalized output
+order the same. Predictor input and output mapping read the required rows
+from the index. Provider-specific physical batch sizes and verified native
+outputs follow the existing retry rules. The provider index includes WT
+query templates without retaining every template in memory. Set
+`NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
+for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
+
+The public R API can materialize all prediction records on request. Result
+Candidate IDs, postprediction Candidate materialization, parts of CLI
+coverage and report joins, and an individual large record still require
+memory that varies with the run. Patient-specific SNP self-search still uses
+the complete Candidate input. The MHCflurry adapter reads the complete
+output CSV for each logical batch.
 
 The standard CLI runs scientific analysis, interoperability export and
 reporting in three consecutive R processes. Each worker releases its heap

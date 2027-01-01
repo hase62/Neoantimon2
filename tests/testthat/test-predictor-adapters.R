@@ -378,3 +378,74 @@ test_that("execution failure remains a status and never becomes a score", {
   expect_identical(run$statuses[[1L]]$reason,"execution_failure")
   expect_identical(run$statuses[[1L]]$candidate_id,"failed")
 })
+
+test_that("disk query inventory preserves batch bytes and bounded candidate fanout", {
+  n <- asNamespace("Neoantimon2")
+  cap <- predictor_test_capability("netmhcpan")
+  candidates <- lapply(seq_len(270L), function(i)
+    predictor_test_candidate(sprintf("shared-%04d", i), "ACDEFGHIK"))
+  candidates <- c(rev(candidates), list(predictor_test_candidate("second", "ACDEYGHIK"),
+    predictor_test_candidate("third", "ACDEYGHIK", "HLA-B*07:02")))
+  unrecognized <- predictor_test_candidate("unsupported", "ACDEYGHIK")
+  unrecognized$hla_class <- "II"
+  candidates <- c(list(unrecognized), candidates)
+  source <- function(visit) {
+    visit(candidates[seq_len(253L)])
+    visit(candidates[-seq_len(253L)])
+  }
+  old <- n$predictor_prepare(candidates, "netmhcpan", "mhc1_presentation", cap)
+  path <- tempfile()
+  on.exit(unlink(path))
+  disk <- n$predictor_prepare_disk(source, old$provider, old$task, cap, path)
+  expect_equal(n$predictor_plan_counts(disk)$queries, 3L)
+  expect_gt(n$predictor_plan_counts(disk)$pages, 1L)
+  expect_identical(n$predictor_run_identity(disk), n$predictor_run_identity(old))
+  expect_identical(n$predictor_candidate_ids(disk), n$predictor_candidate_ids(old))
+
+  legacy <- n$predictor_physical_plan(old, 1L)
+  indexed <- n$predictor_physical_plan(disk, 1L)
+  expect_identical(names(indexed$batches), names(legacy$batches))
+  expect_equal(n$predictor_batch_counts(indexed), n$predictor_batch_counts(legacy))
+  raw <- list()
+  refs <- list()
+  for (batch in names(indexed$batches)) {
+    input <- tempfile()
+    on.exit(unlink(input), add = TRUE)
+    n$predictor_write_input(indexed, batch, input)
+    expect_identical(readLines(input), n$predictor_input(legacy, batch))
+    allele <- n$predictor_batch_allele(indexed, batch)
+    peptide <- readLines(input)[[1L]]
+    raw[[batch]] <- paste(c("Pos HLA Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+      paste(1L, allele, peptide, ".5 2 12 3")), collapse = "\n")
+    refs[[batch]] <- paste0(batch, ".txt")
+  }
+  wrong <- names(raw)[[2L]]
+  raw[[wrong]] <- paste(raw[[wrong]], paste(2L, n$predictor_batch_allele(indexed, wrong),
+    "ACDEFGHIK .5 2 12 3"), sep = "\n")
+  raw[[length(raw)]] <- NULL
+  result <- function(plan) n$predictor_normalize(plan, raw, "fixture", refs, "model")
+  x <- result(indexed)
+  expect_identical(x, result(legacy))
+  expect_identical(vapply(x$statuses, `[[`, "", "reason"),
+    c("unsupported_presenter", "duplicate_output_row", "execution_failure"))
+  expect_equal(length(x$evidence), 1084L)
+})
+
+test_that("paged Candidate merge preserves first-record preference and all Origin links", {
+  n <- asNamespace("Neoantimon2")
+  candidate <- function(id, origins) list(candidate_id = id, origin_ids = as.list(origins))
+  core <- list(candidate("a", "core"), candidate("b", "direct"))
+  extra <- list(candidate("z", "long-1"), candidate("a", "fusion"),
+    candidate("z", "long-2"), candidate("u", "only"))
+  old <- n$prediction_inputs(list(candidates = core, origins = list()), list(candidates = extra), list())
+  new <- n$prediction_inputs(list(candidates = function(visit) {
+    visit(core[1L]); visit(core[2L])
+  }, origins = list()), list(candidates = extra), list())
+  collect <- function() {
+    rows <- list()
+    new$candidates(function(page) rows <<- c(rows, page))
+    rows
+  }
+  expect_identical(collect(), old$candidates)
+  expect_identical(collect(), old$candidates)
+})

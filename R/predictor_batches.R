@@ -24,17 +24,25 @@ predictor_batch_limit <- function(prepared, fixture_raw) {
   as.integer(max(1000, min(10000, floor(headroom - 1024))))
 }
 
+predictor_batch_counts <- function(prepared) {
+  if (is.null(prepared$query_store)) lengths(prepared$batches) else
+    vapply(prepared$batches, `[[`, 0, "count")
+}
+
 predictor_physical_plan <- function(prepared, limit) {
-  if (is.null(limit) || !any(lengths(prepared$batches) > limit)) return(prepared)
+  counts <- predictor_batch_counts(prepared)
+  if (is.null(limit) || !any(counts > limit)) return(prepared)
   batches <- list()
   alleles <- character()
   for (allele in names(prepared$batches)) {
     queries <- prepared$batches[[allele]]
-    start <- seq.int(1L, length(queries), by = limit)
+    n <- counts[[allele]]
+    start <- seq.int(1L, n, by = limit)
     for (i in seq_along(start)) {
       key <- if (length(start) == 1L) allele else paste0(allele, "/", i)
-      end <- min(length(queries), start[[i]] + limit - 1L)
-      batches[[key]] <- queries[seq.int(start[[i]], end)]
+      end <- min(n, start[[i]] + limit - 1L)
+      batches[[key]] <- if (is.null(prepared$query_store)) queries[seq.int(start[[i]], end)] else
+        list(first = start[[i]], count = end - start[[i]] + 1L)
       alleles[[key]] <- allele
     }
   }

@@ -12,7 +12,7 @@ predictor_model_identity <- function(path) {
 predictor_run_identity <- function(prepared, options = list()) {
   predictor_options_validate(prepared$provider,prepared$task,options)
   cap <- prepared$capability
-  inputs <- canonical_projection(prepared$candidates, function(x) list(candidate_id=x$candidate_id,
+  inputs <- predictor_candidate_canonical(prepared, function(x) list(candidate_id=x$candidate_id,
     peptide_id=x$sample_peptide_id, sequence=x$ligand_sequence, presenter=x$mhc_key,
     analysis_context=x$analysis_context, sample_id=x$sample_id))
   identity <- list(candidates=inputs, provider=prepared$provider,
@@ -77,7 +77,7 @@ predictor_output_records <- function(project, run) {
 predictor_fingerprints <- function(project, prepared, options,
                                    peptide_artifact = peptide_stage_output(project)) checkpoint_fingerprints(
   inputs=c(list(peptide_artifact=peptide_artifact,
-    candidates=canonical_projection(prepared$candidates,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
+    candidates=predictor_candidate_canonical(prepared,function(x) x[c("candidate_id","ligand_sequence","mhc_key","sample_peptide_id")])),
     if (!is.null(prepared$snv_pairs)) list(snv_pairs=snv_plan_canonical(prepared$snv_pairs))),
   config=list(provider=prepared$provider, task=prepared$task, options=options,
     adapter_version=predictor_adapter_version(),
@@ -139,7 +139,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   # Only the standard pipeline writer lock can own a resumable directory.
   pending <- file.path(dirname(artifact_root), paste0(".", run_id, ".batches"))
   resume <- resume_batches && (dir.exists(pending) ||
-    (!is.null(limit) && any(lengths(prepared$batches) > limit)))
+    (!is.null(limit) && any(predictor_batch_counts(prepared) > limit)))
   temp <- if (resume) pending else tempfile("predictor-", tmpdir = artifact_root)
   if (resume && !identical(resolve_path(temp), temp)) stop("Unsafe pending prediction path")
   if (!dir.exists(temp) && !dir.create(temp, mode = "0700")) stop("Cannot create predictor staging directory")
@@ -165,8 +165,9 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     on.exit(unlink(dtu_scratch, recursive = TRUE), add = TRUE)
   }
   prepared <- predictor_physical_plan(prepared, limit)
-  total_queries <- sum(lengths(prepared$batches))
-  logical_queries <- lengths(prepared$batches)
+  physical_counts <- predictor_batch_counts(prepared)
+  total_queries <- sum(physical_counts)
+  logical_queries <- physical_counts
   if (!is.null(prepared$logical_alleles)) logical_queries <- tapply(logical_queries,
     prepared$logical_alleles, sum)
   counts <- list(provider = prepared$provider, task = prepared$task, logical_batches = length(logical_queries), max_logical_queries = max(c(0, logical_queries)),
@@ -178,14 +179,13 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     allele <- predictor_batch_allele(prepared, batch)
     tag <- digest::digest(batch,algo="sha256",serialize=FALSE)
     batch_detail <- list(provider = prepared$provider, task = prepared$task, batch = tag,
-      unique_queries = length(prepared$batches[[batch]]),
+      unique_queries = physical_counts[[batch]],
       queries_processed_before_batch = processed, queries_total = total_queries)
     processed <- processed + batch_detail$unique_queries
     input_name <- paste0("input-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     raw_name <- paste0("raw-",tag,if (prepared$provider=="mhcflurry") ".csv" else ".txt")
     input_path <- file.path(temp,input_name); output_path <- file.path(temp,raw_name)
-    progress("prediction_input_write", writeLines(predictor_input(prepared,batch),
-      input_path, useBytes=TRUE), batch_detail)
+    progress("prediction_input_write", predictor_write_input(prepared,batch,input_path), batch_detail)
     execute_input <- if (is.null(dtu_scratch)) input_path else file.path(dtu_scratch, "peptides.txt")
     command <- predictor_command(prepared,allele,execute_input,output_path)
     # Only relative artifact names and a digest are stored; temp paths are
@@ -297,7 +297,7 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
   result <- list(run_id=run_id, provider=prepared$provider, task=prepared$task,
     predictor_version=prepared$capability$predictor_version,
     model_version=prepared$capability$model_version,
-    capability=prepared$capability, candidate_ids=as.list(vapply(prepared$candidates,`[[`,"","candidate_id")),
+    capability=prepared$capability, candidate_ids=predictor_candidate_ids(prepared),
     commands=commands, raw_artifacts=artifacts, adapter_version=predictor_adapter_version(),
     evidence_schema_version=predictor_evidence_schema_version(), options=options)
   if (predictor_store_selected(prepared)) {
@@ -335,20 +335,27 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
 
 predictor_prepare_request <- function(request, peptide_result, events,
     cap = predictor_capability(request$provider, request$executable, request$model_path),
-    progress = function(stage, code, detail = list()) force(code), pair_spool = NULL, pair_tick = NULL) {
+    progress = function(stage, code, detail = list()) force(code), pair_spool = NULL, pair_tick = NULL, query_spool = NULL, query_tick = NULL) {
   candidates <- peptide_result$candidates
   plan <- if (isTRUE(request$options$snv_pairs))
     progress("prediction_snv_pair_plan",
       snv_pair_plan(candidates, peptide_result$origins, events, request$task, spool = pair_spool,
-        tick = pair_tick),
-      function(x) c(list(pairs = snv_plan_count(x$pairs), wild_type_queries = length(x$queries)),
+        tick = pair_tick, stream_queries = length(query_spool) > 0L && length(pair_spool) > 0L),
+      function(x) c(list(pairs = snv_plan_count(x$pairs), wild_type_queries =
+        if (is.function(x$queries)) x$pairs$template_count else length(x$queries)),
         if (inherits(x$pairs, "neo_snv_plan_spool")) list(storage = "sqlite", written_pages = x$pairs$pages,
           max_buffer_bytes = x$pairs$max_buffer_bytes, spool_bytes = file.size(x$pairs$path))))
-  prepared <- progress("prediction_prepare_queries",
-    predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap),
-    function(x) list(provider = x$provider, task = x$task, candidate_requests = length(x$candidates),
-      unique_queries = length(x$queries), batches = length(x$batches), unsupported_or_unavailable = length(x$statuses),
-      plan_object_bytes = as.numeric(utils::object.size(x))))
+  prepared <- progress("prediction_prepare_queries", {
+    if (is.null(query_spool)) {
+      if (is.function(candidates)) stop("A paged Candidate inventory requires SQLite prediction planning")
+      predictor_prepare(c(candidates, plan$queries), request$provider, request$task, cap)
+    } else {
+      predictor_prepare_disk(function(visit) {
+        predictor_visit_candidate_input(candidates, visit)
+        predictor_visit_candidate_input(plan$queries, visit)
+      }, request$provider, request$task, cap, query_spool, query_tick)
+    }
+  }, predictor_plan_measurement)
   if (!is.null(plan)) prepared$snv_pairs <- plan$pairs
   prepared
 }
@@ -375,11 +382,13 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
   capabilities <- new.env(hash = TRUE, parent = emptyenv())
   peptide_artifact <- progress("prediction_peptide_artifact_checksum", peptide_stage_output(project))
   out <- list()
-  pair_spool <- NULL
-  on.exit(if (length(pair_spool)) unlink(pair_spool), add = TRUE)
+  pair_spool <- query_spool <- NULL
+  on.exit(unlink(c(pair_spool, query_spool)), add = TRUE)
   for (request in policy) {
-    if (length(pair_spool)) unlink(pair_spool)
+    unlink(c(pair_spool, query_spool))
     pair_spool <- if (isTRUE(request$options$snv_pairs)) snv_plan_spool(peptide_result$origins)
+    query_spool <- if (predictor_query_indexed(is.function(peptide_result$candidates)))
+      tempfile("predictor-query-plan-", fileext = ".sqlite")
     key <- infra_hash(list(provider = request$provider, executable = request$executable,
       model_path = request$model_path))
     cap <- capabilities[[key]]
@@ -390,7 +399,8 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
       capabilities[[key]] <- cap
     }
     prepared <- predictor_prepare_request(request, peptide_result, events, cap, progress, pair_spool,
-      if (!is.null(path)) run_progress_tick(project, "prediction_snv_pair_plan"))
+      if (!is.null(path)) run_progress_tick(project, "prediction_snv_pair_plan"), query_spool,
+      if (!is.null(path)) run_progress_tick(project, "prediction_prepare_queries"))
     options <- request$options
     run_id <- progress("prediction_run_identity", predictor_run_identity(prepared,options))
     step <- paste0("prediction_",sub("^predictor-run-","",run_id))
