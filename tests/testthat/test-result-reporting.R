@@ -207,11 +207,19 @@ test_that("fast report JSON preserves legacy bytes and uncommon types", {
 test_that("streamed Event representatives preserve scopes, summaries and table bytes", {
   ns <- asNamespace("Neoantimon2")
   fixture <- report_test_fixture()
-  fixture$graph$events[[length(fixture$graph$events) + 1L]] <-
-    list(event_id = "sample-without-candidates", sample_id = "s2", event_role = "somatic")
+  for (table in c("events", "origins", "candidates", "links"))
+    fixture$graph[[table]] <- lapply(fixture$graph[[table]], function(row) {
+      row$sample_id <- "NA"
+      row
+    })
+  fixture$graph$events <- c(fixture$graph$events, list(
+    list(event_id = "sample-without-candidates", sample_id = "s2", event_role = "somatic"),
+    list(event_id = "missing-sample", event_role = "somatic")))
   expected <- report_test_build(fixture, defer_raw = TRUE)
-  expect_identical(expected$tables$event_best_by_channel$scope_id[
-    expected$tables$event_best_by_channel$sample_id == "s2"], "no_candidate_scope")
+  reps <- expected$tables$event_best_by_channel
+  expect_identical(reps$scope_id[reps$event_id == "sample-without-candidates"], "no_candidate_scope")
+  expect_identical(reps$scope_id[reps$event_id == "missing-sample"], "no_candidate_scope")
+  expect_true(any(reps$status[!is.na(reps$sample_id) & reps$sample_id == "NA"] == "SELECTED"))
   root <- withr::local_tempdir()
   for (format in c("tsv", "tsv-gzip")) {
     streamed <- report_test_build(fixture, defer_raw = TRUE,

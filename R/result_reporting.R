@@ -290,6 +290,9 @@ report_prediction_rows <- function(graph, runs, external) {
   rows
 }
 
+report_scope_sample_key <- function(sample)
+  if (is.na(sample)) "missing" else paste0("sample:", sample)
+
 report_best <- function(events, graph, candidates, origins, nr, predictions, selectors,
                         event_index, origin_link_index, origin_event_index,
                         emit = NULL, summarize = NULL) {
@@ -342,14 +345,16 @@ report_best <- function(events, graph, candidates, origins, nr, predictions, sel
   })
   scope_of<-new.env(hash = TRUE, parent = emptyenv())
   for(sc in scopes)for(id in sc$candidate_ids)scope_of[[id]]<-c(scope_of[[id]],sc$scope_id)
-  scopes_by_sample <- report_index(scopes, "sample_id")
+  sample_groups <- split(scopes, vapply(scopes, function(scope)
+    report_scope_sample_key(scope$sample_id), ""))
+  scopes_by_sample <- list2env(sample_groups, hash = TRUE, parent = emptyenv())
   for (i in seq_along(events)) {
     e <- events[[i]]
     el<-Filter(function(l)isTRUE(l$is_source),event_index[[e$event_ref]])
     oids<-unique(vapply(el,`[[`,"","origin_id"))
     linked<-report_gather(origin_link_index,oids)
     cids<-unique(vapply(linked,`[[`,"","candidate_id"))
-    own_scopes <- scopes_by_sample[[e$sample_id]]
+    own_scopes <- scopes_by_sample[[report_scope_sample_key(e$sample_id)]]
     if(!length(own_scopes))own_scopes<-list(list(source="Native",sample_id=e$sample_id,hla_class=NA_character_,scope_id="no_candidate_scope",candidate_ids=character()))
     selected_count <- 0L
     for(sc in own_scopes) {
@@ -557,8 +562,9 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
     best_table <- emit_rows("event_best_by_channel", function(emit) {
       visit_best(emit, function(i, sample, count, scopes) {
         selected[[i]] <<- count
-        if (is.null(scope_ids[[sample]]))
-          scope_ids[[sample]] <- as.list(vapply(scopes, `[[`, "", "scope_id"))
+        key <- report_scope_sample_key(sample)
+        if (is.null(scope_ids[[key]]))
+          scope_ids[[key]] <- as.list(vapply(scopes, `[[`, "", "scope_id"))
       })
     }, best_required)
   }
@@ -576,7 +582,7 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
       representative_ids <- as.list(vapply(reps, `[[`, "", "scope_id"))
     } else {
       n_selected <- selected[[i]]
-      representative_ids <- scope_ids[[e$sample_id]]
+      representative_ids <- scope_ids[[report_scope_sample_key(e$sample_id)]]
     }
     c(e[setdiff(names(e),"raw")],list(n_distinct_peptides=length(ps),n_candidate_peptides=length(unique(vapply(
       mget(cs, candidate_by_id, inherits = FALSE),`[[`,"","peptide_sequence"))),
