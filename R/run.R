@@ -38,15 +38,10 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
   if (project$fixture_kind == "real") {
     reference <- run_reference_bundle(project)
     snapshot$events <- local({
-      imported <- run_progress_stage(project, "event_import",
+      input <- new.env(parent = emptyenv())
+      input$events <- run_progress_stage(project, "event_import",
         event_stage_run(project, reference(TRUE)))
-      run_progress_stage(project, "phase", {
-        phased <- phase_stage_run(project, imported, separate_reload = TRUE)
-        if (!is.null(phased)) phased else {
-          imported <- NULL
-          phase_read_validated(project)
-        }
-      })
+      run_progress_stage(project, "phase", phase_stage_run(project, input))
     })
     # Scope each input to its last scientific consumer. Staged records remain
     # recoverable even as translation and reconstruction are released.

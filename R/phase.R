@@ -299,30 +299,37 @@ phase_event_projection <- function(rows, project = NULL) {
   edges <- phase_orientations(rows, project, assertions)
   owned <- run_progress_stage(project, "phase_edge_ownership",
     phase_edge_assignments(edges, rows), detail = list(events = length(rows), edges = length(edges)))
-  # Store only row ordinals in the ownership index. Edge records themselves
-  # are read once when the original Event is emitted.
-  index <- external_value_index(names(owned), unname(owned))
+  list(assertions = assertions, edges = edges,
+    ownership = external_value_index(names(owned), unname(owned)))
+}
+
+phase_project_event <- function(row, i, projection) {
   identity <- c("event_id", "event_key", "canonical_event", "event_role", "contig", "pos", "ref", "alt")
-  function(i) {
-    row <- phase_event_annotation(rows[[i]], assertions[[i]])
-    row <- phase_event_links(row, edges[index[[as.character(i)]]])
-    if (!identical(rows[[i]][identity], row[identity]))
-      stop("Phase resolution changed event identity")
-    row
-  }
+  original <- row[identity]
+  row <- phase_event_annotation(row, projection$assertions[[i]])
+  row <- phase_event_links(row, projection$edges[projection$ownership[[as.character(i)]]])
+  if (!identical(original, row[identity])) stop("Phase resolution changed event identity")
+  row
+}
+
+phase_apply_projection <- function(input, projection) {
+  rows <- input$events
+  input$events <- NULL
+  for (i in seq_along(rows)) rows[[i]] <- phase_project_event(rows[[i]], i, projection)
+  rows
 }
 
 phase_resolve_events <- function(rows, project = NULL) {
   if (!length(rows)) return(rows)
-  at <- phase_event_projection(rows, project)
-  result <- lapply(seq_along(rows), at)
+  projection <- phase_event_projection(rows, project)
+  result <- lapply(seq_along(rows), function(i) phase_project_event(rows[[i]], i, projection))
   run_progress_stage(project, "phase_validation", validate_table(result, "events"),
     detail = list(events = length(result)))
   result
 }
 
 # A large Event checkpoint already bound the original unique IDs. Projection
-# cannot change the primary key, and each emitted row is schema validation.
+# cannot change the primary key. Each emitted row is validated against the schema.
 phase_write_projected <- function(rows, path, project = NULL) {
   if (!is.null(names(rows))) stop("Table must be array of records")
   contract <- schema_contract()
@@ -332,14 +339,14 @@ phase_write_projected <- function(rows, path, project = NULL) {
   keys <- if (identical(primary, "event_id")) vapply(rows, `[[`, "", "event_id") else
     vapply(rows, function(row) canonical_bytes(unname(row[primary])), "")
   if (anyDuplicated(keys)) stop("events: duplicate primary key")
-  at <- phase_event_projection(rows, project)
+  projection <- phase_event_projection(rows, project)
   tick <- run_progress_tick(project, "phase_json_write")
   atomic_json(list(), path, fragments = function(emit, encode, leaf_bytes) {
     json_write_array_batches(function(accept) {
       for (start in seq.int(1L, length(rows), by = 128L)) {
         end <- min(start + 127L, length(rows))
         page <- lapply(seq.int(start, end), function(i) {
-          row <- at(i)
+          row <- phase_project_event(rows[[i]], i, projection)
           validate_record(row, def, contract, paste0("events[", i, "]"), fields)
           row
         })
@@ -348,7 +355,7 @@ phase_write_projected <- function(rows, path, project = NULL) {
       }
     }, emit, encode, leaf_bytes)
   })
-  invisible(NULL)
+  invisible(projection)
 }
 
 # Internal T008 handoff: derive a relation without materializing all pairs.

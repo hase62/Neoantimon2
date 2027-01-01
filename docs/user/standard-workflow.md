@@ -573,8 +573,9 @@ for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
 For large Event imports, Phase computes assertions and orientation edges
 before writing resolved Events in their original order. The writer validates
-the global primary key and each emitted record. Reconstruction opens that
-checkpoint after the imported Event collection leaves scope. The relative
+the global primary key and each emitted record. The Phase stage applies the
+verified projection to the typed Event collection it owns and hands that
+collection to Reconstruction. The relative
 phase graph used by Reconstruction and Translation indexes block endpoints
 and orientation separately from the recorded anchor proofs. The Phase
 checkpoint retains all assertions, links and supporting records.

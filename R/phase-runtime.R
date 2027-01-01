@@ -24,36 +24,41 @@ phase_read_checkpoint <- function(project) {
   phase_read_validated(project)
 }
 
-phase_stage_run <- function(project, event_rows, separate_reload = FALSE) {
+phase_stage_run <- function(project, input) {
   fp <- phase_stage_fingerprints(project)
   cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
-      checkpoint_reusable(project, "phase_resolution", fp))
-    return(if (separate_reload) NULL else phase_read_validated(project))
+      checkpoint_reusable(project, "phase_resolution", fp)) {
+    input$events <- NULL
+    return(phase_read_validated(project))
+  }
   if (!length(cp)) checkpoint_update(project, "phase_resolution", fingerprints = fp)
   checkpoint_update(project, "phase_resolution", "RUNNING", fp)
-  tryCatch({
-    projected <- separate_reload && length(event_rows) > 16L &&
-      as.numeric(utils::object.size(event_rows)) > 64 * 1024^2
+  projected <- length(input$events) > 16L &&
+    as.numeric(utils::object.size(input$events)) > 64 * 1024^2
+  value <- tryCatch({
     if (projected) {
-      run_progress_stage(project, "phase_json_write", phase_write_projected(event_rows,
-        phase_stage_path(project), project), detail = list(events = length(event_rows),
-          validation = "per-record with global primary-key check"))
-      rows <- NULL
+      output_value <- run_progress_stage(project, "phase_json_write", phase_write_projected(
+        input$events, phase_stage_path(project), project), detail = list(
+          events = length(input$events), validation = "per-record with global primary-key check"))
     } else {
-      rows <- phase_resolve_events(event_rows, project)
-      run_progress_stage(project, "phase_json_write", atomic_json(rows, phase_stage_path(project)),
-        detail = list(events = length(rows)))
+      output_value <- phase_resolve_events(input$events, project)
+      run_progress_stage(project, "phase_json_write", atomic_json(output_value, phase_stage_path(project)),
+        detail = list(events = length(output_value)))
     }
     output <- run_progress_stage(project, "phase_checksum", phase_stage_output(project),
       detail = list(bytes = file.size(phase_stage_path(project))))
     checkpoint_update(project, "phase_resolution", "COMPLETED", fp,
       output_records = list(output))
-    rows
+    output_value
   }, error = function(e) {
     checkpoint_update(project, "phase_resolution", "FAILED", fp,
       error = list(code = runtime_error_code(e)))
     stop(e)
   })
+  if (projected)
+    run_progress_stage(project, "phase_typed_handoff", phase_apply_projection(input, value),
+      detail = function(rows) list(events = length(rows)))
+  else value
 }

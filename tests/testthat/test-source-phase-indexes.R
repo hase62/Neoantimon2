@@ -165,7 +165,11 @@ test_that("phase checkpoint projection preserves Event values, order and validat
   expected <- ns$phase_resolve_events(rows)
   path <- tempfile()
   on.exit(unlink(path), add = TRUE)
-  ns$phase_write_projected(rows, path)
+  projection <- ns$phase_write_projected(rows, path)
+  owner <- new.env(parent = emptyenv())
+  owner$events <- rows
+  expect_identical(ns$phase_apply_projection(owner, projection), expected)
+  expect_null(owner$events)
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
   expect_error(ns$phase_write_projected(c(rows, rows[1L]), path), "duplicate primary key")
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
