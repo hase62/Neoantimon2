@@ -301,6 +301,29 @@ test_that("experimental linked Peptide checkpoints pass the standard run and ind
   expect_gt(sum(vapply(scores, function(x) Neoantimon2:::prediction_count(x, "evidence"), 0)), 0)
 })
 
+test_that("indexed standard runtime persists paged Evidence links from Peptide v3", {
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3")
+  n <- asNamespace("Neoantimon2")
+  project <- n$run_runtime(predictor_test_project(), indexed = TRUE,
+    finish_science = function(project, completed) project)
+  raw <- n$input_evidence_open(project)
+  expect_identical(raw$storage_version, n$evidence_paged_storage_version())
+  actual <- n$evidence_materialize(raw, "candidate_links")$candidate_links
+  peptide <- n$peptide_read(project)
+  events <- n$phase_read_checkpoint(project)
+  expected <- n$somatic_raw_construct(events, peptide, list(), project$run_id)$candidate_links
+  expect_identical(actual, expected)
+  manifest <- n$read_manifest(project$path)
+  cp <- Filter(function(x) identical(x$step_id, "source_input_evidence"), manifest$checkpoints)
+  expect_length(cp, 1L)
+  n$verify_checkpoint_outputs(cp[[1L]], project$path)
+  again <- n$read_runtime_snapshot(project, indexed = TRUE, stream_candidates = TRUE)
+  expect_s3_class(again$neoantigen_results, "neo_peptide_store")
+  cat("tamper", file = file.path(project$path, raw$candidate_paths$record$path), append = TRUE)
+  expect_error(n$read_runtime_snapshot(project, indexed = TRUE, stream_candidates = TRUE),
+    "checksum|integrity")
+})
+
 test_that("indexed Candidate export writes the same bundle without materializing Core Candidates", {
   withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite")
   ns <- asNamespace("Neoantimon2")

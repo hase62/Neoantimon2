@@ -14,6 +14,30 @@ test_that("Evidence parts preserve legacy identity, order, sources, links and re
     somatic_test_source("expression", list(list(sample_id = "sample-1", transcript_id = "TX1.4",
       gene_id = "GENE1", gene_tpm = "3", transcript_tpm = "1.25"))))
   old <- somatic_raw_construct(events, peptide, sources, "evidence-fixture")
+  origin_lookup <- stats::setNames(peptide$origins, vapply(peptide$origins, `[[`, "", "origin_id"))
+  peptide_lookup <- stats::setNames(lapply(peptide$peptides, function(x) list(
+    peptide_id = x$peptide_id, provenance = x$provenance,
+    reconstruction_ids = as.list(sort(unique(vapply(x$provenance_occurrences,
+      `[[`, "", "reconstruction_id")), method = "radix")))),
+    vapply(peptide$peptides, `[[`, "", "peptide_id"))
+  event_lookup <- stats::setNames(old$event_evidence, vapply(old$event_evidence, `[[`, "", "event_id"))
+  projector <- somatic_link_projector(function(ids) origin_lookup[ids],
+    function(ids) peptide_lookup[ids], function(ids) event_lookup[ids], old$expression_evidence, sources)
+  candidate <- peptide$candidates[[1L]]
+  ids <- unlist(candidate$origin_ids, use.names = FALSE)
+  linked <- candidate
+  linked$origin_ids <- list()
+  attr(linked, "neo_linked_origins") <- TRUE
+  attr(linked, "neo_link_count") <- length(ids)
+  pages <- list()
+  headers <- projector(list(linked), candidate_links = function(row, visit) visit(ids),
+    path_sink = function(row, paths) pages[[length(pages) + 1L]] <<- paths)
+  expect_s3_class(headers[[1L]], "neo_paged_evidence_link")
+  expect_equal(headers[[1L]]$path_count, length(ids))
+  expect_identical(unlist(pages, recursive = FALSE), old$candidate_links[[1L]]$origin_paths)
+  expect_error(projector(list(linked)), "requires paged")
+  expect_error(projector(list(linked), candidate_links = function(row, visit) visit(character()),
+    path_sink = function(...) NULL), "count mismatch")
   for (row in old$evidence_rows) {
     prefix <- sub(":.*$", ":", row$evidence_id)
     expect_identical(row$evidence_id, paste0(prefix,
@@ -25,6 +49,32 @@ test_that("Evidence parts preserve legacy identity, order, sources, links and re
 
   root <- normalizePath(withr::local_tempdir(), mustWork = TRUE)
   dir.create(file.path(root, "intermediate"))
+  paged_peptide <- peptide
+  link_sets <- stats::setNames(lapply(peptide$candidates, function(x)
+    unlist(x$origin_ids, use.names = FALSE)), vapply(peptide$candidates, `[[`, "", "candidate_id"))
+  paged_peptide$candidates <- function(visit) {
+    records <- lapply(peptide$candidates, function(x) {
+      attr(x, "neo_link_count") <- length(x$origin_ids)
+      x$origin_ids <- list()
+      attr(x, "neo_linked_origins") <- TRUE
+      x
+    })
+    visit(records)
+  }
+  paged_peptide$candidate_links <- function(candidate, visit) visit(link_sets[[candidate$candidate_id]])
+  paged_writer <- evidence_writer(root, "paged-links-", function(...) NULL, paged_links = TRUE)
+  on.exit(paged_writer$close(), add = TRUE)
+  paged_raw <- paged_writer$finish(evidence_construct(events, paged_peptide, sources,
+    "evidence-fixture", paged_writer, budget = list(record_batch = 1L, byte_batch = 5000L)))
+  validate_evidence_generated(paged_raw, events, paged_peptide)
+  paged_outputs <- evidence_output_records(paged_raw)
+  verify_checkpoint_outputs(list(output_records = paged_outputs), root)
+  paged_raw <- evidence_validate_index(paged_raw, root, paged_outputs)
+  expect_identical(paged_raw$storage_version, evidence_paged_storage_version())
+  expect_identical(evidence_materialize(paged_raw), old)
+  cat("damaged", file = file.path(root, paged_raw$candidate_paths$record$path), append = TRUE)
+  expect_error(evidence_subset(paged_raw, "candidate_links", "candidate_id",
+    candidate$candidate_id), "checksum|integrity")
   writer <- evidence_writer(root, "fixture-", function(...) NULL)
   index <- writer$finish(evidence_construct(events, peptide, sources, "evidence-fixture", writer,
     budget = list(record_batch = 1L, byte_batch = 5000L)))

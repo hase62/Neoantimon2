@@ -151,8 +151,16 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
         phase_read_checkpoint(project))
     }
     if (indexed) peptide$candidates <- peptide_candidate_pages(core_peptide)
-    somatic <- run_progress_stage(project, "postprediction_source_evidence",
-      somatic_stage_run(project, snapshot$events, peptide))
+    somatic <- run_progress_stage(project, "postprediction_source_evidence", {
+      if (indexed && stream_candidates && is.null(project$config$somatic_evidence) &&
+          inherits(core_peptide$index, "neo_peptide_sqlite_v3"))
+        peptide_linked_candidate_provider(core_peptide, function(provider) {
+          evidence_peptide <- peptide
+          evidence_peptide$candidates <- provider$candidates
+          evidence_peptide$candidate_links <- provider$candidate_links
+          somatic_stage_run(project, snapshot$events, evidence_peptide)
+        }) else somatic_stage_run(project, snapshot$events, peptide)
+    })
     if (indexed && (!stream_candidates || !is.null(somatic)))
       peptide$candidates <- run_progress_stage(project, "postprediction_candidates",
         peptide_store_read(core_peptide, "candidates")$candidates)

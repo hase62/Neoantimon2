@@ -512,7 +512,10 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
     expression_key(x$sample_id, sub("\\.[0-9]+$", "", x$transcript_id)), ""))
   sample_paths <- new.env(hash = TRUE, parent = emptyenv())
   remaining <- 4 * 1024^2
-  function(candidates) {
+  function(candidates, candidate_links = NULL, path_sink = NULL) {
+    if (!is.null(path_sink) && (!is.function(path_sink) ||
+        (!is.null(candidate_links) && !is.function(candidate_links))))
+      stop("Invalid Candidate evidence path visitor")
     lapply(candidates,function(candidate) {
     sample <- candidate$sample_id
     cached <- sample_paths[[sample]]
@@ -563,11 +566,8 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
       }
       path
     }
-    ids <- unlist(candidate$origin_ids)
-    paths <- if (indexed) {
-      batches <- lapply(seq_len(ceiling(length(ids) / 128)), function(batch) {
-        first <- (batch - 1L) * 128L + 1L
-        part <- ids[seq.int(first, min(first + 127L, length(ids)))]
+    project_page <- function(part) {
+      if (indexed) {
         saved <- mget(part, cached, ifnotfound = list(NULL), inherits = FALSE)
         missing <- part[lengths(saved) == 0L]
         local_origins <- origins(missing)
@@ -576,9 +576,47 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
           if (!is.null(saved[[id]])) return(saved[[id]])
           make_path(id, local_origins, local_peptides)
         })
+      } else lapply(part, make_path, origin_index = origin_index, peptide_index = peptide_index)
+    }
+    linked <- isTRUE(attr(candidate, "neo_linked_origins"))
+    if (linked && (is.null(path_sink) || is.null(candidate_links)))
+      stop("Linked Candidate requires paged evidence paths")
+    if (!is.null(path_sink)) {
+      seen <- 0
+      previous <- NULL
+      accept <- function(ids) {
+        if (!is.character(ids) || anyNA(ids) || any(!nzchar(ids)) || length(ids) > 256L)
+          stop("Invalid Candidate evidence link page")
+        if (linked && (anyDuplicated(ids) || !identical(ids, sort(ids, method = "radix")) ||
+            (length(ids) && !is.null(previous) &&
+              (identical(previous, ids[[1L]]) ||
+                !identical(c(previous, ids[[1L]]), sort(c(previous, ids[[1L]]), method = "radix"))))))
+          stop("Candidate evidence links are not strictly ordered")
+        if (length(ids)) for (first in seq.int(1L, length(ids), by = 128L)) {
+          part <- ids[seq.int(first, min(first + 127L, length(ids)))]
+          path_sink(candidate, project_page(part))
+        }
+        seen <<- seen + length(ids)
+        if (length(ids)) previous <<- ids[[length(ids)]]
+        invisible(NULL)
+      }
+      if (linked) candidate_links(candidate, accept) else if (length(candidate$origin_ids))
+        for (first in seq.int(1L, length(candidate$origin_ids), by = 128L))
+          accept(unlist(candidate$origin_ids[seq.int(first,
+            min(first + 127L, length(candidate$origin_ids)))], use.names = FALSE))
+      if (linked && seen != predictor_candidate_link_count(candidate))
+        stop("Candidate evidence link count mismatch")
+      return(structure(list(candidate_id = candidate$candidate_id, sample_id = candidate$sample_id,
+        origin_paths = list(), path_count = seen), class = "neo_paged_evidence_link"))
+    }
+    ids <- unlist(candidate$origin_ids)
+    paths <- if (indexed) {
+      batches <- lapply(seq_len(ceiling(length(ids) / 128)), function(batch) {
+        first <- (batch - 1L) * 128L + 1L
+        project_page(ids[seq.int(first, min(first + 127L, length(ids)))])
       })
       if (length(batches)) unlist(batches, recursive = FALSE) else list()
-    } else lapply(ids, make_path, origin_index = origin_index, peptide_index = peptide_index)
+    } else project_page(ids)
     list(candidate_id=candidate$candidate_id,sample_id=candidate$sample_id,
       origin_paths=paths)
     })

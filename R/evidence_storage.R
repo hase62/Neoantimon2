@@ -1,15 +1,64 @@
 # Physical storage for source evidence. Scientific schemas and IDs are unchanged.
 evidence_storage_version <- function() "source-evidence-parts-1"
+evidence_paged_storage_version <- function() "source-evidence-parts-2"
 evidence_fields <- function() c("event_evidence", "evidence_rows", "candidate_links", "candidate_eligibility")
 evidence_is_index <- function(x) inherits(x, "neo_evidence_parts")
 
-evidence_writer <- function(root, prefix, progress) {
+evidence_writer <- function(root, prefix, progress, paged_links = FALSE) {
   relative <- paste0("intermediate/", basename(tempfile(prefix, tmpdir = file.path(root, "intermediate"))))
   directory <- file.path(root, relative)
   if (!dir.create(directory, mode = "0700")) stop("Cannot stage evidence storage")
+  path_db <- NULL
+  ready <- FALSE
+  on.exit(if (!ready) {
+    if (!is.null(path_db) && DBI::dbIsValid(path_db)) DBI::dbDisconnect(path_db)
+    unlink(directory, recursive = TRUE)
+  }, add = TRUE)
   parts <- stats::setNames(vector("list", length(evidence_fields())), evidence_fields())
+  path_relative <- if (paged_links) file.path(relative, "candidate-paths.sqlite") else NULL
+  path_db <- if (paged_links) predictor_store_db(file.path(root, path_relative), write = TRUE) else NULL
+  if (paged_links) {
+    DBI::dbExecute(path_db, "PRAGMA synchronous=OFF")
+    DBI::dbExecute(path_db, paste("CREATE TABLE candidate_paths (candidate TEXT NOT NULL,",
+      "ordinal INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(candidate, ordinal)) WITHOUT ROWID"))
+    DBI::dbExecute(path_db, paste("CREATE TABLE candidates (candidate TEXT PRIMARY KEY,",
+      "sample TEXT NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID"))
+  }
+  path_candidate <- NULL
+  path_count <- 0
+  paths_total <- 0
+  append_paths <- function(candidate, rows) {
+    if (!paged_links || !is.character(candidate$candidate_id) || length(candidate$candidate_id) != 1L ||
+        is.na(candidate$candidate_id) || !nzchar(candidate$candidate_id) || length(rows) > 128L)
+      stop("Invalid Candidate evidence path batch")
+    if (!length(rows)) return(invisible(NULL))
+    if (is.null(path_candidate)) path_candidate <<- candidate$candidate_id
+    if (!identical(path_candidate, candidate$candidate_id)) stop("Interleaved Candidate evidence paths")
+    n <- length(rows)
+    peptide_store_transaction(path_db, peptide_store_append(path_db, "candidate_paths",
+      data.frame(candidate = rep(candidate$candidate_id, n), ordinal = path_count + seq_len(n),
+        payload = peptide_store_blobs(rows))))
+    path_count <<- path_count + n
+    paths_total <<- paths_total + n
+    invisible(NULL)
+  }
+  finish_candidate <- function(row) {
+    if (!paged_links || !inherits(row, "neo_paged_evidence_link") || length(row$origin_paths) ||
+        !is.numeric(row$path_count) || length(row$path_count) != 1L ||
+        !is.finite(row$path_count) || row$path_count < 0 || row$path_count != floor(row$path_count) ||
+        (!is.null(path_candidate) && !identical(path_candidate, row$candidate_id)) ||
+        row$path_count != path_count) stop("Candidate evidence path inventory mismatch")
+    peptide_store_append(path_db, "candidates", data.frame(candidate = row$candidate_id,
+      sample = row$sample_id, n = row$path_count))
+    path_candidate <<- NULL
+    path_count <<- 0
+    invisible(NULL)
+  }
   append <- function(field, rows, bytes) {
     if (!length(rows)) return(invisible(NULL))
+    if (paged_links && identical(field, "candidate_links") &&
+        any(!vapply(rows, inherits, TRUE, "neo_paged_evidence_link")))
+      stop("Expected paged Candidate evidence header")
     seqno <- length(parts[[field]]) + 1L
     path <- file.path(relative, sprintf("%s-%06d.rds", field, seqno))
     output <- file.path(root, path)
@@ -37,19 +86,55 @@ evidence_writer <- function(root, prefix, progress) {
     progress(field, list(rows = length(rows), batch = seqno, batch_bytes = bytes))
     invisible(NULL)
   }
-  finish <- function(meta) structure(c(meta, list(storage_version = evidence_storage_version(), parts = parts)),
-    class = "neo_evidence_parts")
-  list(append = append, finish = finish, directory = directory)
+  close_paths <- function() {
+    if (!is.null(path_db) && DBI::dbIsValid(path_db)) DBI::dbDisconnect(path_db)
+    invisible(NULL)
+  }
+  finish <- function(meta) {
+    meta <- force(meta)
+    if (!is.null(path_candidate) || path_count) stop("Incomplete Candidate evidence paths")
+    if (paged_links) {
+      totals <- DBI::dbGetQuery(path_db, paste("SELECT (SELECT count(*) FROM candidates) AS candidates,",
+        "(SELECT count(*) FROM candidate_paths) AS paths"))
+      headers <- sum(vapply(parts$candidate_links, `[[`, 0L, "rows"))
+      invalid <- DBI::dbGetQuery(path_db, paste("SELECT c.candidate FROM candidates c",
+        "LEFT JOIN candidate_paths p ON p.candidate = c.candidate GROUP BY c.candidate",
+        "HAVING count(p.ordinal) <> c.n OR (c.n > 0 AND",
+        "(min(p.ordinal) <> 1 OR max(p.ordinal) <> c.n)) LIMIT 1"))
+      orphan <- DBI::dbGetQuery(path_db, paste("SELECT p.candidate FROM candidate_paths p",
+        "LEFT JOIN candidates c ON c.candidate = p.candidate WHERE c.candidate IS NULL LIMIT 1"))
+      if (totals$candidates[[1L]] != headers || totals$paths[[1L]] != paths_total ||
+          nrow(invalid) || nrow(orphan)) stop("Candidate evidence path inventory mismatch")
+      if (!identical(DBI::dbGetQuery(path_db, "PRAGMA quick_check")[[1L]], "ok"))
+        stop("Invalid Candidate evidence path database")
+      close_paths()
+      path_record <- somatic_stage_output(file.path(root, path_relative), path_relative)
+    }
+    structure(c(meta, list(storage_version = if (paged_links) evidence_paged_storage_version() else
+      evidence_storage_version(), parts = parts), if (paged_links)
+        list(candidate_paths = list(record = path_record, count = paths_total))), class = "neo_evidence_parts")
+  }
+  ready <- TRUE
+  list(append = append, append_paths = append_paths, finish_candidate = finish_candidate,
+    finish = finish, close = close_paths, directory = directory, paged_links = paged_links)
 }
 
 evidence_output_records <- function(raw) {
   records <- lapply(evidence_fields(), function(field) lapply(raw$parts[[field]], `[[`, "record"))
-  do.call(c, records)
+  c(do.call(c, records), if (!is.null(raw$candidate_paths)) list(raw$candidate_paths$record))
 }
 
 evidence_validate_index <- function(raw, root, registered) {
-  if (!identical(raw$storage_version, evidence_storage_version()) ||
+  if (!is.character(raw$storage_version) || length(raw$storage_version) != 1L ||
+      is.na(raw$storage_version) || !raw$storage_version %in% c(evidence_storage_version(), evidence_paged_storage_version()) ||
       !identical(names(raw$parts), evidence_fields())) stop("Unsupported evidence storage index")
+  if (identical(raw$storage_version, evidence_storage_version()) && !is.null(raw$candidate_paths))
+    stop("Unexpected Candidate evidence path index")
+  if (identical(raw$storage_version, evidence_paged_storage_version()) &&
+      (!is.list(raw$candidate_paths) || !is.list(raw$candidate_paths$record) ||
+       length(raw$candidate_paths$count) != 1L || !is.numeric(raw$candidate_paths$count) ||
+       !is.finite(raw$candidate_paths$count) || raw$candidate_paths$count < 0 ||
+       raw$candidate_paths$count != floor(raw$candidate_paths$count))) stop("Invalid Candidate evidence path index")
   expected <- evidence_output_records(raw)
   index_files <- c("intermediate/input_evidence.rds", "intermediate/somatic_eligibility.rds")
   registered <- Filter(function(r) !r$path %in% index_files, registered)
@@ -88,6 +173,7 @@ evidence_accessor <- function(raw, field) {
   verified <- rep(FALSE, length(layout$part))
   connection <- NULL
   rows <- NULL
+  path_db <- NULL
   close_part <- function() {
     if (!is.null(connection)) close(connection)
     connection <<- NULL
@@ -123,9 +209,44 @@ evidence_accessor <- function(raw, field) {
         stop("Event evidence index mismatch")
       return(value)
     }
-    rows[[row]]
+    value <- rows[[row]]
+    if (field == "candidate_links" && identical(raw$storage_version, evidence_paged_storage_version())) {
+      if (!inherits(value, "neo_paged_evidence_link") || length(value$origin_paths) ||
+          !is.numeric(value$path_count) || length(value$path_count) != 1L ||
+          !is.finite(value$path_count) || value$path_count < 0 || value$path_count != floor(value$path_count))
+        stop("Invalid Candidate evidence path header")
+      if (is.null(path_db)) {
+        verify_checkpoint_outputs(list(output_records = list(raw$candidate_paths$record)), root)
+        path_db <<- predictor_store_db(file.path(root, raw$candidate_paths$record$path))
+      }
+      found <- DBI::dbGetQuery(path_db, "SELECT sample, n FROM candidates WHERE candidate = ?",
+        params = list(value$candidate_id))
+      if (nrow(found) != 1L || !identical(found$sample[[1L]], value$sample_id) ||
+          found$n[[1L]] != value$path_count) stop("Candidate evidence path inventory mismatch")
+      paths <- vector("list", value$path_count)
+      offset <- 0
+      repeat {
+        page <- DBI::dbGetQuery(path_db, paste("SELECT ordinal, payload FROM candidate_paths",
+          "WHERE candidate = ? AND ordinal > ? ORDER BY ordinal LIMIT 128"),
+          params = list(value$candidate_id, offset))
+        if (!nrow(page)) break
+        at <- offset + seq_len(nrow(page))
+        if (tail(at, 1L) > value$path_count || !identical(as.numeric(page$ordinal), as.numeric(at)))
+          stop("Candidate evidence path order mismatch")
+        paths[at] <- peptide_store_decode(page$payload)
+        offset <- offset + nrow(page)
+      }
+      if (offset != value$path_count) stop("Candidate evidence path count mismatch")
+      value <- list(candidate_id = value$candidate_id, sample_id = value$sample_id, origin_paths = paths)
+    }
+    value
   }
-  list(at = at, close = close_part)
+  list(at = at, close = function() {
+    close_part()
+    if (!is.null(path_db) && DBI::dbIsValid(path_db)) DBI::dbDisconnect(path_db)
+    path_db <<- NULL
+    invisible(NULL)
+  })
 }
 
 evidence_apply <- function(raw, field, consume) {
@@ -229,7 +350,7 @@ evidence_subset <- function(raw, field, key, ids) {
 
 evidence_materialize <- function(raw, fields = NULL) {
   if (!evidence_is_index(raw)) return(if (is.null(fields)) raw else raw[intersect(fields, names(raw))])
-  meta <- raw[setdiff(names(raw), c("storage_version", "parts"))]
+  meta <- raw[setdiff(names(raw), c("storage_version", "parts", "candidate_paths"))]
   available <- names(meta)
   # Keep legacy order and shape for explicit full-object access.
   available <- if ("policy" %in% available) c(available, "candidate_eligibility") else
@@ -352,7 +473,14 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
   if (!is.function(peptide$candidates) && anyDuplicated(vapply(peptide$candidates, `[[`, "", "candidate_id")))
     stop("Duplicate candidate identity in evidence links")
   evidence_write_records(function(accept) {
-    emit <- function(batch) for (candidate in batch) accept(compose(list(candidate)))
+    emit <- function(batch) for (candidate in batch) {
+      if (isTRUE(writer$paged_links)) {
+        header <- compose(list(candidate), candidate_links = peptide$candidate_links,
+          path_sink = writer$append_paths)
+        writer$finish_candidate(header[[1L]])
+        accept(header)
+      } else accept(compose(list(candidate)))
+    }
     if (is.function(peptide$candidates)) peptide$candidates(emit) else emit(peptide$candidates)
   }, writer, "candidate_links", budget)
   list(schema_version = somatic_evidence_version(), run_id = run_id,

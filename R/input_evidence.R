@@ -138,17 +138,19 @@ input_assay <- function(event,row,assay,source) {
 }
 
 input_evidence_path <- function(project) file.path(project$path,"intermediate","input_evidence.rds")
-input_evidence_fingerprints <- function(project, sources, legacy = FALSE) {
+input_evidence_fingerprints <- function(project, sources, legacy = FALSE, paged_links = FALSE) {
   checkpoint_fingerprints(inputs=list(events=phase_stage_output(project),
     peptides=peptide_stage_output(project),sources=lapply(sources,function(s)
       s[intersect(names(s),c("kind","sample_id","source_id","sha256","format","options","index_sha256"))])),
-    config=c(list(version=input_evidence_version()), if (!legacy) list(storage=evidence_storage_version())),
+    config=c(list(version=input_evidence_version()), if (!legacy) list(storage=if (paged_links)
+      evidence_paged_storage_version() else evidence_storage_version())),
     dependencies=list())
 }
 
 input_evidence_stage_run <- function(project,events,peptide) {
   sources <- somatic_source_files(project)
-  fp <- input_evidence_fingerprints(project, sources)
+  paged_links <- is.function(peptide$candidate_links)
+  fp <- input_evidence_fingerprints(project, sources, paged_links = paged_links)
   step <- "source_input_evidence"
   cp <- Filter(function(x) x$step_id == step, read_manifest(project$path)$checkpoints)
   if (length(cp) && checkpoint_reusable(project,step,fp))
@@ -171,7 +173,8 @@ input_evidence_stage_run <- function(project,events,peptide) {
         last <<- now
       }
     }
-    writer <- evidence_writer(project$path, "input-evidence-parts-", progress)
+    writer <- evidence_writer(project$path, "input-evidence-parts-", progress, paged_links = paged_links)
+    on.exit(writer$close(), add = TRUE)
     committed <- FALSE
     on.exit(if (!committed) unlink(writer$directory, recursive = TRUE), add = TRUE)
     raw <- evidence_construct(events, peptide, parsed, project$run_id, writer)
