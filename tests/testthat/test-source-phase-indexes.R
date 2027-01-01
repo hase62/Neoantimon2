@@ -174,3 +174,20 @@ test_that("phase checkpoint projection preserves Event values, order and validat
   expect_error(ns$phase_write_projected(c(rows, rows[1L]), path), "duplicate primary key")
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
 })
+
+test_that("source target validation indexes Events only for targeted evidence", {
+  ns <- asNamespace("Neoantimon2")
+  events <- list(list(event_id = "a", sample_id = "one"))
+  expect_invisible(ns$somatic_validate_source_targets(list(), events))
+  expect_invisible(ns$somatic_validate_source_targets(
+    list(list(kind = "expression")), events))
+  expect_invisible(ns$somatic_validate_source_targets(
+    list(list(kind = "dna_reads", sample_id = "one",
+      rows = list(list(event_id = "a")))), events))
+  expect_error(ns$somatic_validate_source_targets(
+    list(list(kind = "dna_reads", sample_id = "two",
+      rows = list(list(event_id = "a")))), events), "event/sample")
+  expect_error(ns$somatic_validate_source_targets(
+    list(list(kind = "rna_reads", sample_id = "one",
+      rows = list(list(event_id = "a"), list(event_id = "a")))), events), "Duplicate")
+})

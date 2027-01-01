@@ -441,8 +441,10 @@ somatic_event_metric_rows <- function(event,record) {
 }
 
 somatic_validate_source_targets <- function(sources,events) {
+  targeted <- Filter(function(source) source$kind %in% c("dna_reads","rna_reads","ccf","loh"), sources)
+  if (!length(targeted)) return(invisible(TRUE))
   by_id <- external_value_index(vapply(events,`[[`,"","event_id"), events)
-  for (source in sources) if (source$kind %in% c("dna_reads","rna_reads","ccf","loh")) {
+  for (source in targeted) {
     ids <- vapply(source$rows,function(row) {
       id <- somatic_row_value(row,"event_id")
       if (is.null(id)) stop("Event evidence row requires event_id")
