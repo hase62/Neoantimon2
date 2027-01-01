@@ -58,6 +58,11 @@ class AcceptanceGate(unittest.TestCase):
             (source / "origins.sqlite").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "checksum"):
                 verify_storage_artifacts(values, manifest, project)
+            (source / "origins.sqlite").write_bytes(b"origins.sqlite")
+            dbpath.write_bytes(b"not a sqlite database")
+            manifest["checkpoints"][1]["output_records"][1] = record(dbpath)
+            with self.assertRaisesRegex(ValueError, "Cannot inspect Peptide database"):
+                verify_storage_artifacts(values, manifest, project)
 
     def test_unified_membership_cannot_fall_back_to_root(self):
         with patch.object(Path, "read_text", return_value="4:memory:/age/345\n"):
