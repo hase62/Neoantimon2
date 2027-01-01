@@ -178,6 +178,13 @@ python3 "$NEO_CORE/scripts/development/compare_wgs_report_records.py" \
 
 The typed comparison covers canonical Events, the ordered Phase snapshot,
 Reconstruction, Translation, Peptide, Source and the saved input Evidence.
+If both projects lack a required checkpoint, the comparator writes
+`science: INCOMPLETE` with `missing_required` and exits 2; it does not call
+that subset a scientific match. Source checkpoints are required when the
+corresponding source input is declared. Preserve the partial comparison and
+record the missing stages if the baseline cannot complete them.
+Its `MATCH` covers these checkpoints and input Evidence only; it does not
+establish equivalence of Prediction, reports or interoperability export.
 The report comparator verifies inventory and compares all records using
 SQLite. For a storage-only comparison of prediction outputs with the same
 provider configuration, physical batch layout and run identities, run

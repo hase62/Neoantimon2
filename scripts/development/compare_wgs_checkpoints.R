@@ -2,13 +2,35 @@
 # Compare typed scientific checkpoints from independently completed projects.
 # Run outside performance timing with the installed review library.
 args <- commandArgs(TRUE)
-if (length(args) != 2L) stop("Usage: compare_wgs_checkpoints.R BASELINE_PROJECT PROJECT")
-paths <- vapply(args, normalizePath, "", mustWork = TRUE)
-if (identical(paths[[1L]], paths[[2L]])) stop("Use independently generated projects")
+if (sys.nframe() == 0L && length(args) != 2L)
+  stop("Usage: compare_wgs_checkpoints.R BASELINE_PROJECT PROJECT")
+paths <- if (length(args) == 2L) vapply(args, normalizePath, "", mustWork = TRUE) else character()
+if (length(paths) && identical(paths[[1L]], paths[[2L]])) stop("Use independently generated projects")
 lib <- Sys.getenv("NEO_WORKFLOW_R_LIB")
 if (nzchar(lib)) .libPaths(c(lib, .libPaths()))
 ns <- asNamespace("Neoantimon2")
 manifest <- lapply(paths, ns$read_manifest)
+verified_checkpoints <- new.env(hash = TRUE, parent = emptyenv())
+
+# A matching subset is useful evidence, but is not a full scientific match.
+# Source checkpoints are optional only when neither input declares that source.
+checkpoint_completeness <- function(summary, evidence, manifests) {
+  required <- c("phase_resolution.json", "sequence_reconstruction.rds",
+    "translation_resolution.rds", "peptide_candidates.rds")
+  source_roles <- c("star_fusion", "arriba", "splice_structure", "spliceai_vcf",
+    "star_junction", "somatic_sv_vcf", "nucleic_acid_fragment", "transcript_scan")
+  roles <- unique(unlist(lapply(manifests, function(m)
+    lapply(m$input_records, `[[`, "input_role")), use.names = FALSE))
+  if (any(roles %in% source_roles)) required <- c(required, "source_event_extension.rds")
+  if ("somatic_sv_vcf" %in% roles) required <- c(required, "source_bnd_import.rds")
+  states <- stats::setNames(vapply(summary, `[[`, "", "comparison"),
+    vapply(summary, `[[`, "", "file"))
+  missing <- required[is.na(match(required, names(states))) |
+    states[match(required, names(states))] != "IDENTICAL"]
+  if (!identical(evidence$comparison, "IDENTICAL")) missing <- c(missing, "input_evidence")
+  list(science = if (length(missing)) "INCOMPLETE" else "MATCH",
+    missing_required = as.list(missing))
+}
 
 verify <- function(name) {
   relative <- paste0("intermediate/", name)
@@ -18,9 +40,16 @@ verify <- function(name) {
       recursive = FALSE)
     bound <- Filter(function(x) identical(x$path, relative), records)
     if (!length(bound) && !file.exists(file)) return(FALSE)
-    if (length(bound) != 1L || !identical(bound[[1L]]$checksum$value,
-      digest::digest(file = file, algo = "sha256", serialize = FALSE)))
-      stop("Damaged or unregistered checkpoint: ", name, " side ", i)
+    owner <- Filter(function(cp) any(vapply(cp$output_records,
+      function(x) identical(x$path, relative), TRUE)), manifest[[i]]$checkpoints)
+    if (length(owner) != 1L || !identical(owner[[1L]]$status, "COMPLETED") ||
+        length(bound) != 1L)
+      stop("Damaged, incomplete or unregistered checkpoint: ", name, " side ", i)
+    key <- paste(i, owner[[1L]]$step_id, sep = ":")
+    if (is.null(verified_checkpoints[[key]])) {
+      ns$verify_checkpoint_outputs(owner[[1L]], paths[[i]])
+      verified_checkpoints[[key]] <- TRUE
+    }
     TRUE
   }, TRUE)
 }
@@ -314,8 +343,12 @@ main <- function() {
     }
     list(file = relative, comparison = "IDENTICAL", method = method, top_level_records = records)
   })
-  cat(jsonlite::toJSON(list(science = "MATCH", checkpoints = summary,
-    input_evidence = compare_input_evidence()), pretty = TRUE,
+  evidence <- compare_input_evidence()
+  assessment <- checkpoint_completeness(summary, evidence, manifest)
+  cat(jsonlite::toJSON(c(assessment, list(comparison_scope = "checkpoints_and_input_evidence",
+    checkpoints = summary,
+    input_evidence = evidence)), pretty = TRUE,
     auto_unbox = TRUE), "\n")
+  if (!identical(assessment$science, "MATCH")) quit(save = "no", status = 2L)
 }
-main()
+if (sys.nframe() == 0L) main()

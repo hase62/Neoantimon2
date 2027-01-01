@@ -415,6 +415,8 @@ builds a phased CLI replay with SAVANA and Severus and a mock predictor;
 it requires no patient data or licensed executable. Compare independent
 projects with the [typed checkpoint comparison](../../scripts/development/compare_wgs_checkpoints.R)
 and the [saved report comparator](../../scripts/development/compare_wgs_reports.py).
+Missing required checkpoints produce `INCOMPLETE` and exit 2 rather than a
+scientific match; the checkpoint comparison does not cover Prediction or reports.
 The latter verifies the report manifest and predictor identity before
 comparing scientific records. Time the comparison separately from analysis.
 
