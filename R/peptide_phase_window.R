@@ -199,9 +199,14 @@ peptide_phase_candidate <- function(origins) {
 peptide_phase_group_summary <- function(states, ids, conditions) {
   confirming <- peptide_phase_resolved(states)
   pending <- states %in% c("phase_dependent", "undetermined")
+  peptide_phase_summary(states, peptide_phase_ids(ids[confirming]),
+    peptide_phase_ids(ids[pending]), conditions)
+}
+
+peptide_phase_summary <- function(states, supporting, conditional, conditions) {
   list(peptide_phase_status = intersect(c("resolved", "phase_invariant", "undetermined",
     "phase_dependent", "not_applicable"), states)[[1L]],
-    phase_supporting_origin_ids = peptide_phase_ids(ids[confirming]),
-    phase_conditional_origin_ids = peptide_phase_ids(ids[pending]),
+    phase_supporting_origin_ids = supporting,
+    phase_conditional_origin_ids = conditional,
     phase_conditions = sorted_records(conditions))
 }

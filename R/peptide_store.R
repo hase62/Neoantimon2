@@ -282,8 +282,13 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     finish_group <- function(group) {
       if (!length(group$presenters)) return(invisible(NULL))
       ids <- unlist(group$ids, use.names = FALSE)
-      phase <- peptide_phase_group_summary(unlist(group$states, use.names = FALSE),
-        ids, group$conditions)
+      # The database already yields distinct Origin IDs in radix byte order.
+      # Keep a byte of phase membership per Origin instead of another ID
+      # or status vector, and project the two subsets only at serialization.
+      flags <- unlist(group$flags, use.names = FALSE)
+      phase <- peptide_phase_summary(group$states, as.list(ids[flags == as.raw(1L)]),
+        as.list(ids[flags == as.raw(2L)]),
+        unique(unlist(group$conditions, recursive = FALSE, use.names = FALSE)))
       prepared <- peptide_candidate_group(list(group$first), group$self, contract)
       prepared$origin_ids <- as.list(ids)
       prepared$gene_symbols <- as.list(sort(group$genes, method = "radix"))
@@ -316,19 +321,24 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
           presenters <- Filter(function(p) first$peptide_length %in% peptide_class_lengths(policy, p$hla_class),
             resolved[[ct$presenter_subject_id]])
           group <- list(key = key, first = first, presenters = presenters,
-            self = exact[[first$ligand_sequence]], ids = list(), states = list(),
-            genes = character(), conditions = list())
+            self = exact[[first$ligand_sequence]], ids = list(), flags = list(),
+            states = character(), genes = character(), conditions = list())
           groups_processed <- groups_processed + 1
           tick(groups_processed, list(sample_peptides = groups_processed))
         }
         if (!length(group$presenters)) next
         rows <- lapply(payloads[part], unserialize)
         group$ids[[length(group$ids) + 1L]] <- page$id[part]
-        group$states[[length(group$states) + 1L]] <- vapply(rows, function(o)
-          if (is.null(o$peptide_phase_status)) "not_applicable" else o$peptide_phase_status, "")
+        states <- vapply(rows, function(o) if (is.null(o$peptide_phase_status))
+          "not_applicable" else o$peptide_phase_status, "")
+        group$states <- union(group$states, states)
+        flags <- raw(length(rows))
+        flags[peptide_phase_resolved(states)] <- as.raw(1L)
+        flags[states %in% c("phase_dependent", "undetermined")] <- as.raw(2L)
+        group$flags[[length(group$flags) + 1L]] <- flags
         group$genes <- unique(c(group$genes, as.character(unlist(lapply(rows, `[[`, "gene_symbol")))))
-        group$conditions <- unique(c(group$conditions,
-          unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE)))
+        conditions <- unique(unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE))
+        if (length(conditions)) group$conditions[[length(group$conditions) + 1L]] <- conditions
       }
     }
     if (!is.null(group)) finish_group(group)

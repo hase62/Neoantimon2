@@ -127,3 +127,46 @@ test_that("plain peptide records match jsonlite round trips and atomic JSON byte
   Neoantimon2:::atomic_json(current, new)
   expect_identical(readBin(old, "raw", file.size(old)), readBin(new, "raw", file.size(new)))
 })
+
+test_that("compact phase paths keep the first shortest edge and its evidence", {
+  ns <- asNamespace("Neoantimon2")
+  edge <- function(a, b, orientation, evidence) list(kind = "block_orientation",
+    source_block = a, target_block = b, orientation = orientation, evidence = evidence,
+    anchors = list(list(o = "retained on Event")))
+  row <- function(id, block, links = list(), phase_status = "EVALUATED") {
+    list(event_id = id, patient_id = "person", sample_id = "sample", contig = "c",
+      phase_status = phase_status, phase_links_json = links,
+      event_details_json = list(phase_assertions = list(list(block_id = block, local_side = "LEFT"))))
+  }
+  rows <- list(row("a", "A", list(
+    edge("A", "B", "FLIPPED", "SHARED_MARKER"),
+    edge("A", "B", "SAME", "SOURCE_ASSERTION"),
+    edge("A", "C", "CONFLICT", "SHARED_MARKER"))),
+    row("b", "B", list(edge("B", "C", "FLIPPED", "SHARED_MARKER"))), row("c", "C"),
+    row("d", "C", phase_status = "NOT_EVALUABLE"))
+  index <- ns$phase_relation_index(rows)
+  expect_identical(ns$phase_relative_events(index, "a", "b"),
+    list(relation = "OPPOSITE_HAPLOTYPE", evidence = "SHARED_MARKER"))
+  expect_identical(ns$phase_relative_events(index, "a", "c"),
+    list(relation = "SAME_HAPLOTYPE", evidence = "TRANSITIVE"))
+  expect_identical(ns$phase_relative_events(index, "c", "b"),
+    list(relation = "OPPOSITE_HAPLOTYPE", evidence = "SHARED_MARKER"))
+  expect_identical(ns$phase_relative_events(index, "c", "d"),
+    list(relation = "UNKNOWN", evidence = "NONE"))
+})
+
+test_that("phase checkpoint projection preserves Event values, order and validation", {
+  ns <- asNamespace("Neoantimon2")
+  inputs <- c("source_a.vcf", "source_b_flipped.vcf")
+  files <- vapply(inputs, function(name)
+    normalizePath(testthat::test_path("..", "fixtures", "phase", name)), "")
+  p <- phase_event_test_project(files, rep("somatic_vcf", length(files)), inputs)
+  rows <- ns$event_import_project(p)
+  expected <- ns$phase_resolve_events(rows)
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  ns$phase_write_projected(rows, path)
+  expect_identical(ns$json_read_records(path), ns$external_plain(expected))
+  expect_error(ns$phase_write_projected(c(rows, rows[1L]), path), "duplicate primary key")
+  expect_identical(ns$json_read_records(path), ns$external_plain(expected))
+})

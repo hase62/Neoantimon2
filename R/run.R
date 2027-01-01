@@ -40,7 +40,13 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
     snapshot$events <- local({
       imported <- run_progress_stage(project, "event_import",
         event_stage_run(project, reference(TRUE)))
-      run_progress_stage(project, "phase", phase_stage_run(project, imported))
+      run_progress_stage(project, "phase", {
+        phased <- phase_stage_run(project, imported, separate_reload = TRUE)
+        if (!is.null(phased)) phased else {
+          imported <- NULL
+          phase_read_validated(project)
+        }
+      })
     })
     # Scope each input to its last scientific consumer. Staged records remain
     # recoverable even as translation and reconstruction are released.
