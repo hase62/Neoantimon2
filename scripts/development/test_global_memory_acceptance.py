@@ -1,16 +1,64 @@
 """Independent tests for the full acceptance gate. No workflow or licence needed."""
 import tempfile
 import unittest
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
 from measure_wgs_memory import cgroup_location, one_cpu, proc_cgroup
 from shirokane_wgs_accounting import main as age_precheck, read_accounting
 from verify_global_memory_acceptance import (compare_limits, inventory, oom_unchanged, publish,
-                                              sha256, verify_fixture_scope, verify_job, verify_run_processes)
+                                              sha256, storage_environment, validate_storage_settings,
+                                              verify_storage_artifacts, verify_storage_environment,
+                                              verify_fixture_scope, verify_job,
+                                              verify_run_processes)
 
 
 class AcceptanceGate(unittest.TestCase):
+    def test_storage_settings_bind_requested_mode_to_checked_artifacts(self):
+        values = storage_environment({"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1"})
+        verify_storage_environment(values, {"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1"})
+        with self.assertRaisesRegex(ValueError, "differ from synthetic"):
+            verify_storage_environment(values, {})
+        with self.assertRaisesRegex(ValueError, "requires Peptide v3"):
+            storage_environment({"NEO_SOURCE_STORAGE": "sqlite-v1"})
+        with self.assertRaisesRegex(ValueError, "Invalid NEO_SOURCE_STORAGE"):
+            storage_environment({"NEO_SOURCE_STORAGE": "typo"})
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected"):
+            validate_storage_settings({})
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            source = project / "intermediate/source-store-fixture"
+            source.mkdir(parents=True)
+            (project / "intermediate/source_event_extension.rds").write_bytes(b"source")
+            (project / "intermediate/peptide_candidates.rds").write_bytes(b"peptide")
+            for name in ("inventory.rds", "hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite"):
+                (source / name).write_bytes(name.encode())
+            dbpath = project / "intermediate/peptide-store-fixture.sqlite"
+            with sqlite3.connect(dbpath) as db:
+                db.execute("CREATE TABLE candidate_origin_links(id TEXT)")
+            def record(path):
+                return {"path": str(path.relative_to(project)), "checksum":
+                        {"algorithm": "sha256", "scope": "file", "value": sha256(path)}}
+            source_records = [record(project / "intermediate/source_event_extension.rds")]
+            source_records += [record(source / name) for name in
+                               ("inventory.rds", "hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite")]
+            peptide_records = [record(project / "intermediate/peptide_candidates.rds"), record(dbpath)]
+            manifest = {"checkpoints": [{"step_id": "source_event_extension", "status": "COMPLETED",
+                                         "output_records": source_records},
+                                        {"step_id": "peptide_candidates", "status": "COMPLETED",
+                                         "output_records": peptide_records}]}
+            verify_storage_artifacts(values, manifest, project)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                verify_storage_artifacts(storage_environment({}), manifest, project)
+            missing = {"checkpoints": [{**manifest["checkpoints"][0], "output_records": source_records[:-1]},
+                                       manifest["checkpoints"][1]]}
+            with self.assertRaisesRegex(ValueError, "Incomplete Source"):
+                verify_storage_artifacts(values, missing, project)
+            (source / "origins.sqlite").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                verify_storage_artifacts(values, manifest, project)
+
     def test_unified_membership_cannot_fall_back_to_root(self):
         with patch.object(Path, "read_text", return_value="4:memory:/age/345\n"):
             self.assertIsNone(proc_cgroup("self"))

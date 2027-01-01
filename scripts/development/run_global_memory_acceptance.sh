@@ -45,6 +45,12 @@ else
         qstat -j "$JOB_ID" > "$output/age-request.txt" 2>&1 || :
     fi
 fi
+python3 - > "$output/storage-settings.json" <<'PY'
+import json
+import os
+from verify_global_memory_acceptance import storage_environment
+print(json.dumps(storage_environment(os.environ), indent=2))
+PY
 df -Pk "$output" > "$output/disk-before.tsv"
 # Build from the fixed source without writing compiled objects into the checkout.
 mkdir "$output/package-source"

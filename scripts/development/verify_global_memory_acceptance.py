@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -23,6 +24,98 @@ EXPORT_FILES = {
     "events.tsv", "source_events.tsv", "long_read_events.tsv", "query_coverage.tsv",
     "candidate_origin_links.tsv",
 }
+
+STORAGE_MODES = {
+    "NEO_CONTEXT_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
+    "NEO_PEPTIDE_STORAGE": ("auto", {"auto", "sqlite", "sqlite-v3", "legacy"}),
+    "NEO_SOURCE_STORAGE": ("auto", {"auto", "sqlite-v1"}),
+    "NEO_PREDICTION_PLAN_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
+    "NEO_PREDICTION_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
+    "NEO_WGS_RUN_PROCESSES": ("split", {"split", "single"}),
+}
+
+
+def storage_environment(environ):
+    values = {name: environ.get(name, default) for name, (default, _) in STORAGE_MODES.items()}
+    if not values["NEO_WGS_RUN_PROCESSES"]:
+        values["NEO_WGS_RUN_PROCESSES"] = "split"
+    validate_storage_settings(values)
+    return values
+
+
+def validate_storage_settings(values):
+    require(isinstance(values, dict) and set(values) == set(STORAGE_MODES),
+            "Missing or unexpected storage settings")
+    for name, (_, allowed) in STORAGE_MODES.items():
+        require(isinstance(values[name], str) and values[name] in allowed,
+                f"Invalid {name}")
+    if values["NEO_SOURCE_STORAGE"] == "sqlite-v1":
+        require(values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3",
+                "Staged Source requires Peptide v3")
+
+
+def verify_storage_environment(recorded, environ):
+    validate_storage_settings(recorded)
+    require(storage_environment(environ) == recorded,
+            "Current storage settings differ from synthetic acceptance")
+
+
+def verify_storage_artifacts(values, manifest, project):
+    validate_storage_settings(values)
+    ids = [x["step_id"] for x in manifest["checkpoints"]]
+    require(len(ids) == len(set(ids)), "Duplicate checkpoint identity")
+    checkpoints = {x["step_id"]: x for x in manifest["checkpoints"]}
+    for step in ("source_event_extension", "peptide_candidates"):
+        cp = checkpoints.get(step, {})
+        require(cp.get("status") == "COMPLETED" and cp.get("output_records"),
+                f"Missing completed {step} checkpoint")
+        names = [item["path"] for item in cp["output_records"]]
+        require(len(names) == len(set(names)), "Duplicate checkpoint output")
+        for item in cp["output_records"]:
+            name = item["path"]
+            require(isinstance(name, str) and re.fullmatch(r"intermediate/[A-Za-z0-9._/-]+", name)
+                    and all(part not in ("", ".", "..") for part in name.split("/")),
+                    "Unsafe checkpoint path")
+            path = project / name
+            require(path.is_file() and not path.is_symlink(), "Missing or unsafe checkpoint file")
+            try:
+                path.resolve(strict=True).relative_to(project.resolve(strict=True))
+            except ValueError as error:
+                raise ValueError("Checkpoint escapes the project") from error
+            checksum = item["checksum"]
+            require(checksum.get("algorithm") == "sha256" and checksum.get("scope") == "file"
+                    and sha256(path) == checksum.get("value"), "Checkpoint checksum mismatch")
+    source = checkpoints.get("source_event_extension", {})
+    source_paths = [x["path"] for x in source.get("output_records", [])]
+    staged = any(re.fullmatch(r"intermediate/source-store-[A-Za-z0-9._-]+/inventory[.]rds", x)
+                 for x in source_paths)
+    require(staged == (values["NEO_SOURCE_STORAGE"] == "sqlite-v1"),
+            "Source checkpoint does not match recorded storage mode")
+    require("intermediate/source_event_extension.rds" in source_paths, "Missing Source descriptor")
+    if staged:
+        inventories = [x for x in source_paths if x.endswith("/inventory.rds")]
+        require(len(inventories) == 1, "Ambiguous Source inventory")
+        directory = inventories[0].rsplit("/", 1)[0]
+        require(set(source_paths) == {"intermediate/source_event_extension.rds"} |
+                {directory + "/" + name for name in ("inventory.rds", "hypotheses.sqlite", "origins.sqlite",
+                                                         "self.sqlite", "candidates.sqlite")},
+                "Incomplete Source checkpoint inventory")
+    if values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3":
+        peptide = checkpoints.get("peptide_candidates", {})
+        require(any(x["path"] == "intermediate/peptide_candidates.rds"
+                    for x in peptide.get("output_records", [])), "Missing Peptide descriptor")
+        paths = [x["path"] for x in peptide.get("output_records", [])
+                 if re.fullmatch(r"intermediate/peptide-store-[A-Za-z0-9._-]+[.]sqlite", x["path"])]
+        require(len(paths) == 1, "Missing Peptide v3 storage")
+        path = project / paths[0]
+        require(path.is_file() and not path.is_symlink(), "Missing or unsafe Peptide database")
+        try:
+            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+                found = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                   ("candidate_origin_links",)).fetchone()
+        except sqlite3.Error as error:
+            raise ValueError("Cannot inspect Peptide database") from error
+        require(found is not None, "Peptide checkpoint is not v3")
 
 
 def load(path):
@@ -245,6 +338,8 @@ def verify(scope, evidence, fixed_head=None):
     require(re.fullmatch("[0-9a-f]{40}", core) is not None, "Invalid fixed Core SHA")
     require(fixed_head is None or core == fixed_head, "Wrong evidence Core SHA")
     launch = load(evidence / "limits.json")
+    storage = load(evidence / "storage-settings.json")
+    validate_storage_settings(storage)
     if scope != "control":
         require(launch.get("mode") == scope, "Evidence was collected for a different acceptance mode")
     require((evidence / "workflow.exit").read_text().strip() == "0", "Workflow failed")
@@ -266,6 +361,7 @@ def verify(scope, evidence, fixed_head=None):
 
     manifest_file = work / "project/manifest/run.json"
     manifest = load(manifest_file)
+    verify_storage_artifacts(storage, manifest, work / "project")
     report = load(work / "report/manifest.json")
     export_dir = work / "project/results/export_bundle"
     export = load(export_dir / "manifest.json")
@@ -302,7 +398,7 @@ def verify(scope, evidence, fixed_head=None):
                     row["elapsed_sec"] >= 0 and row["cpu_sec"] >= 0 and
                     set(row["process_io"]) >= {"read_bytes", "write_bytes"}
                     for pid, row in obs[name]), f"Missing independent reopen measurement: {name}")
-    summary = dict(scope=scope, core_sha=core, predictor="deterministic mock", report_files=report_files,
+    summary = dict(scope=scope, core_sha=core, predictor="deterministic mock", storage_settings=storage, report_files=report_files,
                    export_payload_files=export_files,
                    preflight_events=states["preflight"]["event_count"],
                    phase_events=latest("phase_assertion_generation")["events"],
@@ -369,7 +465,7 @@ def verify(scope, evidence, fixed_head=None):
     if scope != "control":
         summary["age"] = age
         summary["evidence_sha256"] = {
-            name: sha256(evidence / name) for name in ("limits.json", "memory/memory.json", "memory/samples.jsonl",
+            name: sha256(evidence / name) for name in ("limits.json", "storage-settings.json", "memory/memory.json", "memory/samples.jsonl",
                                                      "fixture.sha256", "fixture-profile", "workflow.exit")}
         require(disk_observations > 0 and measured_count(memory["work_allocated_final_bytes"]) and
                 memory["work_allocated_final_bytes"] > 0, "Missing sampled disk measurements")
@@ -421,11 +517,14 @@ def main():
     receipt.add_argument("--publish", action="store_true")
     receipt.add_argument("--require-receipt", action="store_true")
     parser.add_argument("--fixed-head")
+    parser.add_argument("--require-storage-env", action="store_true")
     args = parser.parse_args()
     try:
         path = args.evidence / ("site-limit.json" if args.scope == "site-limit" else "acceptance.json")
         prior = load(path) if args.require_receipt else None
         result = verify(args.scope, args.evidence, args.fixed_head)
+        if args.require_storage_env:
+            verify_storage_environment(result["storage_settings"], os.environ)
         if result.get("fixture_profile") == "class-i":
             require(not args.require_receipt, "Class I supplemental fixture cannot authorize the real-data gate")
             path = path.with_name("class-i-" + path.name)

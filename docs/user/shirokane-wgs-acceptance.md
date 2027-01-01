@@ -106,6 +106,11 @@ the allocated job before invoking the runner, and record both values in the
 trial evidence. Use a fresh output directory. This path still materializes
 Source data in reporting and export; a small synthetic pass or a site-limit
 run is not the strict full-scale receipt required for the patient-run gate.
+The runner records the storage and worker settings, and the finalizer checks
+the registered Source and Peptide checkpoint files and checksums. A later
+real-data gate requires the same storage and worker settings as the verified
+synthetic receipt. Unsupported experimental prerequisites fail rather than
+silently switching back to the default Source path.
 
 ## Verify the finished synthetic job
 

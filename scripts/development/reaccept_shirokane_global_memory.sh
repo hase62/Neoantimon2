@@ -23,7 +23,7 @@ case "${1:-}" in
         : "${NEO_SYNTHETIC_32_EVIDENCE:?Set the finished strict synthetic output directory}"
         case "$NEO_SYNTHETIC_32_EVIDENCE" in /*) ;; *) exit 64 ;; esac
         python3 "$scripts/verify_global_memory_acceptance.py" full "$NEO_SYNTHETIC_32_EVIDENCE" \
-            --fixed-head "$NEO_FIXED_HEAD" --require-receipt
+            --fixed-head "$NEO_FIXED_HEAD" --require-receipt --require-storage-env
         if [ "$1" = verify-synthetic ]; then exit 0; fi
         mode=site-limit
         if [ "$1" = run ]; then mode=full; fi
