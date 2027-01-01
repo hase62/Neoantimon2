@@ -81,9 +81,10 @@ external_indexed_candidate_plan <- function(visit, project_batch, directory, pro
   unsupported <- 0L
   presenters <- new.env(hash = TRUE, parent = emptyenv())
   inline_limit <- if (is.null(peptide_fragment)) 64 * 1024^2 else 8 * 1024^2
+  has_legacy_fragment <- !is.null(peptide_fragment) && !identical(project_batch, identity)
 
   path <- function(name) file.path(directory, name)
-  external_write_tsv_visit(function(emit) visit(function(rows) {
+  produce_coverage <- function(emit) visit(function(rows) {
     seqs <- vapply(rows, `[[`, "", "peptide_sequence")
     keys <- vapply(rows, `[[`, "", "mhc_key")
     eligible <- vapply(keys, function(key) {
@@ -94,28 +95,33 @@ external_indexed_candidate_plan <- function(visit, project_batch, directory, pro
       }
       known
     }, TRUE, USE.NAMES = FALSE)
-    DBI::dbWithTransaction(db, {
-      DBI::dbExecute(db, "INSERT OR IGNORE INTO sequences VALUES (?)", params = list(unique(seqs)))
-      if (any(eligible)) {
-        ids <- paste(seqs[eligible], keys[eligible], sep = "\037")
-        items <- lapply(rows[eligible], function(c) c[external_query_fields()])
-        DBI::dbAppendTable(db, "query_page", data.frame(id = ids, payload = peptide_store_blobs(items)))
-        DBI::dbExecute(db, "INSERT OR IGNORE INTO queries SELECT id, payload FROM query_page ORDER BY rowid")
-        DBI::dbExecute(db, "DELETE FROM query_page")
-      }
-    })
+    DBI::dbExecute(db, "INSERT OR IGNORE INTO sequences VALUES (?)", params = list(unique(seqs)))
+    if (any(eligible)) {
+      ids <- paste(seqs[eligible], keys[eligible], sep = "\037")
+      items <- lapply(rows[eligible], function(c) c[external_query_fields()])
+      DBI::dbAppendTable(db, "query_page", data.frame(id = ids, payload = peptide_store_blobs(items)))
+      DBI::dbExecute(db, "INSERT OR IGNORE INTO queries SELECT id, payload FROM query_page ORDER BY rowid")
+      DBI::dbExecute(db, "DELETE FROM query_page")
+    }
     emit(Map(function(c, ok) list(candidate_id = c$candidate_id,
       pmhc_query_status = if (ok) "ELIGIBLE" else "UNSUPPORTED_PRESENTER"), rows, eligible))
     raw_fields <<- external_fields(rows, raw_fields)
     raw_bytes <<- raw_bytes + external_array_payload_bytes(rows)
-    projected <- project_batch(rows)
-    fields <<- external_fields(projected, fields)
-    bytes <<- bytes + external_array_payload_bytes(projected)
     count <<- count + length(rows)
-    if (!is.null(provisional))
-      provisional <<- if (bytes > inline_limit && count > 16L) NULL else c(provisional, projected)
+    # When the existing large-envelope branch is selected, it derives the
+    # header from the raw fields plus the two Evidence columns. An additional
+    # display projection during inventory cannot change that contract.
+    if (!has_legacy_fragment || !is.null(provisional)) {
+      projected <- project_batch(rows)
+      fields <<- external_fields(projected, fields)
+      bytes <<- bytes + external_array_payload_bytes(projected)
+      if (!is.null(provisional))
+        provisional <<- if (bytes > inline_limit && count > 16L) NULL else c(provisional, projected)
+    }
     unsupported <<- unsupported + sum(!eligible)
-  }), c("candidate_id", "pmhc_query_status"), path("query_coverage.tsv"), project)
+  })
+  DBI::dbWithTransaction(db, external_write_tsv_visit(produce_coverage,
+    c("candidate_id", "pmhc_query_status"), path("query_coverage.tsv"), project))
   external_write_tsv_visit(function(emit) peptide_store_rows(db, "sequences", "seq",
     function(page) { emit(lapply(page$seq, function(seq) list(peptide_sequence = seq))); FALSE }, 4096L),
     "peptide_sequence", path("peptides.tsv"), project)
@@ -123,8 +129,7 @@ external_indexed_candidate_plan <- function(visit, project_batch, directory, pro
     function(page) { emit(peptide_store_decode(page$payload)); FALSE }, 4096L),
     external_query_fields(), path("pmhc_queries.tsv"), project)
 
-  legacy_fragment <- !is.null(peptide_fragment) && !identical(project_batch, identity) &&
-    count > 16L && bytes > 8 * 1024^2
+  legacy_fragment <- has_legacy_fragment && is.null(provisional)
   candidate_visitor <- function(emit) visit(function(rows) emit(project_batch(rows)))
   if (legacy_fragment) fields <- sort(unique(c(raw_fields, "tumor_vaf", "dna_vaf_display")), method = "radix")
   if (is.null(provisional))
