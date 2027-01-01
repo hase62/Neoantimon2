@@ -14,6 +14,19 @@ test_that("SNV comparisons share physical queries and keep distinct Origin mappi
   events <- list(list(event_id = "snv", event_role = "somatic", event_type = "SNV"),
     list(event_id = "indel", event_role = "somatic", event_type = "DEL"))
   plan <- Neoantimon2:::snv_pair_plan(list(a, b), origins, events, "mhc1_presentation")
+  by_origin <- stats::setNames(origins, vapply(origins, `[[`, "", "origin_id"))
+  sorted_a <- a
+  sorted_a$origin_ids <- as.list(sort(unlist(a$origin_ids, use.names = FALSE), method = "radix"))
+  link_map <- list(mutant = unlist(sorted_a$origin_ids, use.names = FALSE),
+    `also-a-native-candidate` = unlist(b$origin_ids, use.names = FALSE))
+  linked_a <- sorted_a; linked_a$origin_ids <- list(); linked_a$n_origins <- length(sorted_a$origin_ids)
+  linked_b <- b; linked_b$origin_ids <- list(); linked_b$n_origins <- length(b$origin_ids)
+  streamed <- Neoantimon2:::snv_pair_plan(list(linked_a, linked_b), function(ids) by_origin[ids],
+    events, "mhc1_presentation", candidate_links = function(candidate, visit) {
+      ids <- link_map[[candidate$candidate_id]]
+      for (i in seq_along(ids)) visit(ids[[i]])
+    })
+  expect_identical(streamed, Neoantimon2:::snv_pair_plan(list(sorted_a, b), origins, events, "mhc1_presentation"))
   expect_length(plan$queries, 1L)
   expect_length(plan$pairs, 4L)
   expect_identical(plan$pairs[[2L]]$wild_type_basis, "PATIENT_NORMAL_RECONSTRUCTION")
@@ -111,6 +124,29 @@ test_that("paged prediction membership matches the in-memory index", {
     "Invalid prediction candidate identity")
 })
 
+test_that("paged WT planning preserves no-call, compound and phase reasons", {
+  n <- asNamespace("Neoantimon2")
+  candidate <- predictor_test_candidate("mutant", "ACDEFGHIK")
+  candidate$origin_ids <- as.list(c("compound", "no-call", "phase", "resolved"))
+  make_origin <- function(id, events, phase = "resolved", callability = "COORDINATE_ALIGNED")
+    list(origin_id = id, source_event_ids = as.list(events), wt_peptide_sequence = "ACDEYGHIK",
+      peptide_phase_status = phase, germline_context_ids = list(),
+      wt_comparison_status = callability, normal_sequence_ref = "normal")
+  origins <- list(make_origin("compound", c("snv", "indel")),
+    make_origin("no-call", "snv", callability = "GERMLINE_CALLABILITY_GAP"),
+    make_origin("phase", "snv", phase = "undetermined"), make_origin("resolved", "snv"))
+  by_id <- stats::setNames(origins, vapply(origins, `[[`, "", "origin_id"))
+  expected <- n$snv_pair_plan(list(candidate), origins, "snv", "mhc1_presentation")
+  linked <- candidate; linked$origin_ids <- list(); linked$n_origins <- length(candidate$origin_ids)
+  actual <- n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv", "mhc1_presentation",
+    candidate_links = function(candidate, visit) {
+      visit(c("compound", "no-call")); visit(c("phase", "resolved"))
+    })
+  expect_identical(actual, expected)
+  expect_identical(lapply(actual$pairs, `[[`, "reason"), list("COMPOUND_SOMATIC_ORIGIN",
+    "GERMLINE_CALLABILITY_GAP", "PEPTIDE_PHASE_UNRESOLVED", NULL))
+})
+
 test_that("WT planning pages preserve canonical bytes, native artifacts and all pair records", {
   n <- asNamespace("Neoantimon2")
   storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
@@ -125,6 +161,71 @@ test_that("WT planning pages preserve canonical bytes, native artifacts and all 
       peptide_phase_status = "resolved", germline_context_ids = list(),
       wt_comparison_status = "COORDINATE_ALIGNED", normal_sequence_ref = "normal-é"))
   by_id <- stats::setNames(origins, unlist(native$origin_ids))
+  # A linked Candidate need not materialize a concentrated Origin array.
+  sorted_ids <- sort(unlist(native$origin_ids, use.names = FALSE), method = "radix")
+  sorted_candidate <- native; sorted_candidate$origin_ids <- as.list(sorted_ids)
+  linked <- native
+  linked$origin_ids <- list()
+  linked$n_origins <- length(sorted_ids)
+  page_sizes <- integer()
+  links <- function(candidate, visit) {
+    stopifnot(identical(candidate$candidate_id, native$candidate_id))
+    for (first in seq.int(1L, length(sorted_ids), by = 128L)) {
+      ids <- sorted_ids[seq.int(first, min(first + 127L, length(sorted_ids)))]
+      page_sizes <<- c(page_sizes, length(ids))
+      visit(ids)
+    }
+  }
+  direct <- n$snv_pair_plan(list(sorted_candidate), origins, "snv", "mhc1_presentation")
+  streamed <- n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+    "mhc1_presentation", candidate_links = links)
+  expect_identical(streamed, direct)
+  expect_true(length(page_sizes) > 1L && max(page_sizes) <= 128L)
+  expect_error(n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+    "mhc1_presentation", candidate_links = function(candidate, visit) visit(rep("x", 257L))),
+    "link page")
+  expect_error(n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+    "mhc1_presentation", candidate_links = function(candidate, visit) visit(sorted_ids[[1L]])),
+    "link count mismatch")
+  expect_error(n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+    "mhc1_presentation", candidate_links = function(candidate, visit) visit(rep(sorted_ids[[1L]], 2L))),
+    "link page")
+  expect_error(n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+    "mhc1_presentation", candidate_links = function(candidate, visit) visit("unknown-origin")),
+    "Origin is missing")
+  # Connect the actual staged link reader to WT planning. Candidate and link
+  # ordering match the existing sorted scientific Origin list.
+  sorted_native <- native
+  sorted_native$origin_ids <- as.list(sort(unlist(native$origin_ids), method = "radix"))
+  linked <- sorted_native
+  linked$origin_ids <- list()
+  linked$n_origins <- length(sorted_native$origin_ids)
+  candidate_db_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(candidate_db_path), add = TRUE)
+  db <- DBI::dbConnect(RSQLite::SQLite(), candidate_db_path)
+  DBI::dbExecute(db, "CREATE TABLE candidates (ordinal INTEGER PRIMARY KEY, id TEXT, payload BLOB)")
+  DBI::dbExecute(db, paste("CREATE TABLE links (ordinal INTEGER, origin_id TEXT,",
+    "PRIMARY KEY (ordinal, origin_id)) WITHOUT ROWID"))
+  DBI::dbAppendTable(db, "candidates", data.frame(ordinal = 1L, id = linked$candidate_id,
+    payload = I(list(serialize(linked, NULL, version = 3L)))))
+  DBI::dbAppendTable(db, "links", data.frame(ordinal = 1L,
+    origin_id = unlist(sorted_native$origin_ids, use.names = FALSE)))
+  DBI::dbDisconnect(db)
+  staged <- structure(list(version = 1L, count = 1, links = length(sorted_native$origin_ids),
+    checksum = n$external_sha(candidate_db_path), path = candidate_db_path),
+    class = "neo_source_candidate_staging")
+  expected_pairs <- n$snv_pair_plan(list(sorted_native), origins, "snv", "mhc1_presentation")$pairs
+  n$source_candidate_with(staged, function(db) {
+    link_pages <- function(candidate, visit) n$source_candidate_visit_links(db, 1,
+      linked$n_origins, visit, batch = 128L)
+    path <- tempfile(fileext = ".sqlite")
+    on.exit(unlink(path), add = TRUE)
+    planned <- n$snv_pair_plan(list(linked), function(ids) by_id[ids], "snv",
+      "mhc1_presentation", spool = path, stream_queries = TRUE, candidate_links = link_pages)
+    observed <- list()
+    n$snv_plan_visit(planned$pairs, function(row) observed[[length(observed) + 1L]] <<- row)
+    expect_identical(observed, expected_pairs)
+  })
   request <- list(provider = "netmhcpan", task = "mhc1_presentation", options = list(snv_pairs = TRUE))
   compare <- function(lookup, spool = NULL) n$predictor_prepare_request(request,
     list(candidates = list(native), origins = lookup), "snv", predictor_test_capability("netmhcpan"),

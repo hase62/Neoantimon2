@@ -17,8 +17,10 @@ predictor_somatic_snv_ids <- function(events) {
 }
 
 snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick = NULL,
-                          stream_queries = FALSE) {
+                          stream_queries = FALSE, candidate_links = NULL) {
   if (stream_queries && is.null(spool)) stop("Indexed WT queries require a comparison spool")
+  if (!is.null(candidate_links) && !is.function(candidate_links))
+    stop("Candidate link visitor must be a function")
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
   by_origin <- if (!is.function(origins)) external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
   snv_ids <- if (is.character(events)) events else predictor_somatic_snv_ids(events)
@@ -72,7 +74,34 @@ snv_pair_plan <- function(candidates, origins, events, task, spool = NULL, tick 
   }
   predictor_visit_candidate_input(candidates, function(rows) {
     rows <- Filter(function(c) c$hla_class == class, rows)
-    if (is.function(origins)) {
+    if (!is.null(candidate_links)) {
+      for (candidate in rows) {
+        expected <- candidate$n_origins
+        if (!is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
+            expected < 0 || expected != floor(expected) || length(candidate$origin_ids))
+          stop("Invalid linked Candidate inventory")
+        seen <- 0
+        previous <- NULL
+        candidate_links(candidate, function(ids) {
+          if (!is.character(ids) || anyNA(ids) || any(!nzchar(ids)) || length(ids) > 256L ||
+              anyDuplicated(ids) || !identical(ids, sort(ids, method = "radix")))
+            stop("Invalid Candidate/Origin link page")
+          if (!length(ids)) return(invisible(NULL))
+          boundary <- c(previous, ids[[1L]])
+          if (anyDuplicated(boundary) || !identical(boundary, sort(boundary, method = "radix")))
+            stop("Candidate/Origin link pages are not strictly ordered")
+          found <- if (is.function(origins)) origins(ids) else by_origin
+          for (oid in ids) {
+            origin <- found[[oid]]
+            if (is.null(origin) || !identical(origin$origin_id, oid)) stop("Candidate Origin is missing or mismatched")
+            append_pair(candidate, oid, origin)
+          }
+          seen <<- seen + length(ids)
+          previous <<- ids[[length(ids)]]
+        })
+        if (seen != expected) stop("Candidate/Origin link count mismatch")
+      }
+    } else if (is.function(origins)) {
       for (start in seq_len(ceiling(length(rows) / 64L))) {
         first <- (start - 1L) * 64L + 1L
         page <- rows[seq.int(first, min(first + 63L, length(rows)))]
