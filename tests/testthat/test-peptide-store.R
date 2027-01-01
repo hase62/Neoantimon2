@@ -111,6 +111,9 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
     "WHERE (grp, id) = (SELECT grp, id FROM candidate_origin_links ORDER BY grp, id LIMIT 1)"))
   expect_error(Neoantimon2:::peptide_validate_candidate_links(corrupt_db), "phase mismatch")
   DBI::dbDisconnect(corrupt_db)
+  cat("damaged", file = linked_store$path, append = TRUE)
+  expect_error(Neoantimon2:::peptide_open_artifact(linked_target, path, linked_outputs),
+    "checksum|integrity")
 
   # Storage stress only: preserve the typed fixture while assigning artificial
   # distinct Origin IDs to one shared peptide group. The IDs are not asserted
