@@ -56,17 +56,28 @@ snv_pair_plan <- function(candidates, origins, events, task) {
       germline_context_ids = origin$germline_context_ids,
       wild_type_mapping = origin$wt_comparison_status, reason = reason)
   }
-  for (candidate in candidates) {
-    ids <- unlist(candidate$origin_ids, use.names = FALSE)
-    if (!length(ids)) next
-    if (is.function(origins)) {
-      for (first in seq.int(1L, length(ids), by = 256L)) {
-        part <- ids[seq.int(first, min(first + 255L, length(ids)))]
-        found <- origins(part)
-        for (oid in part) append_pair(candidate, oid, found[[oid]])
+  if (is.function(origins)) {
+    for (start in seq_len(ceiling(length(candidates) / 64L))) {
+      first <- (start - 1L) * 64L + 1L
+      candidates_page <- candidates[seq.int(first, min(first + 63L, length(candidates)))]
+      ids <- lapply(candidates_page, function(candidate) unlist(candidate$origin_ids, use.names = FALSE))
+      small <- sum(lengths(ids)) <= 256L
+      if (small) found <- origins(unique(unlist(ids, use.names = FALSE)))
+      for (i in seq_along(candidates_page)) {
+        if (small) {
+          for (oid in ids[[i]]) append_pair(candidates_page[[i]], oid, found[[oid]])
+        } else if (length(ids[[i]])) {
+          for (j in seq.int(1L, length(ids[[i]]), by = 256L)) {
+            part <- ids[[i]][seq.int(j, min(j + 255L, length(ids[[i]])))]
+            found <- origins(part)
+            for (oid in part) append_pair(candidates_page[[i]], oid, found[[oid]])
+          }
+        }
       }
-    } else for (oid in ids) append_pair(candidate, oid, by_origin[[oid]])
-  }
+    }
+  } else for (candidate in candidates)
+    for (oid in unlist(candidate$origin_ids, use.names = FALSE))
+      append_pair(candidate, oid, by_origin[[oid]])
   valid <- Filter(function(pair) !is.null(pair$wild_type_query_id), pairs)
   query_ids <- vapply(valid, `[[`, "", "wild_type_query_id")
   groups <- split(vapply(valid, `[[`, "", "origin_id"), factor(query_ids, levels = unique(query_ids)))

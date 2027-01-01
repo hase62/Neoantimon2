@@ -48,7 +48,8 @@ peptide_store_page <- function(db, field, page) {
       }
     }
   }
-  if (field == "predictor_inputs") return(lapply(rows, peptide_request, contract = phase_window_contract()))
+  if (field == "predictor_inputs") return(lapply(rows, function(candidate)
+    peptide_request(candidate, list(peptide_version = candidate$schema_version))))
   if (field == "self_matches") stats::setNames(rows, page$seq) else rows
 }
 
@@ -134,6 +135,9 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   on.exit(if (!published) unlink(c(pending, paste0(pending, "-journal"))), add = TRUE)
   db <- DBI::dbConnect(RSQLite::SQLite(), pending)
   on.exit(if (DBI::dbIsValid(db)) DBI::dbDisconnect(db), add = TRUE)
+  # The database is private to this writer until it is closed and hashed.
+  # Rolling back transactions in-process does not require a disk journal.
+  DBI::dbGetQuery(db, "PRAGMA journal_mode=MEMORY")
   statements <- c("PRAGMA temp_store=FILE", "PRAGMA cache_size=-32768",
     "CREATE TABLE origins (id TEXT PRIMARY KEY, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB)",
     "CREATE TABLE incoming (id TEXT, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB, provenance BLOB)",
@@ -240,47 +244,60 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     }
     tick <- run_progress_tick(project, "peptide_candidate_and_request_grouping")
     groups_processed <- 0
-    peptide_store_rows(db, "origins", "grp", function(groups) {
-      for (g in groups$grp) {
-        groups_processed <<- groups_processed + 1
-        tick(groups_processed, list(sample_peptides = groups_processed))
-        first <- peptide_store_decode(DBI::dbGetQuery(db,
-          "SELECT origin FROM origins WHERE grp=? ORDER BY id LIMIT 1", params = list(g))$origin)[[1L]]
-        ct <- peptide_binding(project, first$sample_id)
-        presenters <- Filter(function(p) first$peptide_length %in% peptide_class_lengths(policy, p$hla_class),
-          resolved[[ct$presenter_subject_id]])
-        if (!length(presenters)) next
-        self <- peptide_store_get(db, "self_matches", first$ligand_sequence)[[1L]]
-        state_parts <- ids <- list()
-        genes <- character()
-        conditions <- list()
-        peptide_store_rows(db, "origins", "id", function(page) {
-          rows <- peptide_store_decode(page$origin)
-          states <- vapply(rows, function(o) if (is.null(o$peptide_phase_status))
-            "not_applicable" else o$peptide_phase_status, "")
-          ids[[length(ids) + 1L]] <<- page$id
-          state_parts[[length(state_parts) + 1L]] <<- states
-          genes <<- unique(c(genes, as.character(unlist(lapply(rows, `[[`, "gene_symbol")))))
-          conditions <<- unique(c(conditions, unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE)))
-          FALSE
-        }, batch, "id, origin", "grp = ?", list(g))
-        states <- unlist(state_parts, use.names = FALSE)
-        ids <- unlist(ids, use.names = FALSE)
-        phase <- peptide_phase_group_summary(states, ids, conditions)
-        prepared <- peptide_candidate_group(list(first), self, contract)
-        prepared$origin_ids <- as.list(ids)
-        prepared$gene_symbols <- as.list(sort(genes, method = "radix"))
-        for (presenter in presenters) {
-          candidate <- peptide_candidate(list(first), presenter, project, self, contract, prepared)
-          candidate[names(phase)] <- phase
-          pending_candidates[[length(pending_candidates) + 1L]] <<- candidate
-          # A very large group can make a single legacy Candidate record
-          # large. Do not keep multiple such groups queued in memory.
-          if (length(pending_candidates) >= batch || length(ids) >= batch) flush_candidates()
-        }
+    group <- NULL
+    finish_group <- function(group) {
+      if (!length(group$presenters)) return(invisible(NULL))
+      ids <- unlist(group$ids, use.names = FALSE)
+      phase <- peptide_phase_group_summary(unlist(group$states, use.names = FALSE),
+        ids, group$conditions)
+      prepared <- peptide_candidate_group(list(group$first), group$self, contract)
+      prepared$origin_ids <- as.list(ids)
+      prepared$gene_symbols <- as.list(sort(group$genes, method = "radix"))
+      for (presenter in group$presenters) {
+        candidate <- peptide_candidate(list(group$first), presenter, project, group$self, contract, prepared)
+        candidate[names(phase)] <- phase
+        pending_candidates[[length(pending_candidates) + 1L]] <<- candidate
+        # Preserve large legacy Candidate records without queueing several.
+        if (length(pending_candidates) >= batch || length(ids) >= batch) flush_candidates()
       }
-      FALSE
-    }, batch, "DISTINCT grp")
+    }
+    cursor <- NULL
+    repeat {
+      page <- DBI::dbGetQuery(db, paste("SELECT grp, id, seq, origin FROM origins",
+        if (length(cursor)) "WHERE (grp, id) > (?, ?)" else "",
+        "ORDER BY grp, id LIMIT ?"), params = c(cursor, list(batch)))
+      n <- nrow(page)
+      if (!n) break
+      cursor <- list(page$grp[[n]], page$id[[n]])
+      keys <- unique(page$grp)
+      positions <- split(seq_len(n), factor(page$grp, levels = keys))
+      exact <- peptide_store_get(db, "self_matches", unique(page$seq[!is.na(page$seq)]))
+      payloads <- as.list(page$origin)
+      for (key in keys) {
+        part <- positions[[key]]
+        if (is.null(group) || !identical(group$key, key)) {
+          if (!is.null(group)) finish_group(group)
+          first <- unserialize(payloads[[part[[1L]]]])
+          ct <- peptide_binding(project, first$sample_id)
+          presenters <- Filter(function(p) first$peptide_length %in% peptide_class_lengths(policy, p$hla_class),
+            resolved[[ct$presenter_subject_id]])
+          group <- list(key = key, first = first, presenters = presenters,
+            self = exact[[first$ligand_sequence]], ids = list(), states = list(),
+            genes = character(), conditions = list())
+          groups_processed <- groups_processed + 1
+          tick(groups_processed, list(sample_peptides = groups_processed))
+        }
+        if (!length(group$presenters)) next
+        rows <- lapply(payloads[part], unserialize)
+        group$ids[[length(group$ids) + 1L]] <- page$id[part]
+        group$states[[length(group$states) + 1L]] <- vapply(rows, function(o)
+          if (is.null(o$peptide_phase_status)) "not_applicable" else o$peptide_phase_status, "")
+        group$genes <- unique(c(group$genes, as.character(unlist(lapply(rows, `[[`, "gene_symbol")))))
+        group$conditions <- unique(c(group$conditions,
+          unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE)))
+      }
+    }
+    if (!is.null(group)) finish_group(group)
     flush_candidates()
   })
   fields <- c("statuses", "peptides", "origins", "candidates", "self_matches", "predictor_inputs")

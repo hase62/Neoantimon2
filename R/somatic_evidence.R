@@ -555,9 +555,14 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
       batches <- lapply(seq_len(ceiling(length(ids) / 128)), function(batch) {
         first <- (batch - 1L) * 128L + 1L
         part <- ids[seq.int(first, min(first + 127L, length(ids)))]
-        local_origins <- origins(part)
-        local_peptides <- peptides(part)
-        lapply(part, make_path, origin_index = local_origins, peptide_index = local_peptides)
+        saved <- mget(part, cached, ifnotfound = list(NULL), inherits = FALSE)
+        missing <- part[lengths(saved) == 0L]
+        local_origins <- origins(missing)
+        local_peptides <- peptides(missing)
+        lapply(part, function(id) {
+          if (!is.null(saved[[id]])) return(saved[[id]])
+          make_path(id, local_origins, local_peptides)
+        })
       })
       if (length(batches)) unlist(batches, recursive = FALSE) else list()
     } else lapply(ids, make_path, origin_index = origin_index, peptide_index = peptide_index)
