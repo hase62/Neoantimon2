@@ -30,6 +30,7 @@ STORAGE_MODES = {
     "NEO_PEPTIDE_STORAGE": ("auto", {"auto", "sqlite", "sqlite-v3", "legacy"}),
     "NEO_SOURCE_STORAGE": ("auto", {"auto", "sqlite-v1"}),
     "NEO_PREDICTION_PLAN_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
+    "NEO_PREDICTION_QUERY_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
     "NEO_PREDICTION_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
     "NEO_WGS_RUN_PROCESSES": ("split", {"split", "single"}),
 }
@@ -52,6 +53,8 @@ def validate_storage_settings(values):
     if values["NEO_SOURCE_STORAGE"] == "sqlite-v1":
         require(values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3",
                 "Staged Source requires Peptide v3")
+        require(values["NEO_PREDICTION_QUERY_STORAGE"] != "legacy",
+                "Staged Source requires indexed Prediction queries")
 
 
 def verify_storage_environment(recorded, environ):

@@ -36,6 +36,9 @@ class AcceptanceGate(unittest.TestCase):
             self.assertIn("storage settings differ", errors.getvalue())
         with self.assertRaisesRegex(ValueError, "requires Peptide v3"):
             storage_environment({"NEO_SOURCE_STORAGE": "sqlite-v1"})
+        with self.assertRaisesRegex(ValueError, "requires indexed Prediction"):
+            storage_environment({"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1",
+                                 "NEO_PREDICTION_QUERY_STORAGE": "legacy"})
         with self.assertRaisesRegex(ValueError, "Invalid NEO_SOURCE_STORAGE"):
             storage_environment({"NEO_SOURCE_STORAGE": "typo"})
         with self.assertRaisesRegex(ValueError, "Missing or unexpected"):
