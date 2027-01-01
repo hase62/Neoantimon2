@@ -282,6 +282,11 @@ event_artifact <- function() {
   representations[present[1L, ]]
 }
 
+input_evidence_scientific_metadata <- function(raw, fields) {
+  physical <- if (identical(raw$storage_version, ns$evidence_paged_storage_version())) "candidate_paths"
+  raw[setdiff(names(raw), c(fields, "run_id", "storage_version", "parts", physical))]
+}
+
 compare_input_evidence <- function() {
   projects <- lapply(seq_along(paths), function(i) list(path = paths[[i]], run_id = manifest[[i]]$run_id))
   left <- ns$input_evidence_open(projects[[1L]], manifest[[1L]])
@@ -295,10 +300,7 @@ compare_input_evidence <- function() {
   # checksum is verified by input_evidence_open/accessor; compare the typed
   # Candidate/Origin paths below rather than treating that inventory as
   # scientific metadata.
-  metadata <- function(raw) {
-    physical <- if (identical(raw$storage_version, ns$evidence_paged_storage_version())) "candidate_paths"
-    raw[setdiff(names(raw), c(fields, "run_id", "storage_version", "parts", physical))]
-  }
+  metadata <- function(raw) input_evidence_scientific_metadata(raw, fields)
   if (!identical(metadata(left), metadata(right))) stop("Different input evidence metadata")
   size <- function(raw, field) {
     if (ns$evidence_is_index(raw)) sum(vapply(raw$parts[[field]], `[[`, 0L, "rows"))

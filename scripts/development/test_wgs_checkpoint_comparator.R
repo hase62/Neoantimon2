@@ -33,6 +33,22 @@ stopifnot(identical(result$science, "INCOMPLETE"),
 for (i in 6:7) summary[[i]]$comparison <- "IDENTICAL"
 stopifnot(identical(assess(m = with_sv)$science, "MATCH"))
 
+# Only the recognized v2 physical path inventory is ignored. Scientific
+# metadata and unexpected fields in the older format remain comparable.
+v1 <- list(schema_version = "fixture", storage_version = "source-evidence-parts-1",
+  run_id = "one", parts = list(), source_provenance = list(source = "original"))
+v2 <- v1
+v2$storage_version <- "source-evidence-parts-2"
+v2$run_id <- "two"
+v2$candidate_paths <- list(record = list(path = "physical.sqlite"), count = 4L)
+metadata <- function(x) env$input_evidence_scientific_metadata(x, character())
+stopifnot(identical(metadata(v1), metadata(v2)))
+changed <- v2
+changed$source_provenance$source <- "changed"
+stopifnot(!identical(metadata(v1), metadata(changed)))
+v1$candidate_paths <- list(unexpected = TRUE)
+stopifnot(!identical(metadata(v1), metadata(v2)))
+
 # Verify that completed, checksum-bound files pass, but an unfinished owner
 # or altered file cannot be promoted to a matching checkpoint.
 root <- tempfile("neo-checkpoint-compare-test-")
