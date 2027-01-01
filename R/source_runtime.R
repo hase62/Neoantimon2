@@ -343,11 +343,31 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     canonical_bnd_events = bnd_groups, reciprocal_bnd_junctions = physical_junctions(),
     hypotheses = hypothesis_count,
     origins = origin_count), work_counts()))
+  metadata <- function() {
+    names(summaries) <- names(groups)
+    list(schema_version = source_extension_version(),
+      identity_schema_version = source_identity_schema_version(),
+      source_artifacts = source_artifacts(project),
+      observations = events, splice_predictions = predictions,
+      junction_observations = junctions,
+      canonical_events = lapply(groups, function(g) {
+        id <- g[[1L]]$source_event_id
+        mapped <- summaries[[id]]
+        list(source_event_id = id, structure = g[[1L]]$structure,
+          mapping_status = if (g[[1L]]$source_type == "breakend") g[[1L]]$mapping_status else
+            if (!is.null(mapped) && !mapped$has_structure)
+            mapped$status else "MAPPED",
+          transcript_hypothesis_status = if (!is.null(mapped) && mapped$count > 1L) "AMBIGUOUS" else
+            if (!is.null(mapped) && mapped$has_structure)
+              "RESOLVED" else "ABSENT",
+          observation_ids = observation_ids[[id]])
+      }), hypotheses = hypotheses)
+  }
   # Internal ingestion is deliberately not a Source extension result: its
   # candidate assembly, self matching, and downstream validation have not run.
   # The normal runtime never supplies a sink until those consumers can page.
-  if (!is.null(.record_sink)) return(structure(list(origin_count = origin_count,
-    hypothesis_count = hypothesis_count), class = "neo_source_ingestion"))
+  if (!is.null(.record_sink)) return(structure(c(metadata(), list(origin_count = origin_count,
+    hypothesis_count = hypothesis_count)), class = "neo_source_ingestion"))
   if (length(origins)) {
     keep <- !duplicated(vapply(origins, `[[`, "", "origin_id"))
     origins <- origins[keep]
@@ -376,26 +396,8 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     }
     invisible(NULL)
   }, detail = function(result) list(candidates = length(candidates), origins = length(origins)))
-  names(summaries) <- names(groups)
-  list(schema_version = source_extension_version(),
-    identity_schema_version = source_identity_schema_version(),
-    source_artifacts = source_artifacts(project),
-    observations = events, splice_predictions = predictions,
-    junction_observations = junctions,
-    canonical_events = lapply(groups, function(g) {
-      id <- g[[1L]]$source_event_id
-      mapped <- summaries[[id]]
-      list(source_event_id = id, structure = g[[1L]]$structure,
-        mapping_status = if (g[[1L]]$source_type == "breakend") g[[1L]]$mapping_status else
-          if (!is.null(mapped) && !mapped$has_structure)
-          mapped$status else "MAPPED",
-        transcript_hypothesis_status = if (!is.null(mapped) && mapped$count > 1L) "AMBIGUOUS" else
-          if (!is.null(mapped) && mapped$has_structure)
-            "RESOLVED" else "ABSENT",
-        observation_ids = observation_ids[[id]])
-    }),
-    hypotheses = hypotheses, origins = origins, peptides = peptide_records,
-    candidates = candidates, self_matches = self)
+  c(metadata(), list(origins = origins, peptides = peptide_records,
+    candidates = candidates, self_matches = self))
 }
 
 source_validate_extension <- function(x, project, validate_hypothesis_payload = TRUE) {

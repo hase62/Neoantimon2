@@ -925,6 +925,8 @@ test_that("Source ingestion streams generated Origin and peptide records in lega
   expect_s3_class(ingestion, "neo_source_ingestion")
   expect_gte(ingestion$origin_count, length(expected$origins))
   expect_identical(ingestion$hypothesis_count, as.double(length(expected$hypotheses)))
+  metadata_names <- setdiff(names(expected), c("origins", "peptides", "candidates", "self_matches"))
+  expect_identical(unclass(ingestion)[metadata_names], expected[metadata_names])
   index <- writer$finish()
   store <- ns$source_record_open(index, pending = path)
   origins <- peptides <- list()
