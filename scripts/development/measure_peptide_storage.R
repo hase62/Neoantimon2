@@ -19,7 +19,8 @@ for (step in c("phase_resolution", "translation_resolution")) {
   ns$verify_checkpoint_outputs(cp[[1L]], project$path)
 }
 events <- ns$phase_read_validated(project)
-original <- readRDS(ns$translation_stage_path(project))
+original <- ns$context_store_materialize(ns$context_read_stage(project, "translation_resolution",
+  "intermediate/translation_resolution.rds", manifest))
 germline <- ns$germline_stage_read(project)
 n <- suppressWarnings(as.integer(args[[2L]]))
 if (is.na(n) || n < 1L || !length(original)) stop("Positive context count and a nonempty fixture required")

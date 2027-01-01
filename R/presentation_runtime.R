@@ -15,17 +15,15 @@ presentation_source_catalog <- function(project, snapshot) {
   origins <- snapshot$peptide_origins; proteins <- list(); boundaries <- list()
   path <- translation_stage_path(project)
   if (file.exists(path)) {
-    cp <- Filter(function(x) x$step_id == "translation_resolution", read_manifest(project$path)$checkpoints)
-    if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED") stop("Translation checkpoint missing")
-    verify_checkpoint_outputs(cp[[1L]], project$path)
-    for (context in readRDS(path)) {
+    contexts <- context_read_stage(project, "translation_resolution", "intermediate/translation_resolution.rds")
+    context_store_visit(contexts, function(page) for (context in page) {
       t <- context$translation
-      proteins[[t$translation_id]] <- t$mutant_protein
-      boundaries[[t$translation_id]] <- list(protein_origin_id = if (is.null(t$mutant_protein)) NULL else
+      proteins[[t$translation_id]] <<- t$mutant_protein
+      boundaries[[t$translation_id]] <<- list(protein_origin_id = if (is.null(t$mutant_protein)) NULL else
         paste0("protein-sha256:", peptide_digest(t$mutant_protein)), source_record_id = t$translation_id,
         n_terminus_known = identical(t$start_effect, "intact"),
         c_terminus_known = !is.null(t$mutant_stop_aa), translation_boundary = t$mutant_boundary)
-    }
+    })
   }
   for (extension in list(source_read(project), long_read_read(project))) if (!is.null(extension)) {
     origins <- c(origins, extension$origins)

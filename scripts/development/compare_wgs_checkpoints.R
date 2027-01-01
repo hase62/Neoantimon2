@@ -28,15 +28,14 @@ verify <- function(name) {
 # Spill one side at a time so the two legacy RDS graphs never coexist.
 # Ordinary record arrays are compared in ordinal batches. Preserve root and
 # field attributes, including names, and keep indivisible values intact.
-verify_peptide <- function(i) {
-  cp <- Filter(function(x) x$step_id == "peptide_candidates", manifest[[i]]$checkpoints)
+verify_stage <- function(i, step) {
+  cp <- Filter(function(x) x$step_id == step, manifest[[i]]$checkpoints)
   if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED")
-    stop("Missing peptide checkpoint on side ", i)
+    stop("Missing ", step, " checkpoint on side ", i)
   ns$verify_checkpoint_outputs(cp[[1L]], paths[[i]])
   cp[[1L]]$output_records
 }
-partition_peptide <- function(i, relative, directory) {
-  records <- verify_peptide(i)
+partition_peptide <- function(i, relative, directory, records, translation_equivalent) {
   path <- paste0("intermediate/", relative)
   store <- ns$peptide_open_artifact(paths[[i]], path, records)
   sqlite <- inherits(store, "neo_peptide_store")
@@ -58,6 +57,11 @@ partition_peptide <- function(i, relative, directory) {
     if (is.null(visit)) {
       value <- if (sqlite) store$index$metadata[[name]] else if (!is.null(store$fields))
         store$read_part(store$fields[[name]]$parts[[1L]]) else store$legacy[[name]]
+      if (identical(name, "translation_artifact") && translation_equivalent) {
+        cp <- verify_stage(i, "translation_resolution")
+        if (!identical(value, cp[[1L]])) stop("Peptide translation provenance mismatch on side ", i)
+        value <- "verified-translation-resolution"
+      }
       if (is.list(value) && length(value) > 1024L &&
           (is.null(attributes(value)) || identical(names(attributes(value)), "names"))) {
         size <- length(value)
@@ -92,9 +96,34 @@ partition_peptide <- function(i, relative, directory) {
   list(whole = FALSE, length = length(fields), attributes = list(names = fields), fields = spec)
 }
 
-partition <- function(i, relative, directory) {
+context_steps <- c(sequence_reconstruction.rds = "sequence_reconstruction",
+  translation_resolution.rds = "translation_resolution")
+
+partition_context <- function(i, relative, directory, records) {
+  value <- ns$context_open_artifact(paths[[i]], paste0("intermediate/", relative), records, verified = TRUE)
+  if (!is.list(value) || (!inherits(value, "neo_context_store") && !is.null(attributes(value))))
+    stop("Expected ordered context records: ", relative)
+  buffer <- list()
+  ordinal <- 0L
+  flush <- function() {
+    n <- min(1024L, length(buffer))
+    saveRDS(buffer[seq_len(n)], file.path(directory, sprintf("%06d.rds", ordinal + 1L)), version = 3L)
+    buffer <<- buffer[-seq_len(n)]
+    ordinal <<- ordinal + 1L
+  }
+  ns$context_store_visit(value, function(rows) {
+    buffer <<- c(buffer, rows)
+    while (length(buffer) >= 1024L) flush()
+  })
+  if (length(buffer)) flush()
+  list(whole = FALSE, length = as.double(ns$context_store_count(value)), attributes = NULL)
+}
+
+partition <- function(i, relative, directory, records, translation_equivalent) {
   dir.create(directory)
-  if (relative == "peptide_candidates.rds") return(partition_peptide(i, relative, directory))
+  if (relative == "peptide_candidates.rds")
+    return(partition_peptide(i, relative, directory, records, translation_equivalent))
+  if (relative %in% names(context_steps)) return(partition_context(i, relative, directory, records))
   {
 
     index <- readRDS(file.path(paths[[i]], "intermediate", relative))
@@ -130,16 +159,18 @@ partition <- function(i, relative, directory) {
   })
   list(whole = FALSE, length = length(fields), attributes = attrs, fields = field_index)
 }
-compare_rds <- function(relative, scratch) {
+compare_rds <- function(relative, scratch, translation_equivalent) {
   physical <- file.path(paths, "intermediate", relative)
-  records <- if (relative == "peptide_candidates.rds") lapply(1:2, verify_peptide) else list(NULL, NULL)
+  step <- if (relative == "peptide_candidates.rds") "peptide_candidates" else unname(context_steps[relative])
+  records <- if (!is.na(step)) lapply(1:2, verify_stage, step) else list(NULL, NULL)
   if (identical(records[[1L]], records[[2L]]) &&
-      identical(ns$external_sha(physical[[1L]]), ns$external_sha(physical[[2L]])))
+      identical(ns$external_sha(physical[[1L]]), ns$external_sha(physical[[2L]])) &&
+      !(relative == "peptide_candidates.rds" && translation_equivalent))
     return(list(method = "CHECKSUM", records = NULL))
   dirs <- file.path(scratch, c("left", "right"))
   on.exit(unlink(dirs, recursive = TRUE))
-  left <- partition(1L, relative, dirs[[1L]])
-  right <- partition(2L, relative, dirs[[2L]])
+  left <- partition(1L, relative, dirs[[1L]], records[[1L]], translation_equivalent)
+  right <- partition(2L, relative, dirs[[2L]], records[[2L]], translation_equivalent)
   if (!identical(left, right)) stop("Different typed checkpoint shape: ", relative)
   for (file in list.files(dirs[[1L]])) {
     if (!identical(readRDS(file.path(dirs[[1L]], file)), readRDS(file.path(dirs[[2L]], file))))
@@ -229,6 +260,7 @@ main <- function() {
   scratch <- tempfile("neo-checkpoint-compare-")
   dir.create(scratch)
   on.exit(unlink(scratch, recursive = TRUE))
+  translation_changed <- FALSE
   summary <- lapply(c(event_artifact(), "phase_resolution.json", "sequence_reconstruction.rds",
     "translation_resolution.rds", "peptide_candidates.rds", "source_bnd_import.rds",
     "source_event_extension.rds"), function(relative) {
@@ -239,9 +271,11 @@ main <- function() {
       records <- compare_events(relative)
       method <- "ORDERED_JSON"
     } else {
-      result <- compare_rds(relative, scratch)
+      result <- compare_rds(relative, scratch, translation_changed)
       records <- result$records
       method <- result$method
+      if (relative == "translation_resolution.rds")
+        translation_changed <<- method != "CHECKSUM"
     }
     list(file = relative, comparison = "IDENTICAL", method = method, top_level_records = records)
   })

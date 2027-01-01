@@ -522,11 +522,21 @@ for the joins and reads the complete records in batches when writing the
 Origin table. This reads the checkpoint more than once to reduce resident
 payload.
 
-Events, Candidates, prediction plans and results, report joins and
-structural-extension outputs can still require memory proportional to the
-run size. Older Peptide formats and workflows with optional full-result
-consumers continue to use the full snapshot. The public R API can still
-return all records in memory.
+Reconstruction and translation publish small Context arrays as ordinary RDS.
+Larger outputs spill as they are generated to a versioned SQLite checkpoint
+with compressed typed records. Translation reads reconstructed Contexts in
+bounded pages. Peptide generation reads translated Contexts in
+reconstruction-ID order, with stable ordering of repeated IDs. Both
+checkpoints bind the index, data file and SHA-256. Legacy Context RDS is
+still readable. For an independent storage comparison in a new project,
+use `NEO_CONTEXT_STORAGE=legacy` or `NEO_CONTEXT_STORAGE=sqlite`. Existing
+checkpoint reuse still requires matching fingerprints and verified files.
+
+Phase Events, transcript and reference indexes, Candidates, prediction plans
+and results, report joins and structural-extension outputs can still require
+memory proportional to the run size. Older Peptide formats and workflows
+with optional full-result consumers continue to use the full snapshot. The
+public R API can still return all records in memory.
 
 With neither detected nor specified memory, the planning default is
 8192 MiB. Set memory limits in the scheduler or container runtime.

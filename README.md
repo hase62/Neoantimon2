@@ -141,8 +141,10 @@ for streamed export annotations and Origin reports, the projected CLI reopen,
 the planning budget, and disk requirements. See the
 [WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
 for streamed run identity, physical NetMHCpan batches and retry.
-Large Peptide jobs write Origins, their occurrences and Candidate records to an
-indexed checkpoint as they are generated. The pipeline validates and writes
+Large reconstruction and translation stages write typed Contexts to indexed
+checkpoints as they are generated. Peptide generation reads translated
+Contexts in order and writes Origins, their occurrences and Candidate records
+to an indexed checkpoint. The pipeline validates and writes
 the indexed Origins to the runtime snapshot in pages. In standard somatic
 CLI runs, export and report read verified Origins by ID or in pages from the
 same checkpoint. Large CLI reports also write projected candidate, peptide

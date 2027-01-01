@@ -199,12 +199,19 @@ input_source_rows <- function(sources,events,project) {
       if (is.null(row$transcript_id) && !is.null(row$gene_id)) {
         if (is.null(expression_index)) {
           path <- reconstruction_stage_path(project)
-          contexts <- if (file.exists(path)) readRDS(path) else list()
-          contexts <- Filter(function(x) !is.null(x$sample_id) && !is.null(x$gene_id), contexts)
-          keys <- vapply(contexts, function(x) gene_key(x$sample_id, x$gene_id), "")
-          tx <- vapply(contexts, `[[`, "", "transcript_id")
-          expression_index <- lapply(split(tx, keys), unique)
-          rm(contexts)
+          expression_index <- new.env(hash = TRUE, parent = emptyenv())
+          if (file.exists(path)) {
+            contexts <- context_read_stage(project, "sequence_reconstruction",
+              "intermediate/sequence_reconstruction.rds")
+            context_store_visit(contexts, function(page) for (x in page) {
+              if (!is.null(x$sample_id) && !is.null(x$gene_id)) {
+                key <- gene_key(x$sample_id, x$gene_id)
+                previous <- expression_index[[key]]
+                if (!x$transcript_id %in% previous)
+                  expression_index[[key]] <- c(previous, x$transcript_id)
+              }
+            })
+          }
         }
         txs <- expression_index[[gene_key(parsed[[i]]$sample_id, row$gene_id)]]
         if (length(txs)) for (tx in txs) {mapped <- row;mapped$transcript_id <- tx;expanded[[length(expanded)+1L]] <- mapped}

@@ -43,16 +43,12 @@ peptide_stage_run <- function(project, contexts, events, retain = TRUE) {
       stop("Reference proteome changed since project binding")
     # T009 already validated the bundle. Its bound catalog sequence and Sec
     # annotation establish the literal-U representation without a new GTF parse.
-    sec_specs <- Filter(function(x) length(x$translation$spec$sec_aa_positions) > 0L, contexts)
-    literal_u <- length(sec_specs) > 0L && all(vapply(sec_specs, function(x) {
-      s <- x$translation$spec
-      !is.null(s$reference_protein_catalog) && all(substring(s$reference_protein_catalog,
-        s$sec_aa_positions, s$sec_aa_positions) == "U")
-    }, TRUE))
+    profile <- context_peptide_profile(contexts)
+    literal_u <- profile$has_sec && profile$literal_u
     mode <- Sys.getenv("NEO_PEPTIDE_STORAGE", "auto")
     if (!mode %in% c("auto", "sqlite", "legacy")) stop("Invalid NEO_PEPTIDE_STORAGE")
-    sqlite <- mode == "sqlite" || (mode == "auto" && (length(contexts) >= 1024L ||
-      any(vapply(contexts, function(x) isTRUE(nchar(x$translation$mutant_protein) > 4096L), TRUE))))
+    sqlite <- mode == "sqlite" || (mode == "auto" && (inherits(contexts, "neo_context_store") ||
+      context_store_count(contexts) >= 1024L || profile$long_protein))
     budget <- wgs_memory_budget()
     if (sqlite) {
       outputs <- peptide_store_build(project, contexts, events, resource$resolved_path,

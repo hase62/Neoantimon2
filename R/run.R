@@ -42,11 +42,11 @@ default_runtime_adapter <- function(project) {
     core_peptide <- local({
       translated <- local({
         contexts <- run_progress_stage(project, "reconstruction",
-          reconstruction_stage_run(project, snapshot$events, reference()),
-          detail = function(x) list(contexts = length(x)))
+          reconstruction_stage_run(project, snapshot$events, reference(), retain = FALSE),
+          detail = function(x) list(contexts = context_store_count(x)))
         run_progress_stage(project, "translation",
-          translation_stage_run(project, snapshot$events, contexts, reference()),
-          detail = function(x) list(translations = length(x)))
+          translation_stage_run(project, snapshot$events, contexts, reference(), retain = FALSE),
+          detail = function(x) list(translations = context_store_count(x)))
       })
       full <- run_progress_stage(project, "peptide",
         peptide_stage_run(project, translated, snapshot$events, retain = FALSE),

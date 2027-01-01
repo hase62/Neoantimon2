@@ -226,7 +226,7 @@ peptide_generate <- function(project, contexts, events, germline_audit, append_p
   progress_path <- run_progress_path(project)
   timed <- function(stage, code, detail = list())
     run_progress_stage(project, stage, code, progress_path, detail)
-  n_context <- length(contexts)
+  n_context <- context_store_count(contexts)
   counts <- c(class_i_windows = 0L, class_ii_windows = 0L)
   phases <- list(windows = c(0, 0), callability = c(0, 0))
   section_start <- proc.time()
@@ -240,9 +240,11 @@ peptide_generate <- function(project, contexts, events, germline_audit, append_p
   relations <- if (length(deferred_somatic)) phase_relation_index(events)
   deferred_somatic <- peptide_deferred_index(deferred_somatic)
   origin_count <- 0
-  if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
-  for (context_no in seq_along(contexts)) {
-    context <- contexts[[context_no]]
+  if (!inherits(contexts, "neo_context_store"))
+    contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
+  context_no <- 0
+  generate <- function(context) {
+    context_no <<- context_no + 1
     mark <- proc.time()
     gaps <- germline_vcf_transcript_gaps(germline_audit, context)
     exons <- context$translation$spec$exon_segments
@@ -267,7 +269,7 @@ peptide_generate <- function(project, contexts, events, germline_audit, append_p
     }, unresolved_rows)
     ids <- if (length(uncertain)) as.list(vapply(uncertain, `[[`, "", "event_id"))
     delta <- proc.time() - mark
-    phases$callability <- phases$callability + c(delta[["elapsed"]], sum(delta[1:2]))
+    phases$callability <<- phases$callability + c(delta[["elapsed"]], sum(delta[1:2]))
     mark <- proc.time()
     prepared <- NULL
     emit <- function(p) {
@@ -313,7 +315,7 @@ peptide_generate <- function(project, contexts, events, germline_audit, append_p
     append_status(generated[setdiff(names(generated), "peptides")])
     if (!is.null(progress_path)) {
       delta <- proc.time() - mark
-      phases$windows <- phases$windows + c(delta[["elapsed"]], sum(delta[1:2]))
+      phases$windows <<- phases$windows + c(delta[["elapsed"]], sum(delta[1:2]))
       elapsed <- (proc.time() - section_start)[["elapsed"]]
       if (elapsed >= next_update || context_no == n_context) {
         run_progress(progress_path, "peptide_context_work",
@@ -321,10 +323,11 @@ peptide_generate <- function(project, contexts, events, germline_audit, append_p
           c(list(contexts = context_no, contexts_total = n_context, origins_before_grouping = origin_count,
             sections = lapply(phases[c("windows", "callability")], function(t) list(wall_sec = t[[1L]], cpu_sec = t[[2L]]))),
             as.list(counts)))
-        next_update <- elapsed + 30
+        next_update <<- elapsed + 30
       }
     }
   }
+  context_store_visit(contexts, function(page) for (context in page) generate(context), by_id = TRUE)
   if (length(peptide_fasta_inputs(project))) {
     timed("peptide_supplied_fasta", peptide_fasta_construct(project, contract,
       append_pair, append_status))
