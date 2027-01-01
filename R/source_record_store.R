@@ -99,6 +99,16 @@ source_record_open <- function(store, project = NULL, pending = NULL) {
   store
 }
 
+source_record_decode <- function(page, emitted) {
+  origins <- lapply(as.list(page$origin), function(blob) unserialize(memDecompress(blob, "gzip")))
+  peptides <- lapply(as.list(page$peptide), function(blob) unserialize(memDecompress(blob, "gzip")))
+  if (!identical(vapply(origins, `[[`, "", "origin_id"), page$id) ||
+      !identical(vapply(origins, `[[`, "", "sample_peptide_id"), page$grp) ||
+      !identical(vapply(peptides, `[[`, "", "origin_id"), page$id) ||
+      any(page$ordinal < 1 | page$ordinal > emitted)) stop("Source record index mismatch")
+  list(origins = origins, peptides = peptides)
+}
+
 source_record_visit <- function(store, visit, by_group = FALSE, group = NULL) {
   if (!inherits(store, "neo_source_record_store") || is.null(store$path))
     stop("Source record store is not open")
@@ -117,15 +127,29 @@ source_record_visit <- function(store, visit, by_group = FALSE, group = NULL) {
   repeat {
     page <- DBI::dbFetch(cursor, n = batch)
     if (!nrow(page)) break
-    origins <- lapply(as.list(page$origin), function(blob) unserialize(memDecompress(blob, "gzip")))
-    peptides <- lapply(as.list(page$peptide), function(blob) unserialize(memDecompress(blob, "gzip")))
-    if (!identical(vapply(origins, `[[`, "", "origin_id"), page$id) ||
-        !identical(vapply(origins, `[[`, "", "sample_peptide_id"), page$grp) ||
-        !identical(vapply(peptides, `[[`, "", "origin_id"), page$id) ||
-        any(page$ordinal < 1 | page$ordinal > store$emitted)) stop("Source record index mismatch")
+    rows <- source_record_decode(page, store$emitted)
     seen <- seen + nrow(page)
-    visit(origins, peptides, page$ordinal)
+    visit(rows$origins, rows$peptides, page$ordinal)
   }
   if (is.null(group) && seen != store$count) stop("Source record inventory count mismatch")
   invisible(seen)
+}
+
+# Bounded ID lookup. Callers visiting larger request sets must page them.
+source_record_get <- function(store, ids) {
+  if (!inherits(store, "neo_source_record_store") || is.null(store$path))
+    stop("Source record store is not open")
+  if (!is.character(ids) || anyNA(ids) || any(!nzchar(ids)) || length(ids) > 256L)
+    stop("Invalid Source record ID request")
+  if (!length(ids)) return(list(origins = list(), peptides = list()))
+  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+  on.exit(DBI::dbDisconnect(db))
+  DBI::dbExecute(db, "PRAGMA cache_size=-8192")
+  marks <- paste(rep("?", length(ids)), collapse = ",")
+  page <- DBI::dbGetQuery(db, paste0("SELECT id, grp, ordinal, origin, peptide FROM origins WHERE id IN (",
+    marks, ")"), params = as.list(ids))
+  order <- match(ids, page$id)
+  if (anyNA(order)) stop("Source record ID is missing")
+  rows <- source_record_decode(page, store$emitted)
+  list(origins = rows$origins[order], peptides = rows$peptides[order])
 }

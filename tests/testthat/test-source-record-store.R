@@ -37,6 +37,13 @@ test_that("Source staged records retain first occurrence and typed order", {
     group = grp("b")), 2)
   expect_identical(selected, originals[c(1L, 3L)])
   expect_identical(ns$source_record_visit(opened, function(...) stop("unexpected"), group = grp("c")), 0)
+  found <- ns$source_record_get(opened, c("o2", "o3", "o2"))
+  expect_identical(found$origins, originals[c(3L, 1L, 3L)])
+  expect_identical(found$peptides, peptides[c(3L, 1L, 3L)])
+  expect_identical(ns$source_record_get(opened, character()), list(origins = list(), peptides = list()))
+  expect_error(ns$source_record_get(opened, c("o1", "missing")), "missing")
+  expect_error(ns$source_record_get(opened, NA_character_), "Invalid")
+  expect_error(ns$source_record_get(opened, rep("o1", 257L)), "Invalid")
   expect_error(ns$source_record_writer(path), "already exists")
   expect_error(ns$source_record_open(index), "project path is missing")
 
@@ -68,6 +75,7 @@ test_that("Source staged records reject unfinished and inconsistent stores", {
   index$checksum <- ns$external_sha(complete)
   opened <- ns$source_record_open(index, pending = complete)
   expect_error(ns$source_record_visit(opened, function(...) NULL), "index mismatch")
+  expect_error(ns$source_record_get(opened, "o"), "index mismatch")
 })
 
 test_that("an empty Source staging store has a verifiable empty inventory", {
