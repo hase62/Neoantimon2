@@ -100,6 +100,13 @@ The finalizer checks the saved scope. This control writes
 `class-i-acceptance.json` or `class-i-site-limit.json`. The legacy-scope
 fixture is required for the patient-run gate.
 
+For a separate experimental trial of the indexed Source-to-Prediction path,
+set `NEO_PEPTIDE_STORAGE=sqlite-v3` and `NEO_SOURCE_STORAGE=sqlite-v1` inside
+the allocated job before invoking the runner, and record both values in the
+trial evidence. Use a fresh output directory. This path still materializes
+Source data in reporting and export; a small synthetic pass or a site-limit
+run is not the strict full-scale receipt required for the patient-run gate.
+
 ## Verify the finished synthetic job
 
 After AGE reports the job finished, finalize in an approved session with
@@ -183,6 +190,10 @@ If both projects lack a required checkpoint, the comparator writes
 that subset a scientific match. Source checkpoints are required when the
 corresponding source input is declared. Preserve the partial comparison and
 record the missing stages if the baseline cannot complete them.
+For a staged Source checkpoint, the comparator writes ordered typed records
+and Candidate–Origin links to scratch streams and compares their SHA-256
+digests. It reads legacy Source RDS objects one side at a time; allow memory
+for an older monolithic checkpoint and disk space for the comparison streams.
 Its `MATCH` covers these checkpoints and input Evidence only; it does not
 establish equivalence of Prediction, reports or interoperability export.
 The report comparator verifies inventory and compares all records using

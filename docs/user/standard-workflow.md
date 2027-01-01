@@ -717,9 +717,9 @@ invoking predictors. After Prediction it verifies and rereads the phase
 checkpoint for Evidence and result generation. This trades an additional
 sequential read and validation for lower live memory across Prediction.
 Source ORF windows are passed to Origin construction one at a time; supplied
-sequence windows are generated in bounded batches. Source Origins and
-Candidates still accumulate in memory, so this does not bound the whole
-Source stage. The [standalone Source window stress test](../../scripts/development/stress_source_windows.R)
+sequence windows are generated in bounded batches. In the default path,
+Source Origins and Candidates still accumulate in memory. The
+[standalone Source window stress test](../../scripts/development/stress_source_windows.R)
 compares ordered typed output against a fixed baseline; it is not a full WGS
 or Source-stage acceptance. Phase and Source construction still require substantial memory.
 Large Prediction checkpoints use a versioned SQLite store for measurements,
@@ -729,10 +729,17 @@ those lists. Older prediction checkpoints remain readable. Evidence lookup
 uses a temporary disk index when an indexed checkpoint has more than 100,000
 keys; allow scratch space for it. Candidate records with many Origins, Source
 results, report and export joins, and the full-object R API can still require
-memory proportional to the data they materialize. In particular, the internal
-Source staging and linked Candidate experiments are not yet used by the
-standard CLI. These changes alone do not establish a bound for a complete WGS
-run or demonstrate full-scale 32 GiB acceptance.
+memory proportional to the data they materialize. An experimental standard
+CLI path is selected explicitly with `NEO_PEPTIDE_STORAGE=sqlite-v3` and
+`NEO_SOURCE_STORAGE=sqlite-v1`. When indexed prediction is available, patient
+SNP self-search is off and no long-read input is present, it writes Source
+Origins, self matches, Candidates and their links to checked indexed
+checkpoints and combines Core and Source links on disk for prediction. The
+Source checkpoint can be explicitly materialized by the R API, and current
+reporting and export still materialize Source records. Other configurations
+retain the existing compatibility path. These options are experimental and
+do not establish a bound for a complete WGS run or demonstrate full-scale
+32 GiB acceptance.
 
 NetMHCpan 4.2f keeps one logical query inventory per allele and runs its
 physical parts sequentially. The plan uses the configured memory budget,
