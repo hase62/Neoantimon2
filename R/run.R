@@ -104,6 +104,12 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
       }
       long_read <- run_progress_stage(project, "long_read",
         long_read_stage_run(project, long_prior, reference(TRUE)))
+      # With no extension merge, prediction can consume the v3 Candidate
+      # skeleton and its Origin links directly from the verified checkpoint.
+      # Other paths retain the existing full Candidate compatibility reader.
+      if (index_queries && inherits(core_peptide$index, "neo_peptide_sqlite_v3") &&
+          is.null(extension) && is.null(long_read))
+        return(structure(list(store = core_peptide), class = "neo_linked_prediction_input"))
       candidates <- if (index_queries) peptide_candidate_pages(core_peptide) else if (indexed)
         peptide_store_read(core_peptide, "candidates")$candidates else peptide$candidates
       prediction_input <- prediction_inputs(list(candidates = candidates, origins = peptide$origins),
@@ -129,7 +135,10 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
       }, detail = list(event_object_bytes_estimated = event_bytes, memory_plan = budget))
     } else prediction_events <- snapshot$events
     run_progress_stage(project, "prediction",
-      prediction_stage_run(project, prediction_input, prediction_events, retain = FALSE))
+      if (inherits(prediction_input, "neo_linked_prediction_input"))
+        peptide_linked_candidate_provider(prediction_input$store, function(provider)
+          prediction_stage_run(project, provider, prediction_events, retain = FALSE)) else
+        prediction_stage_run(project, prediction_input, prediction_events, retain = FALSE))
     rm(prediction_input, prediction_events)
     if (separate_events) {
       page_events <- indexed && stream_candidates && is.null(project$config$somatic_evidence) &&
@@ -300,7 +309,8 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
         page <- DBI::dbGetQuery(db, paste("SELECT id,", payload, "FROM", table,
           if (length(cursor)) "WHERE id > ?" else "", "ORDER BY id LIMIT ?"),
           params = c(cursor, list(length(rows))))
-        expected <- external_plain_peptides(peptide_store_decode(page[[payload]]))
+        expected <- external_plain_peptides(if (table == "candidates")
+          peptide_store_page(db, "candidates", page) else peptide_store_decode(page[[payload]]))
         if (!identical(rows, expected))
           stop("Runtime snapshot ", if (field == "peptide_origins") "Origins" else "Candidates",
             " differ from verified peptide checkpoint")

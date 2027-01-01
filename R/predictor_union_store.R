@@ -1,8 +1,9 @@
 # Private, lifetime-scoped merge of Core and extension Candidate providers.
 # The first Candidate record wins, while duplicate IDs receive the radix-sorted
 # union of their Origin links, exactly as predictor_merge_candidate_pages().
-predictor_candidate_union <- function(core, added, added_links, code) {
-  if (!is.function(code) || (!is.null(added_links) && !is.function(added_links)))
+predictor_candidate_union <- function(core, added, added_links, code, core_links = NULL) {
+  if (!is.function(code) || (!is.null(added_links) && !is.function(added_links)) ||
+      (!is.null(core_links) && !is.function(core_links)))
     stop("Invalid Candidate union provider")
   path <- tempfile("candidate-union-", fileext = ".sqlite")
   db <- predictor_store_db(path, write = TRUE)
@@ -50,12 +51,13 @@ predictor_candidate_union <- function(core, added, added_links, code) {
       }
       tryCatch({
         if (linked) {
-          if (is_core || is.null(added_links) || length(candidate$origin_ids))
-            stop("Invalid linked extension Candidate")
+          visitor <- if (is_core) core_links else added_links
+          if (is.null(visitor) || length(candidate$origin_ids))
+            stop("Invalid linked Candidate")
           expected <- predictor_candidate_link_count(candidate)
           if (!is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
               expected < 0 || expected != floor(expected)) stop("Invalid Candidate link count")
-          added_links(candidate, function(ids) insert(ids, TRUE))
+          visitor(candidate, function(ids) insert(ids, TRUE))
           if (seen != expected) stop("Candidate link count mismatch")
         } else {
           ids <- candidate$origin_ids

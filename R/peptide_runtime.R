@@ -46,15 +46,16 @@ peptide_stage_run <- function(project, contexts, events, retain = TRUE) {
     profile <- context_peptide_profile(contexts)
     literal_u <- profile$has_sec && profile$literal_u
     mode <- Sys.getenv("NEO_PEPTIDE_STORAGE", "auto")
-    if (!mode %in% c("auto", "sqlite", "legacy")) stop("Invalid NEO_PEPTIDE_STORAGE")
-    sqlite <- mode == "sqlite" || (mode == "auto" && (inherits(contexts, "neo_context_store") ||
+    if (!mode %in% c("auto", "sqlite", "sqlite-v3", "legacy")) stop("Invalid NEO_PEPTIDE_STORAGE")
+    sqlite <- mode %in% c("sqlite", "sqlite-v3") || (mode == "auto" && (inherits(contexts, "neo_context_store") ||
       context_store_count(contexts) >= 1024L || profile$long_protein))
     budget <- wgs_memory_budget()
     if (sqlite) {
       outputs <- peptide_store_build(project, contexts, events, resource$resolved_path,
         identity_records(resources), if (literal_u) "LITERAL_U" else "UNDECLARED",
         germline_stage_read(project), list(translation_artifact = translation_stage_output(project),
-          self_proteome_checksum = peptide_reference_checksum(project)), budget)
+          self_proteome_checksum = peptide_reference_checksum(project)), budget,
+        linked_candidates = identical(mode, "sqlite-v3"))
       checkpoint_update(project, "peptide_candidates", "COMPLETED", fp, output_records = outputs)
       return(if (retain) peptide_read(project) else peptide_runtime_store(project))
     }
@@ -142,7 +143,7 @@ peptide_open_artifact <- function(root, relative, records) {
     readRDS(file.path(root, path))
   }
   value <- checked(relative)
-  if (inherits(value, "neo_peptide_sqlite_v2")) {
+  if (inherits(value, "neo_peptide_sqlite_v2") || inherits(value, "neo_peptide_sqlite_v3")) {
     if (length(records) != 2L || !identical(value$record, records[[2L]]) ||
         !grepl("^intermediate/peptide-store-[a-zA-Z0-9]+[.]sqlite$", value$record$path) ||
         length(value$batch) != 1L || !is.numeric(value$batch) || !is.finite(value$batch) ||
