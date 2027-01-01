@@ -74,6 +74,20 @@ test_that("report recovery finalizes a failed snapshot from verified scientific 
   expect_error(Neoantimon2:::resume_report_pipeline(p, list(), finish), "checksum")
 })
 
+test_that("report recovery verifies paged Evidence checkpoints without rerunning science", {
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3")
+  e <- new.env()
+  sys.source(system.file("examples", "first-real-run.R", package = "Neoantimon2"), envir = e)
+  fixture <- e$first_real_run_example(tempfile("paged-recovery-"))
+  project <- Neoantimon2:::run_runtime(do.call(neo_project, fixture), indexed = TRUE,
+    finish_science = function(project, completed) project)
+  raw <- Neoantimon2:::input_evidence_open(project)
+  expect_identical(raw$storage_version, Neoantimon2:::evidence_paged_storage_version())
+  expect_type(Neoantimon2:::verify_report_recovery(project, list()), "list")
+  cat("tamper", file = file.path(project$path, raw$candidate_paths$record$path), append = TRUE)
+  expect_error(Neoantimon2:::verify_report_recovery(project, list()), "checksum|integrity")
+})
+
 test_that("an interrupted table or manifest write leaves the report unpublished", {
   e <- new.env()
   sys.source(system.file("examples", "first-real-run.R", package = "Neoantimon2"), envir = e)
