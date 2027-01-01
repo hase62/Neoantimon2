@@ -21,6 +21,33 @@ peptide_store_rows <- function(db, table, key, visit, batch, columns = "*",
 peptide_store_blobs <- function(rows) I(lapply(rows, serialize, connection = NULL))
 peptide_store_decode <- function(column) lapply(as.list(column), unserialize)
 
+# SQLite may automatically roll a transaction back after a full-disk error.
+# A second rollback must not replace the original diagnostic.
+peptide_store_transaction <- function(db, code) {
+  DBI::dbBegin(db)
+  tryCatch({
+    value <- force(code)
+    DBI::dbCommit(db)
+    value
+  }, error = function(e) {
+    try(DBI::dbRollback(db), silent = TRUE)
+    stop(e)
+  })
+}
+
+# dbAppendTable() uses a savepoint that can itself mask SQLITE_FULL when the
+# engine has already rolled back. Bind the typed columns directly instead.
+peptide_store_append <- function(db, table, rows) {
+  if (!nrow(rows)) return(invisible(NULL))
+  fields <- paste(DBI::dbQuoteIdentifier(db, names(rows)), collapse = ", ")
+  markers <- paste(rep("?", length(rows)), collapse = ", ")
+  statement <- DBI::dbSendStatement(db, paste("INSERT INTO", DBI::dbQuoteIdentifier(db, table),
+    "(", fields, ") VALUES (", markers, ")"))
+  tryCatch(DBI::dbBind(statement, unname(as.list(rows))),
+    finally = try(DBI::dbClearResult(statement), silent = TRUE))
+  invisible(NULL)
+}
+
 peptide_store_field <- function(field) switch(field,
   origins = list(table = "origins", key = "id", columns = "id, origin AS payload"),
   peptides = list(table = "origins", key = "id", columns = "id, peptide AS payload"),
@@ -345,8 +372,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
       seq = vapply(rows, `[[`, "", "seq"), ordinal = ordinal - occupied + seq_len(occupied),
       origin = I(lapply(rows, `[[`, "origin")), peptide = I(lapply(rows, `[[`, "peptide")),
       provenance = I(lapply(rows, `[[`, "provenance")))
-    DBI::dbWithTransaction(db, {
-      DBI::dbAppendTable(db, "incoming", incoming)
+    peptide_store_transaction(db, {
+      peptide_store_append(db, "incoming", incoming)
       DBI::dbExecute(db, paste("INSERT OR IGNORE INTO origins",
         "SELECT id, grp, seq, ordinal, origin, peptide FROM incoming ORDER BY ordinal"))
       DBI::dbExecute(db, paste("INSERT INTO occurrences SELECT i.id, i.ordinal, i.provenance",
@@ -354,7 +381,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
       DBI::dbExecute(db, "INSERT OR IGNORE INTO sequences SELECT seq FROM incoming WHERE seq IS NOT NULL")
       links <- lapply(rows, `[[`, "reconstructions")
       if (any(lengths(links))) {
-        DBI::dbAppendTable(db, "incoming_reconstructions", data.frame(
+        peptide_store_append(db, "incoming_reconstructions", data.frame(
           id = rep(incoming$id, lengths(links)), ordinal = rep(incoming$ordinal, lengths(links)),
           reconstruction = unlist(links, use.names = FALSE)))
         DBI::dbExecute(db, paste("INSERT OR IGNORE INTO occurrence_reconstructions",
@@ -371,7 +398,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   }
   status_flush <- function() {
     if (!statuses) return(invisible(NULL))
-    DBI::dbAppendTable(db, "statuses", data.frame(payload = I(status_buffer[seq_len(statuses)])))
+    peptide_store_append(db, "statuses", data.frame(payload = I(status_buffer[seq_len(statuses)])))
     status_buffer[seq_len(statuses)] <<- list(NULL)
     statuses <<- 0L; status_bytes <<- 0
   }
@@ -407,7 +434,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     # once and each group uses the existing native exact matcher.
     peptide_store_rows(db, "sequences", "seq", function(page) {
       self <- peptide_self_search(page$seq, self_path, self_identity, sec_encoding)
-      DBI::dbAppendTable(db, "self", data.frame(seq = names(self), payload = peptide_store_blobs(self)))
+      peptide_store_append(db, "self", data.frame(seq = names(self), payload = peptide_store_blobs(self)))
       FALSE
     }, min(32768L, max(2048L, as.integer(budget$byte_batch / 1024))))
   })
@@ -416,7 +443,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     pending_candidates <- list()
     flush_candidates <- function() {
       if (length(pending_candidates)) {
-        DBI::dbAppendTable(db, "candidates", data.frame(
+        peptide_store_append(db, "candidates", data.frame(
           id = vapply(pending_candidates, `[[`, "", "candidate_id"),
           payload = peptide_store_blobs(pending_candidates)))
         pending_candidates <<- list()
@@ -485,7 +512,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
         flags[peptide_phase_resolved(states)] <- as.raw(1L)
         flags[states %in% c("phase_dependent", "undetermined")] <- as.raw(2L)
         if (linked_candidates) {
-          DBI::dbAppendTable(db, "candidate_origin_links", data.frame(grp = key,
+          peptide_store_append(db, "candidate_origin_links", data.frame(grp = key,
             id = page$id[part], phase_flag = as.integer(flags)))
           group$count <- group$count + length(part)
         } else {

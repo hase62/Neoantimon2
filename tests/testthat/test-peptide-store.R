@@ -370,6 +370,21 @@ test_that("export Event spool rejects duplicate keys and reads by Event ID order
   expect_error(store$append(list(late)), "UNIQUE constraint")
 })
 
+test_that("Peptide transaction retains its original error after automatic rollback", {
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  DBI::dbExecute(db, "CREATE TABLE test_rows (id TEXT, payload BLOB)")
+  Neoantimon2:::peptide_store_transaction(db, Neoantimon2:::peptide_store_append(db,
+    "test_rows", data.frame(id = c("a", "b"), payload = I(list(as.raw(1:3), as.raw(4:6))))))
+  observed <- DBI::dbGetQuery(db, "SELECT id, payload FROM test_rows ORDER BY id")
+  expect_identical(observed$id, c("a", "b"))
+  expect_identical(as.list(observed$payload), list(as.raw(1:3), as.raw(4:6)))
+  expect_error(Neoantimon2:::peptide_store_transaction(db, {
+    DBI::dbExecute(db, "ROLLBACK")
+    stop("original synthetic write error")
+  }), "original synthetic write error")
+})
+
 test_that("indexed Event primary keys use the contract's NFC identity", {
   n <- asNamespace("Neoantimon2")
   composed <- "event-\u00e9"
