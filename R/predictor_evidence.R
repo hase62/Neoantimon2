@@ -1,5 +1,60 @@
 # Internal versioned sidecar contract. Frozen T002 snapshot tables are not
 # broadened or repurposed for multi-provider raw prediction rows.
+predictor_validation_membership <- function(ids, disk = FALSE) {
+  if (!disk) {
+    keys <- unlist(ids, use.names = FALSE)
+    member <- external_value_index(keys, as.list(rep(TRUE, length(keys))))
+    return(list(prepare = function(rows) invisible(NULL),
+      has = function(id) length(id) == 1L && !is.na(id) && nzchar(id) && !is.null(member[[id]]),
+      close = function() invisible(NULL)))
+  }
+  path <- tempfile("prediction-members-", fileext = ".sqlite")
+  db <- predictor_store_db(path, write = TRUE)
+  ready <- FALSE
+  close <- function() {
+    if (DBI::dbIsValid(db)) DBI::dbDisconnect(db)
+    unlink(c(path, paste0(path, "-journal")))
+    invisible(NULL)
+  }
+  on.exit(if (!ready) close())
+  DBI::dbExecute(db, "PRAGMA synchronous=OFF")
+  DBI::dbExecute(db, "CREATE TABLE members (id TEXT PRIMARY KEY) WITHOUT ROWID")
+  DBI::dbWithTransaction(db, {
+    statement <- DBI::dbSendStatement(db, "INSERT OR IGNORE INTO members (id) VALUES (?)")
+    tryCatch({
+      if (length(ids)) for (first in seq.int(1L, length(ids), by = 4096L)) {
+        keys <- unlist(ids[seq.int(first, min(first + 4095L, length(ids)))], use.names = FALSE)
+        if (!length(keys)) next
+        if (!is.character(keys) || anyNA(keys) || any(!nzchar(keys)))
+          stop("Invalid prediction candidate identity")
+        DBI::dbBind(statement, list(keys))
+      }
+    }, finally = DBI::dbClearResult(statement))
+  })
+  member <- new.env(hash = TRUE, parent = emptyenv())
+  prepare <- function(rows) {
+    keys <- unique(vapply(rows, function(row) {
+      id <- row$candidate_id
+      if (is.character(id) && length(id) == 1L && !is.na(id) && nzchar(id)) id else ""
+    }, ""))
+    keys <- keys[nzchar(keys)]
+    found <- character()
+    if (length(keys)) for (first in seq.int(1L, length(keys), by = 256L)) {
+      slice <- keys[seq.int(first, min(first + 255L, length(keys)))]
+      marks <- paste(rep("?", length(slice)), collapse = ",")
+      page <- DBI::dbGetQuery(db, paste0("SELECT id FROM members WHERE id IN (", marks, ")"),
+        params = as.list(slice))
+      found <- c(found, page$id)
+    }
+    member <<- external_value_index(found, as.list(rep(TRUE, length(found))))
+    invisible(NULL)
+  }
+  ready <- TRUE
+  list(prepare = prepare,
+    has = function(id) length(id) == 1L && !is.na(id) && nzchar(id) && !is.null(member[[id]]),
+    close = close)
+}
+
 predictor_validate_result <- function(result) {
   scalar_text(result$run_id,"prediction run_id")
   scalar_text(result$provider,"prediction provider")
@@ -13,10 +68,10 @@ predictor_validate_result <- function(result) {
     else all(vapply(result[fields], is.list, TRUE))
   if (!present || !is.list(result$raw_artifacts))
     stop("Prediction result arrays required")
-  ids <- unlist(result$candidate_ids)
-  member <- external_value_index(ids, as.list(rep(TRUE, length(ids))))
-  has_candidate <- function(id) length(id) == 1L && !is.na(id) &&
-    nzchar(id) && !is.null(member[[id]])
+  membership <- predictor_validation_membership(result$candidate_ids,
+    disk = inherits(result, "neo_prediction_store") && length(result$candidate_ids) > 100000L)
+  on.exit(membership$close(), add = TRUE)
+  has_candidate <- membership$has
   required <- c("run_id","analysis_context","sample_id","peptide_id","candidate_id",
     "presenter","external_allele","task","predictor","predictor_version",
     "model_version","model_version_status","metric","raw_score","percentile_rank",
@@ -24,6 +79,7 @@ predictor_validate_result <- function(result) {
     "predictor_column","adapter_version","evidence_schema_version")
   tasks <- peptide_prediction_tasks()
   prediction_visit(result, "evidence", function(rows) {
+    membership$prepare(rows)
     for (row in rows) {
       if (!all(required %in% names(row))) stop("Incomplete prediction evidence row")
       if (!has_candidate(row$candidate_id) || !identical(row$run_id,result$run_id) ||
@@ -45,6 +101,7 @@ predictor_validate_result <- function(result) {
     }
   })
   prediction_visit(result, "core_evidence", function(rows) {
+    membership$prepare(rows)
     for (core in rows) {
       if (!has_candidate(core$candidate_id) || !identical(core$run_id,result$run_id))
         stop("Core evidence identity mismatch")
@@ -72,6 +129,7 @@ predictor_validate_result <- function(result) {
     }
   })
   prediction_visit(result, "statuses", function(rows) {
+    membership$prepare(rows)
     for (status in rows) {
       if (!status$status %in% c("unsupported","unavailable","failed"))
         stop("Invalid prediction status")
@@ -81,6 +139,7 @@ predictor_validate_result <- function(result) {
     }
   })
   if (inherits(result, "neo_prediction_store")) prediction_visit(result, "snv_pairs", function(rows) {
+    membership$prepare(rows)
     for (row in rows) if (!has_candidate(row$candidate_id) ||
         !identical(row$prediction_run_id, result$run_id) ||
         !row$status %in% c("SUCCESS", "PARTIAL_SUCCESS", "UNSUPPORTED", "FAILED", "NOT_EVALUABLE"))

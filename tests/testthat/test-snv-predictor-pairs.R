@@ -72,6 +72,15 @@ test_that("indexed prediction records match typed legacy rows, including error o
   expect_s3_class(saved, "neo_prediction_store")
   expect_identical(n$prediction_materialize(saved), reference)
   expect_identical(n$predictor_read_run(root, saved$run_id), reference)
+  # Exercise disk-backed membership on the same typed prediction rows. Extra
+  # candidates have no measurements; this was permitted by the old validator.
+  large <- saved
+  large$candidate_ids <- c(saved$candidate_ids, as.list(sprintf("extra-%06d", seq_len(100001L))))
+  expect_silent(n$predictor_validate_result(large))
+  missing_native <- large
+  missing_native$candidate_ids <- Filter(function(id) !identical(id, native$candidate_id),
+    missing_native$candidate_ids)
+  expect_error(n$predictor_validate_result(missing_native), "identity mismatch")
   expect_equal(n$prediction_count(saved, "snv_pairs"), 2L)
   expect_identical(n$prediction_subset(saved, "statuses", other$candidate_id),
     Filter(function(x) identical(x$candidate_id, other$candidate_id), reference$statuses))
@@ -81,6 +90,25 @@ test_that("indexed prediction records match typed legacy rows, including error o
     c("malformed_row", "duplicate_output_row", "missing_output_row"))
   cat("damage", file = saved$store$path, append = TRUE)
   expect_error(n$predictor_read_run(root, saved$run_id, indexed = TRUE), "record store integrity")
+})
+
+test_that("paged prediction membership matches the in-memory index", {
+  n <- asNamespace("Neoantimon2")
+  ids <- as.list(c(sprintf("candidate-%05d", seq_len(10250L)), "candidate-00001"))
+  resident <- n$predictor_validation_membership(ids)
+  disk <- n$predictor_validation_membership(ids, disk = TRUE)
+  on.exit(disk$close())
+  pages <- list(list(list(candidate_id = "candidate-00001"), list(candidate_id = "missing"),
+    list(candidate_id = NULL)), lapply(c("candidate-10250", "candidate-10000"),
+      function(id) list(candidate_id = id)))
+  for (page in pages) {
+    resident$prepare(page)
+    disk$prepare(page)
+    expect_identical(vapply(page, function(row) resident$has(row$candidate_id), TRUE),
+      vapply(page, function(row) disk$has(row$candidate_id), TRUE))
+  }
+  expect_error(n$predictor_validation_membership(list("valid", NA_character_), disk = TRUE),
+    "Invalid prediction candidate identity")
 })
 
 test_that("WT planning pages preserve canonical bytes, native artifacts and all pair records", {
