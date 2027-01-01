@@ -290,24 +290,34 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
               translation_policy = "fusion-splice-orf-v1")),
           orf = orf)
         record_hypothesis(record)
-        windows <- timings("windows_wall_sec", if (supplied)
-          source_sequence_windows(orf, altered, policy) else source_peptide_windows(orf, policy))
-        if (!is.null(measure)) measure$windows <- measure$windows + length(windows)
-        timings("origins_wall_sec", {
-          if (length(windows)) prepared <- source_origin_context(project, event, altered, orf)
-          for (p in windows) {
+        prepared <- NULL
+        prior_origin_time <- if (is.null(measure)) 0 else sum(c(measure$origins_wall_sec, 0))
+        prior_origin_cpu <- if (is.null(measure)) 0 else sum(c(measure$origins_wall_sec_cpu, 0))
+        timings("windows_wall_sec", {
+          emit_window <- function(p) timings("origins_wall_sec", {
+            if (is.null(prepared)) prepared <<- source_origin_context(project, event, altered, orf)
+            if (!is.null(measure)) measure$windows <- measure$windows + 1
             origin <- source_origin(project, event, hypothesis, altered, orf, p, prepared)
-            origins[[length(origins) + 1L]] <- origin
-            peptide_records[[length(peptide_records) + 1L]] <- list(
+            origins[[length(origins) + 1L]] <<- origin
+            peptide_records[[length(peptide_records) + 1L]] <<- list(
               origin_id = origin$origin_id, peptide_key = origin$peptide_key,
               source_event_id = event$source_event_id,
               transcript_structure_id = hypothesis,
               orf_hypothesis_id = orf$orf_hypothesis_id,
               source_type = event$source_type,
               peptide = p)
-          }
+            if (length(origins) %% 128L == 0L) report_work(length(origins))
+          })
+          if (supplied) source_visit_sequence_windows(orf, altered, policy, emit_window) else
+            source_visit_peptide_windows(orf, policy, emit_window)
           invisible(NULL)
         })
+        if (!is.null(measure)) {
+          measure$windows_wall_sec <- max(0,
+            measure$windows_wall_sec - (sum(c(measure$origins_wall_sec, 0)) - prior_origin_time))
+          measure$windows_wall_sec_cpu <- max(0,
+            measure$windows_wall_sec_cpu - (sum(c(measure$origins_wall_sec_cpu, 0)) - prior_origin_cpu))
+        }
       }
       if (is.null(summaries[[groups_seen]])) {
         unsupported_mito <- if (event$source_type == "fusion")

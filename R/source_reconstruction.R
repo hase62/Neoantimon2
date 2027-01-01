@@ -445,32 +445,54 @@ source_orf <- function(event, structure, hypothesis_id) {
       "parental_source_mapping" else "source_transcript_mapping")
 }
 
-source_peptide_windows <- function(orf, policy) {
-  if (orf$status != "TRANSLATED") return(list())
+source_visit_peptide_windows <- function(orf, policy, emit) {
+  if (orf$status != "TRANSLATED") return(invisible(0))
   positions <- unlist(orf$novel_aa)
   inserted_positions <- unlist(orf$inserted_sequence_aa)
   cuts <- unlist(orf$junction_aa)
+  contains <- function(values) {
+    if (!is.numeric(values) || anyNA(values) || any(!is.finite(values)) ||
+        any(values != floor(values)))
+      return(function(start, end) any(values >= start & values <= end))
+    values <- sort(unique(values))
+    function(start, end) findInterval(end, values) > findInterval(start - 1, values)
+  }
+  has_novel <- contains(positions)
+  has_inserted <- contains(inserted_positions)
+  has_cut <- if (is.numeric(cuts) && !anyNA(cuts) && all(is.finite(cuts)) &&
+      all(cuts == floor(cuts))) {
+    integer_cuts <- contains(cuts)
+    function(start, end) integer_cuts(start, end - 1L)
+  } else function(start, end) any(cuts >= start & cuts < end)
   n <- nchar(orf$protein)
-  out <- list()
+  count <- 0
   for (length in peptide_active_lengths(policy)) {
     if (length > n) next
     for (start in seq_len(n - length + 1L)) {
       end <- start + length - 1L
-      novel <- any(positions >= start & positions <= end)
-      crosses <- any(cuts >= start & cuts < end)
-      inserted <- any(inserted_positions >= start & inserted_positions <= end)
+      novel <- has_novel(start, end)
+      crosses <- has_cut(start, end)
+      inserted <- has_inserted(start, end)
       if (!novel && !crosses) next
       peptide <- substring(orf$protein, start, end)
       peptide_sequence_validate(peptide)
-      out[[length(out) + 1L]] <- list(sequence = peptide,
+      emit(list(sequence = peptide,
         start_aa = as.integer(start), end_aa = as.integer(end),
         novel_residue = novel, junction_crossing = crosses,
         reference_comparison = if (inserted) "inserted_sequence_no_single_reference" else
           if (crosses) "junction_no_single_reference" else
           if (orf$frame_state == "out_of_frame") "novel_frameshift_no_reference" else
-          "unresolved")
+          "unresolved"))
+      count <- count + 1
     }
   }
+  invisible(count)
+}
+
+source_peptide_windows <- function(orf, policy) {
+  out <- list()
+  source_visit_peptide_windows(orf, policy, function(row)
+    out[[length(out) + 1L]] <<- row)
   out
 }
 

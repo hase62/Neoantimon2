@@ -716,7 +716,12 @@ by WT planning and releases the phase records and reference bundle before
 invoking predictors. After Prediction it verifies and rereads the phase
 checkpoint for Evidence and result generation. This trades an additional
 sequential read and validation for lower live memory across Prediction.
-Phase and Source construction still require substantial memory. Prediction
+Source ORF windows are passed to Origin construction one at a time; supplied
+sequence windows are generated in bounded batches. Source Origins and
+Candidates still accumulate in memory, so this does not bound the whole
+Source stage. The [standalone Source window stress test](../../scripts/development/stress_source_windows.R)
+compares ordered typed output against a fixed baseline; it is not a full WGS
+or Source-stage acceptance. Phase and Source construction still require substantial memory. Prediction
 measurements and WT results are assembled into the existing versioned
 result RDS. Report and export join indexes and the full-object R API still
 need memory proportional to the data they materialize.

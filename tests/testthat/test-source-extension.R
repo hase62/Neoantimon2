@@ -656,6 +656,65 @@ test_that("long reference scan enumerates all overlapping windows", {
   expect_identical(windows[[2401L]]$start_aa, 2401L)
 })
 
+test_that("Source sequence window visitor preserves order, differences and WT", {
+  ns <- asNamespace("Neoantimon2")
+  protein <- paste(rep("ACDEFGHIKLMNPQRSTVWY", 220L), collapse = "")
+  orf <- list(protein = protein)
+  policy <- list(class_ii_lengths = 15L)
+  unchanged <- list(comparison = "REFERENCE_MATCH", reference = protein, differences = integer())
+  expect_identical(ns$source_visit_sequence_windows(orf, unchanged, policy, function(x) stop("unexpected")), 0)
+  item <- list(comparison = "REFERENCE_DIFFERENT", reference = protein,
+    differences = c(1L, 7L, 4100L, 4399L, NA_integer_))
+  expected <- ns$source_sequence_windows(orf, item, policy)
+  actual <- list()
+  n <- ns$source_visit_sequence_windows(orf, item, policy, function(row)
+    actual[[length(actual) + 1L]] <<- row, batch = 7L)
+  expect_identical(actual, expected)
+  expect_identical(n, as.numeric(length(expected)))
+  expect_true(all(vapply(actual, function(x) identical(x$sequence, x$wt_sequence), TRUE)))
+  starts <- vapply(actual, `[[`, 0L, "start_aa")
+  expect_true(all(vapply(starts, function(i) any(c(1L, 7L, 4100L, 4399L) >= i &
+    c(1L, 7L, 4100L, 4399L) < i + 15L), TRUE)))
+  expect_error(ns$source_visit_sequence_windows(orf, item, policy, identity, batch = 0L),
+    "Invalid source sequence window batch")
+})
+
+test_that("Source ORF visitor preserves novel, junction and insertion annotations", {
+  ns <- asNamespace("Neoantimon2")
+  orf <- list(status = "TRANSLATED", protein = "ACDEFGHIKLMNPQ",
+    novel_aa = list(4L), inserted_sequence_aa = list(4L),
+    junction_aa = list(7L), frame_state = "out_of_frame")
+  policy <- list(class_i_lengths = 8L, class_ii_lengths = integer())
+  rows <- list()
+  count <- ns$source_visit_peptide_windows(orf, policy, function(row)
+    rows[[length(rows) + 1L]] <<- row)
+  expect_identical(count, 7)
+  expect_identical(vapply(rows, `[[`, 0L, "start_aa"), 1:7)
+  expect_true(rows[[1L]]$novel_residue)
+  expect_true(rows[[1L]]$junction_crossing)
+  expect_identical(rows[[1L]]$reference_comparison, "inserted_sequence_no_single_reference")
+  expect_identical(rows[[5L]]$reference_comparison, "junction_no_single_reference")
+})
+
+test_that("Source window progress retains scientific results and timing fields", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  expected <- ns$source_extension_construct(p)
+  log <- tempfile(fileext = ".jsonl")
+  on.exit(unlink(log), add = TRUE)
+  testthat::local_mocked_bindings(run_progress_path = function(project) log, .package = "Neoantimon2")
+  actual <- ns$source_extension_construct(p)
+  expect_identical(actual, expected)
+  events <- lapply(readLines(log), jsonlite::fromJSON, simplifyVector = FALSE)
+  done <- Filter(function(x) identical(x$stage, "source_hypotheses") &&
+    identical(x$status, "COMPLETED"), events)
+  expect_length(done, 1L)
+  expect_gte(done[[1L]]$windows, length(actual$origins))
+  for (field in c("windows_wall_sec", "windows_wall_sec_cpu", "origins_wall_sec", "origins_wall_sec_cpu"))
+    expect_gte(done[[1L]][[field]], 0)
+})
+
 test_that("direct VCF indels retain translated peptides and WT comparison policy", {
   cases <- list(
     list(alt = "ACCC", ligand = "MKPPGKPG", frameshift = FALSE),
