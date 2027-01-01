@@ -105,3 +105,27 @@ test_that("ordinary Evidence import does not reopen the Reconstruction checkpoin
   parsed <- input_source_rows(list(source), list(somatic_test_event()), list(path = root))
   expect_identical(parsed[[1L]]$rows[[1L]]$event_id, "event:a")
 })
+
+test_that("disk Event relations preserve a large Origin's ordered evidence links", {
+  events <- lapply(seq_len(300L), function(i)
+    somatic_test_event(paste0("event:", sprintf("%04d", i)), pos = i))
+  peptide <- somatic_test_peptide()
+  peptide$origins <- peptide$origins[1L]
+  peptide$peptides <- peptide$peptides[1L]
+  peptide$candidates <- peptide$candidates[1L]
+  peptide$origins[[1L]]$source_event_ids <- as.list(vapply(events, `[[`, "", "event_id"))
+  legacy <- somatic_raw_construct(events, peptide, list(), "fixture")
+  root <- normalizePath(withr::local_tempdir(), mustWork = TRUE)
+  dir.create(file.path(root, "intermediate"))
+  writer <- evidence_writer(root, "many-event-", function(...) NULL)
+  value <- writer$finish(evidence_construct(events, peptide, list(), "fixture", writer,
+    budget = list(record_batch = 41L, byte_batch = 1024^2)))
+  value <- evidence_validate_index(value, root, evidence_output_records(value))
+  expect_identical(evidence_materialize(value), legacy)
+  broken <- peptide
+  broken$origins[[1L]]$source_event_ids[[301L]] <- "event:missing"
+  writer <- evidence_writer(root, "missing-event-", function(...) NULL)
+  expect_error(evidence_construct(events, broken, list(), "fixture", writer,
+    budget = list(record_batch = 41L, byte_batch = 1024^2)),
+    "Origin source event evidence missing")
+})
