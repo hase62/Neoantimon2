@@ -17,9 +17,12 @@ source_artifacts <- function(project) lapply(source_inputs(project), function(in
 })
 source_stage_path <- function(project)
   file.path(project$path, "intermediate", "source_event_extension.rds")
-source_stage_output <- function(project) list(path = "intermediate/source_event_extension.rds",
-  checksum = list(algorithm = "sha256", scope = "file", value = digest::digest(
-    file = source_stage_path(project), algo = "sha256", serialize = FALSE)))
+source_stage_output <- function(project) {
+  paths <- c("intermediate/source_event_extension.rds", source_hypothesis_file())
+  lapply(paths, function(path) list(path = path,
+    checksum = list(algorithm = "sha256", scope = "file",
+      value = external_sha(file.path(project$path, path)))))
+}
 
 source_origin_context <- function(project, event, altered, orf) {
   contract <- peptide_contract()
@@ -99,7 +102,7 @@ source_origin <- function(project, event, hypothesis, altered, orf, peptide,
 
 source_extension_construct <- function(project, bundle = reference_bundle(project,
   retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list(),
-  prior_self = NULL) {
+  prior_self = NULL, put_hypothesis = NULL) {
   inputs <- source_inputs(project)
   policy <- peptide_policy(project$config$peptides)
   reference <- event_reference_open(bundle)
@@ -157,7 +160,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   groups_seen <- pairs_seen <- structures_seen <- 0L
   report_work <- function(i) tick(i, c(list(events_started = groups_seen,
     pairs_examined = pairs_seen, structures_started = structures_seen,
-    hypotheses = length(hypotheses), origins = length(origins)), work_counts()))
+    hypotheses = hypothesis_count, origins = length(origins)), work_counts()))
   observation_ids <- lapply(groups, function(g)
     as.list(sort(vapply(g, `[[`, "", "observation_id"))))
   present_structural <- any(vapply(events, function(e)
@@ -185,6 +188,17 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
   bnd_observations <- sum(vapply(events, function(e)
     identical(e$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"), TRUE))
   hypotheses <- list(); origins <- list(); peptide_records <- list()
+  hypothesis_count <- 0
+  summaries <- vector("list", length(groups))
+  record_hypothesis <- function(record) {
+    if (is.null(put_hypothesis)) hypotheses[[length(hypotheses) + 1L]] <<- record
+    else put_hypothesis(record)
+    hypothesis_count <<- hypothesis_count + 1
+    if (is.null(summaries[[groups_seen]])) summaries[[groups_seen]] <<- list(
+      count = 1L, has_structure = !is.null(record$transcript_structure_id),
+      status = record$status)
+    else summaries[[groups_seen]]$count <<- summaries[[groups_seen]]$count + 1L
+  }
   run_progress_stage(project, "source_hypotheses", {
     for (group in groups) {
       groups_seen <- groups_seen + 1L
@@ -193,49 +207,41 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
       sorted_ids <- observation_ids[[event$source_event_id]]
       if (event$source_type == "breakend") next
       supplied <- event$source_type %in% c("nucleic_acid_fragment", "transcript_scan")
-      structures <- list()
-      if (supplied) {
-        altered <- resolve_sequence(event)
-        if (is.null(altered$protein)) {
-          hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
-            status = altered$status, observation_ids = as.list(vapply(group, `[[`, "", "observation_id")))
+      each_structure <- if (supplied) {
+        supplied_structure <- resolve_sequence(event)
+        if (is.null(supplied_structure$protein)) {
+          record_hypothesis(list(source_event_id = event$source_event_id,
+            status = supplied_structure$status, observation_ids = as.list(vapply(group, `[[`, "", "observation_id"))))
           next
         }
-        structures <- list(altered)
+        local({
+          pending <- supplied_structure
+          function() {
+            value <- pending
+            pending <<- NULL
+            value
+          }
+        })
       } else if (event$source_type == "fusion") {
         left_models <- eligible(event$structure$left)
         right_models <- eligible(event$structure$right)
         if (!is.null(measure)) measure$proposals <- measure$proposals +
           as.double(length(left_models)) * length(right_models)
-        for (left in left_models) for (right in right_models) {
+        source_next_fusion(event, left_models, right_models, bundle, function() {
           if (!is.null(measure)) {
-            pairs_seen <- pairs_seen + 1
+            pairs_seen <<- pairs_seen + 1
             if (pairs_seen %% 128L == 0L) report_work(pairs_seen)
           }
-          altered <- source_fusion_structure(event, left, right, bundle)
-          if (!is.null(altered)) structures[[length(structures) + 1L]] <- altered
-        }
+        })
       } else {
         splice_key <- with(event$structure, paste(gene_id, contig, strand, sep = "\037"))
-        for (model in model_seq[external_index_get(splice_models, splice_key)]) {
-          altered <- source_splice_structure(event, model, reference)
-          if (!is.null(altered)) structures[[length(structures) + 1L]] <- altered
-        }
+        source_next_structure(model_seq[external_index_get(splice_models, splice_key)],
+          function(model) source_splice_structure(event, model, reference))
       }
-      if (!length(structures)) {
-        unsupported_mito <- if (event$source_type == "fusion")
-          any(c(event$structure$left$contig,
-            event$structure$right$contig) == "chrM") else
-          event$structure$contig == "chrM"
-        hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
-          status = if (unsupported_mito) "UNSUPPORTED_MITOCHONDRIAL" else
-            if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"))
-              "NO_SUPPORTED_BND_TRANSCRIPT_PAIR" else "NO_COMPATIBLE_TRANSCRIPT", observation_ids = as.list(vapply(group,
-            `[[`, "", "observation_id")))
-        next
-      }
-      if (!is.null(measure)) measure$modeled <- measure$modeled + length(structures)
-      for (altered in structures) {
+      repeat {
+        altered <- each_structure()
+        if (is.null(altered)) break
+        if (!is.null(measure)) measure$modeled <- measure$modeled + 1
         if (!is.null(measure)) {
           structures_seen <- structures_seen + 1
           if (structures_seen %% 128L == 0L) report_work(structures_seen)
@@ -252,10 +258,10 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
           altered <- timings("background_wall_sec", source_fusion_background(event, altered,
             germline_rows, germline_audit, index = background_index, measure = measure))
           if (!is.null(altered$reason)) {
-            hypotheses[[length(hypotheses) + 1L]] <- list(source_event_id = event$source_event_id,
+            record_hypothesis(list(source_event_id = event$source_event_id,
               transcript_structure_id = hypothesis, transcript_ids = as.list(ids),
               status = altered$reason, observation_ids = sorted_ids,
-              germline_unresolved = altered$germline_unresolved)
+              germline_unresolved = altered$germline_unresolved))
             next
           }
         }
@@ -283,7 +289,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
               reconstruction_policy = "source-reconstruction-v1",
               translation_policy = "fusion-splice-orf-v1")),
           orf = orf)
-        hypotheses[[length(hypotheses) + 1L]] <- record
+        record_hypothesis(record)
         windows <- timings("windows_wall_sec", if (supplied)
           source_sequence_windows(orf, altered, policy) else source_peptide_windows(orf, policy))
         if (!is.null(measure)) measure$windows <- measure$windows + length(windows)
@@ -303,12 +309,22 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
           invisible(NULL)
         })
       }
+      if (is.null(summaries[[groups_seen]])) {
+        unsupported_mito <- if (event$source_type == "fusion")
+          any(c(event$structure$left$contig, event$structure$right$contig) == "chrM") else
+          event$structure$contig == "chrM"
+        record_hypothesis(list(source_event_id = event$source_event_id,
+          status = if (unsupported_mito) "UNSUPPORTED_MITOCHONDRIAL" else
+            if (identical(event$structure$evidence_type, "STRUCTURAL_HYPOTHESIS"))
+              "NO_SUPPORTED_BND_TRANSCRIPT_PAIR" else "NO_COMPATIBLE_TRANSCRIPT",
+          observation_ids = as.list(vapply(group, `[[`, "", "observation_id"))))
+      }
     }
     invisible(NULL)
   }, detail = function(result) c(list(observations = length(events),
     canonical_events = length(groups), bnd_observations = bnd_observations,
     canonical_bnd_events = bnd_groups, reciprocal_bnd_junctions = physical_junctions(),
-    hypotheses = length(hypotheses),
+    hypotheses = hypothesis_count,
     origins = length(origins)), work_counts()))
   if (length(origins)) {
     keep <- !duplicated(vapply(origins, `[[`, "", "origin_id"))
@@ -338,7 +354,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     }
     invisible(NULL)
   }, detail = function(result) list(candidates = length(candidates), origins = length(origins)))
-  hypothesis_index <- external_group_index(vapply(hypotheses, `[[`, "", "source_event_id"))
+  names(summaries) <- names(groups)
   list(schema_version = source_extension_version(),
     identity_schema_version = source_identity_schema_version(),
     source_artifacts = source_artifacts(project),
@@ -346,13 +362,13 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     junction_observations = junctions,
     canonical_events = lapply(groups, function(g) {
       id <- g[[1L]]$source_event_id
-      mapped <- hypotheses[external_index_get(hypothesis_index, id)]
+      mapped <- summaries[[id]]
       list(source_event_id = id, structure = g[[1L]]$structure,
         mapping_status = if (g[[1L]]$source_type == "breakend") g[[1L]]$mapping_status else
-          if (length(mapped) && is.null(mapped[[1L]]$transcript_structure_id))
-          mapped[[1L]]$status else "MAPPED",
-        transcript_hypothesis_status = if (length(mapped) > 1L) "AMBIGUOUS" else
-          if (length(mapped) == 1L && !is.null(mapped[[1L]]$transcript_structure_id))
+          if (!is.null(mapped) && !mapped$has_structure)
+          mapped$status else "MAPPED",
+        transcript_hypothesis_status = if (!is.null(mapped) && mapped$count > 1L) "AMBIGUOUS" else
+          if (!is.null(mapped) && mapped$has_structure)
             "RESOLVED" else "ABSENT",
         observation_ids = observation_ids[[id]])
     }),
@@ -360,7 +376,7 @@ source_extension_construct <- function(project, bundle = reference_bundle(projec
     candidates = candidates, self_matches = self)
 }
 
-source_validate_extension <- function(x, project) {
+source_validate_extension <- function(x, project, validate_hypothesis_payload = TRUE) {
   if (!identical(x$schema_version, source_extension_version()))
     stop("Source extension version mismatch")
   if (!identical(x$source_artifacts, source_artifacts(project)))
@@ -380,9 +396,13 @@ source_validate_extension <- function(x, project) {
   }
   observations <- unique_field(x$observations, "observation_id")
   events <- unique_field(x$canonical_events, "source_event_id")
-  hypotheses <- vapply(Filter(function(h) !is.null(h$transcript_structure_id),
-    x$hypotheses), `[[`, "", "transcript_structure_id")
-  if (anyDuplicated(hypotheses)) stop("Duplicate transcript hypothesis")
+  if (inherits(x$hypotheses, "neo_source_hypothesis_store")) {
+    source_hypothesis_validate(x$hypotheses, events, validate_hypothesis_payload)
+  } else {
+    hypotheses <- vapply(Filter(function(h) !is.null(h$transcript_structure_id),
+      x$hypotheses), `[[`, "", "transcript_structure_id")
+    if (anyDuplicated(hypotheses)) stop("Duplicate transcript hypothesis")
+  }
   if (any(!unlist(lapply(x$canonical_events, `[[`, "observation_ids"),
       use.names = FALSE) %in% observations))
     stop("Unresolved source observation")
@@ -420,24 +440,38 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
       checkpoint_reusable(project, "source_event_extension", fp))
-    return(readRDS(source_stage_path(project)))
+    return(source_read_stage(project, cp[[1L]], materialize_hypotheses = FALSE,
+      validate = FALSE))
   if (!length(cp)) checkpoint_update(project, "source_event_extension", fingerprints = fp)
   checkpoint_update(project, "source_event_extension", "RUNNING", fp)
   tryCatch({
+    rows <- tempfile("source-hypotheses-", tmpdir = dirname(source_stage_path(project)), fileext = ".sqlite")
+    writer <- source_hypothesis_writer(rows)
+    on.exit({
+      writer$close()
+      unlink(c(rows, paste0(rows, "-journal")))
+    }, add = TRUE)
     result <- source_extension_construct(project, bundle = bundle, bnd = bnd, germline_rows = phase_rows,
-      germline_audit = if (background) germline_stage_read(project) else list(), prior_self = prior_self)
+      germline_audit = if (background) germline_stage_read(project) else list(), prior_self = prior_self,
+      put_hypothesis = writer$add)
+    inventory <- writer$finish()
+    result$hypotheses <- source_hypothesis_open(inventory, project, pending = rows)
     run_progress_stage(project, "source_validation", source_validate_extension(result, project),
       detail = list(candidates = length(result$candidates), origins = length(result$origins)))
     tmp <- tempfile("source-extension-", tmpdir = dirname(source_stage_path(project)))
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
     run_progress_stage(project, "source_save_rds", {
+      result$hypotheses <- inventory
       saveRDS(result, tmp, version = 3L)
+      if (!file.rename(rows, file.path(project$path, source_hypothesis_file())))
+        stop("Could not store source hypotheses")
       if (!file.rename(tmp, source_stage_path(project))) stop("Could not store source extension")
     }, detail = function(ignored) list(bytes = file.size(source_stage_path(project))))
     output <- run_progress_stage(project, "source_checksum", source_stage_output(project),
       detail = list(bytes = file.size(source_stage_path(project))))
     checkpoint_update(project, "source_event_extension", "COMPLETED", fp,
-      output_records = list(output))
+      output_records = output)
+    result$hypotheses <- source_hypothesis_open(inventory, project)
     result
   }, error = function(e) {
     checkpoint_update(project, "source_event_extension", "FAILED", fp,
@@ -446,28 +480,39 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
   })
 }
 
-source_read <- function(project) {
+source_read <- function(project, materialize_hypotheses = TRUE) {
   if (!length(source_inputs(project))) return(NULL)
   cp <- Filter(function(x) x$step_id == "source_event_extension",
     read_manifest(project$path)$checkpoints)
   if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED")
     stop("Source extension checkpoint missing")
   verify_checkpoint_outputs(cp[[1L]], project$path)
+  source_read_stage(project, cp[[1L]], materialize_hypotheses)
+}
+
+source_read_stage <- function(project, checkpoint, materialize_hypotheses, validate = TRUE) {
   x <- readRDS(source_stage_path(project))
   if (!identical(x$schema_version, source_extension_version()))
     stop("Source extension schema mismatch")
-  source_validate_extension(x, project)
+  indexed <- inherits(x$hypotheses, "neo_source_hypothesis_store")
+  expected <- c("intermediate/source_event_extension.rds",
+    if (indexed) source_hypothesis_file())
+  if (!setequal(vapply(checkpoint$output_records, `[[`, "", "path"), expected))
+    stop("Source extension checkpoint inventory mismatch")
+  if (indexed) x$hypotheses <- source_hypothesis_open(x$hypotheses, project)
+  if (validate) source_validate_extension(x, project, validate_hypothesis_payload = FALSE)
+  if (indexed && materialize_hypotheses) x$hypotheses <- source_hypothesis_collect(x$hypotheses)
   x
 }
 
-source_result_metadata <- function(extension, candidate) {
+source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE) {
   origin_ids <- unlist(candidate$origin_ids)
   records <- Filter(function(x) x$origin_id %in% origin_ids, extension$peptides)
   ids <- unique(vapply(records, `[[`, "", "source_event_id"))
   events <- Filter(function(x) x$source_event_id %in% ids, extension$observations)
   canonical <- Filter(function(x) x$source_event_id %in% ids,
     extension$canonical_events)
-  structures <- Filter(function(x) x$source_event_id %in% ids,
+  structures <- if (include_hypotheses) Filter(function(x) x$source_event_id %in% ids,
     extension$hypotheses)
   fusion <- Filter(function(x) x$structure$source_type == "fusion", canonical)
   splice <- Filter(function(x) x$structure$source_type %in% c("exon_skip",
@@ -521,7 +566,7 @@ source_candidates_with_prediction <- function(project, extension, runs = somatic
 }
 
 source_results_append <- function(out, project, filters, runs = somatic_prediction_runs(project)) {
-  extension <- source_read(project)
+  extension <- source_read(project, materialize_hypotheses = FALSE)
   if (is.null(extension)) return(out)
   all_source <- filter_records(source_candidates_with_prediction(project, extension, runs),
     filters$values, filters$reason)
@@ -543,12 +588,12 @@ source_results_merge <- function(out, extension, all_source) {
     if (is.null(hit)) return(NULL)
     merged$origin_ids[[i]] <<- as.list(sort(unique(c(unlist(out$origin_ids[[i]]),
       unlist(hit$origin_ids))), method = "radix"))
-    meta <- source_result_metadata(extension, hit)
+    meta <- source_result_metadata(extension, hit, include_hypotheses = FALSE)
     # A coincident somatic origin keeps the Core's grade and grade reason.
     meta$grade_reason <- if ("grade_reason" %in% names(out)) out$grade_reason[[i]] else NA_character_
     meta
   }), lapply(rows,
-    function(row) source_result_metadata(extension, row)))
+    function(row) source_result_metadata(extension, row, include_hypotheses = FALSE)))
   for (field in c("source_type", "source_event_id", "transcript_structure_id",
     "orf_hypothesis_id", "fusion_partners", "fusion_breakpoints",
     "splice_event_type", "splice_donor", "splice_acceptor",

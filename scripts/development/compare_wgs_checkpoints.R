@@ -119,6 +119,38 @@ partition_context <- function(i, relative, directory, records) {
   list(whole = FALSE, length = as.double(ns$context_store_count(value)), attributes = NULL)
 }
 
+partition_source_hypotheses <- function(value, i, records, directory, field) {
+  indexed <- inherits(value, "neo_source_hypothesis_store")
+  size <- if (indexed) value$count else length(value)
+  if (indexed) {
+    name <- ns$source_hypothesis_file()
+    if (sum(vapply(records, function(r) identical(r$path, name), TRUE)) != 1L)
+      stop("Source hypothesis store is unregistered on side ", i)
+    value <- ns$source_hypothesis_open(value, list(path = paths[[i]]))
+  }
+  buffer <- list()
+  file <- 0L
+  observed <- 0
+  flush <- function(n) {
+    file <<- file + 1L
+    saveRDS(buffer[seq_len(n)], file.path(directory, sprintf("%05d-%06d.rds", field, file)),
+      version = 3L)
+    buffer <<- buffer[-seq_len(n)]
+  }
+  ns$source_hypothesis_visit(value, function(rows) {
+    if (length(rows)) for (start in seq.int(1L, length(rows), by = 16L)) {
+      end <- min(start + 15L, length(rows))
+      buffer <<- c(buffer, rows[seq.int(start, end)])
+      if (length(buffer) >= 16L) flush(16L)
+    }
+    observed <<- observed + length(rows)
+    FALSE
+  })
+  if (length(buffer) || !file) flush(length(buffer))
+  if (observed != size) stop("Source hypothesis count mismatch on side ", i)
+  list(length = as.double(size), parts = file)
+}
+
 partition <- function(i, relative, directory, records, translation_equivalent) {
   dir.create(directory)
   if (relative == "peptide_candidates.rds")
@@ -147,6 +179,8 @@ partition <- function(i, relative, directory, records, translation_equivalent) {
   }
   field_index <- lapply(seq_along(fields), function(j) {
     field <- get(fields[[j]])
+    if (relative == "source_event_extension.rds" && fields[[j]] == "hypotheses")
+      return(partition_source_hypotheses(field, i, records, directory, j))
     slice <- is.list(field) && length(field) > 1024L &&
       (is.null(attributes(field)) || identical(names(attributes(field)), "names"))
     starts <- if (slice) seq.int(1L, length(field), by = 1024L) else 1L
@@ -161,7 +195,8 @@ partition <- function(i, relative, directory, records, translation_equivalent) {
 }
 compare_rds <- function(relative, scratch, translation_equivalent) {
   physical <- file.path(paths, "intermediate", relative)
-  step <- if (relative == "peptide_candidates.rds") "peptide_candidates" else unname(context_steps[relative])
+  step <- switch(relative, peptide_candidates.rds = "peptide_candidates",
+    source_event_extension.rds = "source_event_extension", unname(context_steps[relative]))
   records <- if (!is.na(step)) lapply(1:2, verify_stage, step) else list(NULL, NULL)
   if (identical(records[[1L]], records[[2L]]) &&
       identical(ns$external_sha(physical[[1L]]), ns$external_sha(physical[[2L]])) &&

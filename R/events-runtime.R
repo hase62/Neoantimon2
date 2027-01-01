@@ -169,7 +169,7 @@ preflight_event_scope <- function(project, bundle = NULL) {
     if (completed) {
       events <- read_runtime_snapshot(project)$events
       bnd <- Filter(function(row) row$provider %in%
-        c("Severus", "SAVANA", "paired_breakend_vcf"), source_read(project)$observations)
+        c("Severus", "SAVANA", "paired_breakend_vcf"), source_read(project, materialize_hypotheses = FALSE)$observations)
     } else {
       events <- run_progress_stage(project, "preflight_event_import", event_stage_run(project, bundle))
       bnd <- unlist(source_bnd_stage_run(project, bundle), recursive = FALSE)

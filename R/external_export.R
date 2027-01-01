@@ -276,9 +276,14 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   if (!is.null(peptide))
     graph$annotations["core_peptides"] <- list(external_measure(project, "export_peptide_normalize",
       external_plain_peptides(peptide), list(records = length(peptide))))
-  if (extended)
+  if (extended) {
+    hypothesis_store <- annotations$source$hypotheses
+    streamed <- inherits(hypothesis_store, "neo_source_hypothesis_store")
+    if (streamed) annotations$source["hypotheses"] <- list(list())
     graph$annotations[c("source", "long_read")] <- external_measure(project,
       "export_extension_annotations_normalize", external_plain(annotations[c("source", "long_read")]))
+    if (streamed) graph$annotations$source$hypotheses <- hypothesis_store
+  }
   graph
 }
 
@@ -469,11 +474,13 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   peptide_fragment <- if (!return_graph && !longitudinal_aggregate(project)) external_peptide_fragment(project)
   candidate_fragment <- NULL
   project_candidates <- identity
+  source <- source_read(project, materialize_hypotheses = return_graph)
   if (is.null(peptide_fragment) && !inherits(snapshot$peptide_origins, "neo_peptide_store")) {
-    graph <- external_graph(project, snapshot)
+    graph <- external_graph(project, snapshot, source = source)
   } else {
     raw <- external_measure(project, "export_input_evidence_read", input_evidence_open(project))
-    graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = is.null(peptide_fragment))
+    graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = is.null(peptide_fragment),
+      source = source)
     if (!is.null(raw)) {
       evidence <- input_display_reader(raw)
       on.exit(evidence$close(), add = TRUE)
@@ -491,6 +498,9 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
       }
     }
   }
+  source_plan <- source_hypothesis_export(graph$annotations$source$hypotheses)
+  if (!is.null(source_plan)) graph$annotations$source["hypotheses"] <- list(source_plan$rows)
+  source_charge <- if (is.null(source_plan)) 0 else source_plan$charge
   dir.create(dirname(dir), recursive = TRUE, showWarnings = FALSE)
   tmp <- tempfile(".export-", tmpdir = dirname(dir))
   if (!dir.create(tmp)) stop("Could not create export staging directory")
@@ -545,7 +555,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
       next
     }
     if (table == "origins" && !is.null(origin_view)) {
-      threshold <- if (!is.null(peptide_fragment) || as.numeric(utils::object.size(graph)) + candidate_charge + event_charge > 64 * 1024^2)
+      threshold <- if (!is.null(peptide_fragment) || as.numeric(utils::object.size(graph)) + candidate_charge + event_charge +
+          source_charge > 64 * 1024^2)
         8 * 1024^2 else 64 * 1024^2
       plan <- external_origin_write_plan(origin_view, threshold)
       if (is.null(plan$rows)) {
@@ -577,7 +588,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     # While writing the TSV, retain only a small JSON array. Leave the original
     # envelope formatting unchanged when the whole export fits one JSON leaf.
     threshold <- if (!is.null(peptide_fragment) || !is.null(origin_fragment) ||
-        as.numeric(utils::object.size(graph)) + candidate_charge + event_charge > 64 * 1024^2) 8 * 1024^2 else 64 * 1024^2
+        as.numeric(utils::object.size(graph)) + candidate_charge + event_charge +
+          source_charge > 64 * 1024^2) 8 * 1024^2 else 64 * 1024^2
     small <- list()
     bytes <- 0
     external_write_tsv_visit(function(consume) visit_links(function(page) {
@@ -604,6 +616,8 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   if (!is.null(event_fragment)) fragments$events <- event_fragment
   if (!is.null(link_fragment)) fragments$links <- link_fragment
   if (!is.null(peptide_fragment)) fragments$annotations <- list(core_peptides = peptide_fragment)
+  if (!is.null(source_plan$fragment))
+    fragments$annotations$source <- list(hypotheses = source_plan$fragment)
   if (!length(fragments)) fragments <- NULL
   external_measure(project, "export_annotations_json",
     atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE, fragments = fragments))

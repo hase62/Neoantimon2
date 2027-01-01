@@ -80,7 +80,7 @@ prediction_retry <- function(project, token, from = NULL, indexed = FALSE) {
     candidates <- if (is.null(core)) peptide_read(project, "candidates")$candidates else
       peptide_candidate_pages(core)
     peptide <- list(candidates = candidates, origins = origins)
-    inputs <- prediction_inputs(peptide, source_read(project), long_read_read(project))
+    inputs <- prediction_inputs(peptide, source_read(project, materialize_hypotheses = FALSE), long_read_read(project))
     relative_root <- function(attempt) file.path("intermediate", "prediction-retries",
       attempt, "prediction_runs")
     target_rel <- relative_root(token)

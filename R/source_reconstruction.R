@@ -473,3 +473,40 @@ source_peptide_windows <- function(orf, policy) {
   }
   out
 }
+
+# Produce one modeled junction at a time in the catalog's existing order.
+source_next_fusion <- function(event, left, right, bundle, tick) {
+  force(event)
+  force(left)
+  force(right)
+  force(bundle)
+  i <- 1L
+  j <- 0L
+  function() {
+    if (!length(right)) return(NULL)
+    while (i <= length(left)) {
+      j <<- j + 1L
+      tick()
+      record <- source_fusion_structure(event, left[[i]], right[[j]], bundle)
+      if (j == length(right)) {
+        j <<- 0L
+        i <<- i + 1L
+      }
+      if (!is.null(record)) return(record)
+    }
+    NULL
+  }
+}
+
+source_next_structure <- function(models, reconstruct) {
+  force(models)
+  i <- 0L
+  function() {
+    while (i < length(models)) {
+      i <<- i + 1L
+      record <- reconstruct(models[[i]])
+      if (!is.null(record)) return(record)
+    }
+    NULL
+  }
+}

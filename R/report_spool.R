@@ -1,6 +1,7 @@
 # Keep column kinds and sort keys after the projection pass. A one-way
 # producer spools records to disk; resident input can replay rows by ordinal.
-report_spool_rows <- function(produce, required, path, format, replay = NULL) {
+report_spool_rows <- function(produce, required, path, format, replay = NULL,
+                              batch_size = NULL) {
   spool <- if (is.null(replay)) tempfile(".report-rows-", tmpdir = dirname(path))
   writer <- if (!is.null(spool)) file(spool, "wb")
   reader <- NULL
@@ -15,7 +16,7 @@ report_spool_rows <- function(produce, required, path, format, replay = NULL) {
   fields <- required
   offsets <- list()
   sort_parts <- list()
-  batch <- vector("list", 512L)
+  batch <- vector("list", if (is.null(batch_size)) 512L else batch_size)
   used <- 0L
   row_count <- 0L
   started <- proc.time()
@@ -87,5 +88,5 @@ report_spool_rows <- function(produce, required, path, format, replay = NULL) {
       })
     stats::setNames(lapply(fields, function(field)
       report_column(lapply(rows, `[[`, field), column_kinds[[field]])), fields)
-  }, path, format)
+  }, path, format, batch_size = batch_size)
 }

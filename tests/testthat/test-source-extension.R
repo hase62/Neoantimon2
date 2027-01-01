@@ -826,3 +826,56 @@ test_that("SAVANA CLASS is exact and mode scoped, including independently evalua
   )
   for (reason in names(guards)) expect_identical(status(guards[[reason]]),rep(reason,2))
 })
+
+test_that("source hypothesis checkpoint streams typed records in model order", {
+  ns <- asNamespace("Neoantimon2")
+  inputs <- list(source_fixture_input("star-fusion-cases.tsv", "star_fusion"))
+  spec <- source_fixture_project(inputs)
+  project <- neo_project(samples = spec$samples, config = spec$config,
+    inputs = inputs, path = tempfile("source-index-project-", tmpdir = spec$config$paths$run_root))
+  expected <- ns$source_extension_construct(project)
+  project <- neo_run(project)
+  current <- ns$source_read(project, materialize_hypotheses = FALSE)
+  expect_s3_class(current$hypotheses, "neo_source_hypothesis_store")
+  expect_identical(ns$source_hypothesis_collect(current$hypotheses), expected$hypotheses)
+  expect_identical(ns$source_read(project), expected)
+  expect_identical(ns$source_hypothesis_export(current$hypotheses)$rows,
+    ns$external_plain(expected$hypotheses))
+
+  path <- file.path(project$path, ns$source_hypothesis_file())
+  con <- file(path, open = "ab")
+  writeBin(as.raw(1), con)
+  close(con)
+  expect_error(ns$source_read(project, materialize_hypotheses = FALSE), "checksum|integrity",
+    ignore.case = TRUE)
+})
+
+test_that("large typed hypothesis arrays retain the legacy JSON layout", {
+  ns <- asNamespace("Neoantimon2")
+  build <- function(n, repeats) {
+    path <- tempfile(fileext = ".sqlite")
+    writer <- ns$source_hypothesis_writer(path)
+    on.exit(writer$close())
+    # Exceed the 64 MiB JSON planning threshold using compact integer input
+    # that expands to a list of typed coordinates under legacy normalization.
+    rows <- lapply(seq_len(n), function(i) list(source_event_id = "event",
+      transcript_structure_id = paste0("structure", i), status = "TRANSLATED",
+      altered_transcript = list(coordinates = seq_len(repeats)),
+      orf = list(text = "α\t\"quoted\"", score = pi, unknown = NULL)))
+    for (row in rows) writer$add(row)
+    store <- ns$source_hypothesis_open(writer$finish(), list(), pending = path)
+    list(rows = rows, plan = ns$source_hypothesis_export(store), path = path)
+  }
+  # The wrapper's >16 branch uses the same 512-row JSON boundaries.
+  x <- build(45L, 30000L)
+  on.exit(unlink(x$path), add = TRUE)
+  expect_s3_class(x$plan$fragment, "neo_json_array_fragment")
+  a <- tempfile()
+  b <- tempfile()
+  on.exit(unlink(c(a, b)), add = TRUE)
+  graph <- function(rows) list(annotations = list(source = list(hypotheses = rows)))
+  ns$atomic_json(graph(ns$external_plain(x$rows)), a, fast = TRUE)
+  ns$atomic_json(graph(x$plan$rows), b, fast = TRUE,
+    fragments = list(annotations = list(source = list(hypotheses = x$plan$fragment))))
+  expect_identical(ns$external_sha(a), ns$external_sha(b))
+})

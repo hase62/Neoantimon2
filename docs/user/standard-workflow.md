@@ -571,6 +571,16 @@ query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
 for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
 
+The Source extension processes compatible transcript pairs one at a time,
+in the same transcript order as the in-memory reconstruction. It saves
+typed transcript and ORF hypotheses in a checksum-bound SQLite sidecar
+beside the Source checkpoint. The standard CLI validates and reads that
+inventory in bounded pages. Reports and interoperability JSON consume
+the hypotheses from the sidecar. Candidate metadata, Origins and provider
+observations continue to use the Source checkpoint. Earlier Source RDS
+checkpoints can still be opened. The checkpoint comparison tool compares
+hypothesis IDs, types, values and ordering across the two representations.
+
 The public R API can materialize all prediction records on request. Large
 indexed somatic CLI reports assemble Native Candidate views and VAF
 provenance in pages. Core and merged Candidate views share a page read and

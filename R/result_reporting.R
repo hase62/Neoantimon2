@@ -1007,7 +1007,7 @@ report_write_evidence <- function(raw, path, format) {
   }, path, format)
 }
 
-report_write_batches <- function(n, kinds, get_columns, path, format) {
+report_write_batches <- function(n, kinds, get_columns, path, format, batch_size = NULL) {
   encode <- function(col) {
     if (inherits(col, "neo_report_raw_column")) return(vapply(col, function(v)
       if (is.null(v)) NA_character_ else report_json(v[[1L]]), ""))
@@ -1020,7 +1020,7 @@ report_write_batches <- function(n, kinds, get_columns, path, format) {
     if(is.logical(col))return(ifelse(is.na(col),NA_character_,ifelse(col,"true","false")))
     as.character(col)
   }
-  size <- getOption("Neoantimon2.record_batch", 4096L)
+  size <- if (is.null(batch_size)) getOption("Neoantimon2.record_batch", 4096L) else batch_size
   started <- proc.time()
   progress <- getOption("Neoantimon2.report_progress")
   output <- path
@@ -1119,7 +1119,8 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     report_write_table(table, report_table_path(tmp, name, format), format)
   }
   indexed_native <- is.null(native) && !return_tables && report_native_view_allowed(project, snapshot)
-  source <- source_read(project)
+  source <- source_read(project, materialize_hypotheses = return_tables ||
+    longitudinal_aggregate(project))
   if (indexed_native) {
     native <- report_measure("report_read_native", report_native_view(project, snapshot, source, raw, runs))
     on.exit(native$close(), add = TRUE)
@@ -1182,14 +1183,30 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     declared_source <- Filter(function(i) i$input_role %in%
       c("somatic_sv_vcf", "transcript_scan", "nucleic_acid_fragment"), project$inputs)
     if (length(declared_source)) {
-      hypotheses <- external_annotation_records(graph, "source", "hypotheses")
-      if (!is.null(candidate_id)) {
-        visible <- selection$source_refs
-        hypotheses <- Filter(function(h) report_event_ref("source", h$source_event_id) %in%
-          visible, hypotheses)
+      required <- c("source_event_id", "transcript_structure_id", "status")
+      hypotheses <- graph$annotations$source$hypotheses
+      keep <- function(h) is.null(candidate_id) ||
+        report_event_ref("source", h$source_event_id) %in% selection$source_refs
+      if (inherits(hypotheses, "neo_source_hypothesis_store")) {
+        produce <- function(emit) {
+          n <- source_hypothesis_visit(hypotheses, function(rows) {
+            for (row in rows) if (keep(row)) emit(external_plain(row))
+            FALSE
+          })
+          if (n != hypotheses$count) stop("Source hypothesis inventory mismatch")
+        }
+        path <- report_table_path(tmp, "source_hypotheses", format)
+        size <- external_export_page_size(hypotheses$max_record_bytes)
+        tables$source_hypotheses <- source_hypothesis_connection(hypotheses, function(db) {
+          replay <- if (is.null(candidate_id)) function(ordinal)
+            lapply(source_hypothesis_get(db, ordinal), external_plain)
+          report_spool_rows(produce, required, path, format, replay, batch_size = size)
+        })
+      } else {
+        hypotheses <- external_annotation_records(graph, "source", "hypotheses")
+        tables$source_hypotheses <- emit_table("source_hypotheses",
+          report_frame(Filter(keep, hypotheses), required))
       }
-      tables$source_hypotheses <- emit_table("source_hypotheses", report_frame(hypotheses,
-        c("source_event_id", "transcript_structure_id", "status")))
     }
     if (length(peptide_fasta_inputs(project))) {
       supplied <- peptide_read(project, c("statuses", "origins"))

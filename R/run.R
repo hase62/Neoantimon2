@@ -359,7 +359,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
       if (is.null(cp) || cp$status != "COMPLETED") stop("Patient SNP self comparison is incomplete")
       verify_checkpoint_outputs(cp, project$path)
     }
-    if (length(source_inputs(project))) source_read(project)
+    if (length(source_inputs(project))) source_read(project, materialize_hypotheses = FALSE)
     if (length(long_read_inputs(project))) long_read_read(project)
     prediction_cps <- Filter(function(x) startsWith(x$step_id, "prediction_"),
       manifest$checkpoints)
