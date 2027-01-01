@@ -382,7 +382,7 @@ test_that("execution failure remains a status and never becomes a score", {
 test_that("disk query inventory preserves batch bytes and bounded candidate fanout", {
   n <- asNamespace("Neoantimon2")
   cap <- predictor_test_capability("netmhcpan")
-  candidates <- lapply(seq_len(270L), function(i)
+  candidates <- lapply(seq_len(1030L), function(i)
     predictor_test_candidate(sprintf("shared-%04d", i), "ACDEFGHIK"))
   candidates <- c(rev(candidates), list(predictor_test_candidate("second", "ACDEYGHIK"),
     predictor_test_candidate("third", "ACDEYGHIK", "HLA-B*07:02")))
@@ -428,7 +428,7 @@ test_that("disk query inventory preserves batch bytes and bounded candidate fano
   expect_identical(x, result(legacy))
   expect_identical(vapply(x$statuses, `[[`, "", "reason"),
     c("unsupported_presenter", "duplicate_output_row", "execution_failure"))
-  expect_equal(length(x$evidence), 1084L)
+  expect_equal(length(x$evidence), 4124L)
 })
 
 test_that("paged Candidate merge preserves first-record preference and all Origin links", {

@@ -175,7 +175,49 @@ predictor_normalization_reader <- function(prepared, db = NULL) {
           if (!missing || !isTRUE(seen[[q$pair_key]])) visit(q$pair_key)))
   }
   DBI::dbExecute(db, "CREATE TEMP TABLE seen (pair TEXT PRIMARY KEY) WITHOUT ROWID")
+  previous <- list()
+  recent <- new.env(hash = TRUE, parent = emptyenv())
+  pending <- character()
+  candidate_pages <- list()
+  budget <- wgs_memory_budget()
+  substitutions <- function(keys) paste(rep("?", length(keys)), collapse = ",")
+  flush <- function() {
+    if (length(pending))
+      DBI::dbExecute(db, "INSERT INTO seen VALUES (?)", params = list(pending))
+    recent <<- new.env(hash = TRUE, parent = emptyenv())
+    pending <<- character()
+  }
+  prefetch <- function(keys, batch, allele) {
+    flush()
+    keys <- unique(keys)
+    matches <- DBI::dbGetQuery(db, paste0("SELECT pair, allele, ordinal, ",
+      "pair IN (SELECT pair FROM seen) AS seen FROM queries WHERE pair IN (",
+      substitutions(keys), ")"), params = as.list(keys))
+    range <- prepared$batches[[batch]]
+    member <- matches$allele == allele &
+      matches$ordinal >= range$first & matches$ordinal < range$first + range$count
+    previous <<- external_value_index(matches$pair, lapply(seq_len(nrow(matches)), function(i)
+      list(member = member[[i]], seen = matches$seen[[i]] == 1L)))
+    eligible <- matches$pair[member & matches$seen == 0L]
+    candidate_pages <<- list()
+    if (!length(eligible)) return(invisible(NULL))
+    # Bound the read-ahead by the actual serialized sizes and row counts.
+    # A single heavily shared query falls back to ordered Candidate pages.
+    sizes <- DBI::dbGetQuery(db, paste0("SELECT pair, count(*) AS n, sum(length(payload)) AS bytes ",
+      "FROM candidates WHERE pair IN (", substitutions(eligible), ") GROUP BY pair"),
+      params = as.list(eligible))
+    bytes <- budget$byte_batch / 4
+    sizes <- sizes[sizes$n <= 1024L & sizes$bytes <= bytes, , drop = FALSE]
+    small <- sizes$pair[cumsum(sizes$n) <= 1024L & cumsum(sizes$bytes) <= bytes]
+    if (length(small)) {
+      rows <- DBI::dbGetQuery(db, paste0("SELECT pair, payload FROM candidates WHERE pair IN (",
+        substitutions(small), ") ORDER BY pair, id"), params = as.list(small))
+      candidate_pages <<- split(peptide_store_decode(rows$payload), rows$pair)
+    }
+    invisible(NULL)
+  }
   list(
+    prefetch = prefetch,
     statuses = function(visit) {
       if (isTRUE(prepared$skip_initial_statuses)) return(invisible(NULL))
       peptide_store_rows(db, "candidates", "id", function(page) {
@@ -184,23 +226,31 @@ predictor_normalization_reader <- function(prepared, db = NULL) {
       }, prepared$query_store$page_rows, "id, status", "pair IS NULL")
     },
     candidates = function(pair, visit) {
+      page <- candidate_pages[[pair]]
+      if (length(page)) {
+        for (record in page) visit(record)
+        return(invisible(NULL))
+      }
       peptide_store_rows(db, "candidates", "id", function(page) {
         for (record in peptide_store_decode(page$payload)) visit(record)
         FALSE
       }, prepared$query_store$page_rows, "id, payload", "pair = ?", list(pair))
     },
     state = function(pair, batch, allele) {
-      row <- DBI::dbGetQuery(db, paste("SELECT allele, ordinal, pair IN (SELECT pair FROM seen) AS seen",
-        "FROM queries WHERE pair = ?"), params = list(pair))
-      range <- prepared$batches[[batch]]
-      list(member = nrow(row) == 1L && row$allele == allele &&
-        row$ordinal >= range$first && row$ordinal < range$first + range$count,
-        seen = nrow(row) == 1L && row$seen == 1L)
+      state <- previous[[pair]]
+      list(member = isTRUE(state$member), seen = isTRUE(state$seen) || isTRUE(recent[[pair]]))
     },
-    mark = function(pair) DBI::dbExecute(db, "INSERT INTO seen VALUES (?)", params = list(pair)),
-    queries = function(batch, visit, missing)
+    mark = function(pair) {
+      recent[[pair]] <- TRUE
+      pending <<- c(pending, pair)
+    },
+    queries = function(batch, visit, missing) {
+      flush()
+      candidate_pages <<- list()
       predictor_visit_query_batch(prepared, batch, db, function(page)
-        for (pair in page$pair) visit(pair), missing = missing))
+        for (pair in page$pair) visit(pair), missing = missing)
+    })
+
 }
 
 predictor_batch_candidate_count <- function(prepared, batch) {

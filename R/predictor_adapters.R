@@ -197,11 +197,12 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
       next
     }
     status_base <- length(rows$statuses)
-    add_row <- function(row, row_number) {
-      a <- if (provider == "mhcflurry") row$allele else if (provider == "netmhcpan")
-        if (is.null(row$HLA)) row$MHC else row$HLA else row$MHC
-      sequence <- if (provider == "mhcflurry") row$peptide else row$Peptide
-      pair <- predictor_pair_key(a, sequence)
+    row_allele <- function(row) if (provider == "mhcflurry") row$allele else if (provider == "netmhcpan")
+      if (is.null(row$HLA)) row$MHC else row$HLA else row$MHC
+    row_key <- function(row) predictor_pair_key(row_allele(row),
+      if (provider == "mhcflurry") row$peptide else row$Peptide)
+    add_row <- function(row, row_number, pair = row_key(row)) {
+      a <- row_allele(row)
       state <- reader$state(pair, batch, allele)
       if (!state$member || state$seen) {
         status(list(candidate_id=NULL, status="failed",
@@ -261,10 +262,30 @@ predictor_normalize <- function(prepared, raw_by_allele, run_id, raw_refs, model
     parser_status <- function(reason) list(candidate_id = NULL, status = "failed",
       reason = reason, provider = provider, task = prepared$task, batch_allele = allele)
     write_problem <- function(reason) put("statuses", parser_status(reason), section - 1L)
+    accept_row <- add_row
+    if (!is.null(reader$prefetch)) {
+      buffer <- vector("list", 128L)
+      filled <- 0L
+      flush_rows <- function() {
+        if (!filled) return(invisible(NULL))
+        page <- buffer[seq_len(filled)]
+        keys <- vapply(page, function(item) row_key(item$row), "")
+        reader$prefetch(keys, batch, allele)
+        for (i in seq_along(page)) add_row(page[[i]]$row, page[[i]]$number, keys[[i]])
+        buffer[seq_len(filled)] <<- list(NULL)
+        filled <<- 0L
+      }
+      accept_row <- function(row, number) {
+        filled <<- filled + 1L
+        buffer[[filled]] <<- list(row = row, number = number)
+        if (filled == length(buffer)) flush_rows()
+      }
+    }
     parsed <- predictor_parse_text(raw, provider, path = raw_paths,
-      on_row = if (provider != "mhcflurry") add_row,
+      on_row = if (provider != "mhcflurry") accept_row,
       on_problem = if (!resident) write_problem)
-    for (i in seq_along(parsed$rows)) add_row(parsed$rows[[i]], i)
+    for (i in seq_along(parsed$rows)) accept_row(parsed$rows[[i]], i)
+    if (!is.null(reader$prefetch)) flush_rows()
     if (length(parsed$problems)) {
       if (resident) rows$statuses <- append(rows$statuses, lapply(parsed$problems, parser_status), after = status_base)
       else for (problem in parsed$problems) write_problem(problem)

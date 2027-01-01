@@ -552,8 +552,10 @@ With indexed Peptide checkpoints, the standard CLI and prediction retry
 read Candidate records in pages for provider planning. Temporary SQLite
 indexes bind each distinct allele/peptide query to all its Candidates and
 keep run identity, input order, unsupported statuses and normalized output
-order the same. Predictor input and output mapping read the required rows
-from the index. Provider-specific physical batch sizes and verified native
+order the same. Predictor input reads only its query range. Output mapping
+reads ahead in small groups bounded by the serialized Candidate sizes and
+uses smaller pages for heavily shared queries. Provider-specific physical
+batch sizes and verified native
 outputs follow the existing retry rules. The provider index includes WT
 query templates without retaining every template in memory. Set
 `NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
