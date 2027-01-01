@@ -153,3 +153,31 @@ source_record_get <- function(store, ids) {
   rows <- source_record_decode(page, store$emitted)
   list(origins = rows$origins[order], peptides = rows$peptides[order])
 }
+
+# Emit group fragments, never an entire group. A group may be arbitrarily
+# larger than one page; the final flag allows a downstream reducer to finish
+# it without retaining its Origin or provenance records in memory.
+source_record_visit_groups <- function(store, visit) {
+  if (!is.function(visit)) stop("Source group visitor must be a function")
+  pending <- NULL
+  count <- source_record_visit(store, function(origins, peptides, ordinals) {
+    keys <- vapply(origins, `[[`, "", "sample_peptide_id")
+    runs <- rle(keys)
+    ends <- cumsum(runs$lengths)
+    starts <- ends - runs$lengths + 1L
+    for (i in seq_along(ends)) {
+      key <- runs$values[[i]]
+      first <- is.null(pending) || !identical(pending$key, key)
+      if (!is.null(pending)) {
+        visit(pending$key, pending$origins, pending$peptides, pending$ordinals,
+          pending$first, first)
+      }
+      take <- seq.int(starts[[i]], ends[[i]])
+      pending <<- list(key = key, origins = origins[take], peptides = peptides[take],
+        ordinals = ordinals[take], first = first)
+    }
+  }, by_group = TRUE)
+  if (!is.null(pending)) visit(pending$key, pending$origins, pending$peptides,
+    pending$ordinals, pending$first, TRUE)
+  invisible(count)
+}

@@ -87,4 +87,34 @@ test_that("an empty Source staging store has a verifiable empty inventory", {
   expect_identical(index$emitted, 0)
   store <- ns$source_record_open(index, pending = path)
   expect_identical(ns$source_record_visit(store, function(...) stop("unexpected")), 0)
+  expect_identical(ns$source_record_visit_groups(store, function(...) stop("unexpected")), 0)
+})
+
+test_that("a concentrated Source group is delivered as bounded ordered fragments", {
+  ns <- asNamespace("Neoantimon2")
+  path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(path), add = TRUE)
+  writer <- ns$source_record_writer(path, list(record_batch = 2L, byte_batch = 1024))
+  groups <- c("b", rep("a", 5L), "b")
+  for (i in seq_along(groups)) writer$add(
+    list(origin_id = paste0("o", i), sample_peptide_id = groups[[i]]),
+    list(origin_id = paste0("o", i), value = i))
+  store <- ns$source_record_open(writer$finish(), pending = path)
+  # Force boundaries both within a group and at a group change.
+  store$max_record_bytes <- ceiling(ns$wgs_memory_budget()$byte_batch / 8)
+  expect_equal(ns$external_export_page_size(store$max_record_bytes), 2L)
+  chunks <- list()
+  count <- ns$source_record_visit_groups(store, function(key, o, p, ord, first, last) {
+    chunks[[length(chunks) + 1L]] <<- list(key = key, origins = o,
+      peptides = p, ordinals = ord, first = first, last = last)
+  })
+  expect_identical(count, 7)
+  expect_true(all(vapply(chunks, function(x) length(x$origins) <= 2L, TRUE)))
+  expect_identical(vapply(chunks, `[[`, "", "key"), c("a", "a", "a", "b", "b"))
+  expect_identical(vapply(chunks, `[[`, TRUE, "first"), c(TRUE, FALSE, FALSE, TRUE, FALSE))
+  expect_identical(vapply(chunks, `[[`, TRUE, "last"), c(FALSE, FALSE, TRUE, FALSE, TRUE))
+  expect_equal(unlist(lapply(chunks, `[[`, "ordinals")), c(2:6, 1, 7))
+  expect_identical(unlist(lapply(chunks, function(x) vapply(x$peptides, `[[`, 0L, "value"))),
+    c(2:6, 1L, 7L))
+  expect_error(ns$source_record_visit_groups(store, "invalid"), "visitor")
 })
