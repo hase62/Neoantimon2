@@ -55,6 +55,8 @@ def validate_storage_settings(values):
                 "Staged Source requires Peptide v3")
         require(values["NEO_PREDICTION_QUERY_STORAGE"] != "legacy",
                 "Staged Source requires indexed Prediction queries")
+        require(values["NEO_PREDICTION_STORAGE"] != "legacy",
+                "Staged Source requires indexed Prediction results")
 
 
 def verify_storage_environment(recorded, environ):
