@@ -735,8 +735,11 @@ CLI path is selected explicitly with `NEO_PEPTIDE_STORAGE=sqlite-v3` and
 SNP self-search is off and no long-read input is present, it writes Source
 Origins, self matches, Candidates and their links to checked indexed
 checkpoints and combines Core and Source links on disk for prediction. The
-Source checkpoint can be explicitly materialized by the R API, and current
-reporting and export still materialize Source records. Other configurations
+standard snapshot validation and reopen validate those Source records and
+links in bounded pages without materializing the complete Source object; an
+individual unusually large record must still be read in full. The Source
+checkpoint can be explicitly materialized by the R API, and current reporting
+and export still materialize Source records. Other configurations
 retain the existing compatibility path. These options are experimental and
 do not establish a bound for a complete WGS run or demonstrate full-scale
 32 GiB acceptance.

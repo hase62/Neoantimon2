@@ -91,3 +91,50 @@ source_self_get <- function(db, sequence) {
   if (nrow(page) != 1L) stop("Source self sequence is missing")
   unserialize(page$payload[[1L]])
 }
+
+# Decode each persisted self record without collecting the full result.  The
+# public full-object reader used to decode every payload during reopen; this
+# keeps that corruption check when validation no longer materializes Source.
+source_self_validate <- function(store) source_self_with(store, function(db) {
+  missing <- DBI::dbGetQuery(db, paste("SELECT count(*) AS n FROM sequences s",
+    "LEFT JOIN self x ON x.seq = s.seq WHERE x.seq IS NULL"))$n[[1L]]
+  if (missing != 0) stop("Source self sequence inventory mismatch")
+  # Inspect encoded sizes first, then fetch only a bounded number of bytes.
+  # A single indivisible record may exceed the budget; it is read alone.
+  byte_limit <- min(4 * 1024^2, max(65536, wgs_memory_budget()$byte_batch / 8))
+  cursor <- NULL
+  count <- 0
+  repeat {
+    sql <- paste("SELECT seq, length(payload) AS bytes FROM self",
+      if (!is.null(cursor)) "WHERE seq > ?" else "", "ORDER BY seq LIMIT 256")
+    sizes <- if (is.null(cursor)) DBI::dbGetQuery(db, sql) else
+      DBI::dbGetQuery(db, sql, params = list(cursor))
+    if (!nrow(sizes)) break
+    if (anyNA(sizes$bytes) || any(sizes$bytes < 1)) stop("Invalid Source self payload size")
+    first <- 1L
+    while (first <= nrow(sizes)) {
+      last <- first
+      bytes <- sizes$bytes[[first]]
+      while (last < nrow(sizes) && bytes + sizes$bytes[[last + 1L]] <= byte_limit) {
+        last <- last + 1L
+        bytes <- bytes + sizes$bytes[[last]]
+      }
+      wanted <- sizes$seq[seq.int(first, last)]
+      page <- DBI::dbGetQuery(db, paste("SELECT seq, payload FROM self",
+        "WHERE seq >= ? AND seq <= ? ORDER BY seq"),
+        params = list(wanted[[1L]], wanted[[length(wanted)]]))
+      if (!identical(page$seq, wanted) ||
+          !identical(as.double(lengths(page$payload)), as.double(sizes$bytes[seq.int(first, last)])))
+        stop("Source self payload inventory mismatch")
+      for (i in seq_along(wanted)) {
+        peptide_sequence_validate(wanted[[i]])
+        unserialize(page$payload[[i]])
+      }
+      count <- count + length(wanted)
+      first <- last + 1L
+    }
+    cursor <- sizes$seq[[nrow(sizes)]]
+  }
+  if (count != store$count) stop("Source self inventory mismatch")
+  invisible(TRUE)
+})

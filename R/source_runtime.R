@@ -548,9 +548,25 @@ source_read <- function(project, materialize_hypotheses = TRUE) {
   source_read_stage(project, cp[[1L]], materialize_hypotheses)
 }
 
+# Verify the persisted Source checkpoint without constructing the public
+# all-record result. Legacy RDS checkpoints retain their compatibility path.
+source_verify_checkpoint <- function(project) {
+  if (!length(source_inputs(project))) return(invisible(NULL))
+  cp <- Filter(function(x) x$step_id == "source_event_extension",
+    read_manifest(project$path)$checkpoints)
+  if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED")
+    stop("Source extension checkpoint missing")
+  verify_checkpoint_outputs(cp[[1L]], project$path)
+  descriptor <- readRDS(source_stage_path(project))
+  staged <- inherits(descriptor, "neo_source_staged_checkpoint")
+  source_read_stage(project, cp[[1L]], materialize_hypotheses = FALSE,
+    return_staged = staged, preloaded = descriptor)
+  invisible(TRUE)
+}
+
 source_read_stage <- function(project, checkpoint, materialize_hypotheses, validate = TRUE,
-                              return_staged = FALSE) {
-  x <- readRDS(source_stage_path(project))
+                              return_staged = FALSE, preloaded = NULL) {
+  x <- if (is.null(preloaded)) readRDS(source_stage_path(project)) else preloaded
   if (inherits(x, "neo_source_staged_checkpoint")) {
     if (!identical(x$schema_version, source_extension_version()) ||
         !is.character(x$directory) || length(x$directory) != 1L || is.na(x$directory) ||

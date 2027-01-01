@@ -124,7 +124,7 @@ source_staged_open <- function(project, directory, inventory_sha256) {
   x$self$path <- file.path(directory, names[["self"]])
   x$candidates$path <- file.path(directory, names[["candidates"]])
   source_record_validate(x$origins)
-  source_self_with(x$self, function(db) invisible(NULL))
+  source_self_validate(x$self)
   source_candidate_validate(x$candidates, x$origins)
   source_validate_extension(c(x$metadata, list(origins = list(), candidates = list())), project)
   x

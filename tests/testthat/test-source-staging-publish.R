@@ -127,6 +127,50 @@ test_that("experimental Source checkpoint feeds indexed prediction without chang
   expect_identical(vapply(new, `[[`, "", "step_id"), vapply(old, `[[`, "", "step_id"))
   expect_identical(neo_results(staged), neo_results(legacy))
   expect_identical(ns$source_read(staged), ns$source_read(legacy))
+  local_mocked_bindings(source_staged_materialize = function(...) stop("Source fully materialized"),
+    .package = "Neoantimon2")
+  expect_silent(ns$read_runtime_snapshot(staged, indexed = TRUE, stream_candidates = TRUE))
+})
+
+test_that("Source self validation detects damaged payloads and sequence inventories", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  root <- tempfile("source-self-validation-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  staged <- ns$source_extension_stage_internal(p, file.path(root, "pending"))
+  expect_gt(staged$self$count, 0)
+  duplicate <- file.path(root, "test-self.sqlite")
+  expect_true(file.copy(staged$self$path, duplicate))
+  store <- staged$self
+  store$path <- duplicate
+  db <- DBI::dbConnect(RSQLite::SQLite(), duplicate)
+  first <- DBI::dbGetQuery(db, "SELECT seq, payload FROM self ORDER BY seq LIMIT 1")
+  value <- unserialize(first$payload[[1L]])
+  value$status <- "EVALUATED"
+  value$exact_match <- TRUE
+  value$matches <- list(list(protein_id = "synthetic", header = strrep("x", 5L * 1024L * 1024L),
+    start_aa = 1L, end_aa = nchar(first$seq[[1L]])))
+  DBI::dbExecute(db, "UPDATE self SET payload = ? WHERE seq = ?",
+    params = list(list(serialize(value, NULL, version = 3L)), first$seq[[1L]]))
+  DBI::dbDisconnect(db)
+  store$checksum <- ns$external_sha(duplicate)
+  expect_silent(ns$source_self_validate(store))
+  db <- DBI::dbConnect(RSQLite::SQLite(), duplicate)
+  DBI::dbExecute(db, "UPDATE self SET payload = ? WHERE seq = (SELECT seq FROM self ORDER BY seq LIMIT 1)",
+    params = list(list(as.raw(c(0L, 1L, 2L)))))
+  DBI::dbDisconnect(db)
+  store$checksum <- ns$external_sha(duplicate)
+  expect_error(ns$source_self_validate(store))
+  unlink(duplicate)
+  expect_true(file.copy(staged$self$path, duplicate))
+  db <- DBI::dbConnect(RSQLite::SQLite(), duplicate)
+  DBI::dbExecute(db, "UPDATE sequences SET seq = ? WHERE seq = (SELECT seq FROM sequences ORDER BY seq LIMIT 1)",
+    params = list("ACDEFGHIKLMNPQRSTVWY"))
+  DBI::dbDisconnect(db)
+  store$checksum <- ns$external_sha(duplicate)
+  expect_error(ns$source_self_validate(store), "sequence inventory mismatch")
 })
 
 test_that("requested Source staging rejects unavailable prerequisites", {
