@@ -213,4 +213,19 @@ test_that("source target validation indexes Events only for targeted evidence", 
   expect_error(ns$somatic_validate_source_targets(
     list(list(kind = "rna_reads", sample_id = "one",
       rows = list(list(event_id = "a"), list(event_id = "a")))), events), "Duplicate")
+  event_store <- ns$external_event_store()
+  on.exit(event_store$close(), add = TRUE)
+  many <- lapply(seq_len(300L), function(i) list(event_id = sprintf("event-%04d", i), sample_id = "one"))
+  event_store$append(many)
+  rows <- lapply(rev(many), function(x) list(event_id = x$event_id))
+  source <- list(kind = "dna_reads", sample_id = "one", rows = rows)
+  expect_invisible(ns$somatic_validate_source_targets(list(source), event_store))
+  source$rows[[1L]]$event_id <- "missing"
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "event/sample")
+  source$rows[[1L]]$event_id <- "event-0300"
+  source$sample_id <- "other"
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "event/sample")
+  source$sample_id <- "one"
+  source$rows[[1L]]$event_id <- source$rows[[2L]]$event_id
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "Duplicate")
 })

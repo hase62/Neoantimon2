@@ -443,7 +443,8 @@ somatic_event_metric_rows <- function(event,record) {
 somatic_validate_source_targets <- function(sources,events) {
   targeted <- Filter(function(source) source$kind %in% c("dna_reads","rna_reads","ccf","loh"), sources)
   if (!length(targeted)) return(invisible(TRUE))
-  by_id <- external_value_index(vapply(events,`[[`,"","event_id"), events)
+  indexed <- inherits(events, "neo_export_event_store")
+  by_id <- if (!indexed) external_value_index(vapply(events,`[[`,"","event_id"), events)
   for (source in targeted) {
     ids <- vapply(source$rows,function(row) {
       id <- somatic_row_value(row,"event_id")
@@ -451,11 +452,20 @@ somatic_validate_source_targets <- function(sources,events) {
       id
     },"")
     if (anyDuplicated(ids)) stop("Duplicate evidence event_id")
-    for (id in ids) {
-      event <- by_id[[id]]
-      if (is.null(event) || event$sample_id!=source$sample_id)
-        stop("Evidence source event/sample identity mismatch")
-    }
+    if (indexed && length(ids)) {
+      for (first in seq.int(1L, length(ids), by = 256L)) {
+        page <- ids[seq.int(first, min(first + 255L, length(ids)))]
+        found <- events$lookup(page, detail = TRUE)
+        if (length(found) != length(page) ||
+            !setequal(vapply(found, `[[`, "", "event_id"), page) ||
+            any(vapply(found, `[[`, "", "sample_id") != source$sample_id))
+          stop("Evidence source event/sample identity mismatch")
+      }
+    } else if (!indexed) for (id in ids) {
+        event <- by_id[[id]]
+        if (is.null(event) || event$sample_id!=source$sample_id)
+          stop("Evidence source event/sample identity mismatch")
+      }
   }
   invisible(TRUE)
 }
