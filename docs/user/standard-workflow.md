@@ -721,10 +721,18 @@ sequence windows are generated in bounded batches. Source Origins and
 Candidates still accumulate in memory, so this does not bound the whole
 Source stage. The [standalone Source window stress test](../../scripts/development/stress_source_windows.R)
 compares ordered typed output against a fixed baseline; it is not a full WGS
-or Source-stage acceptance. Phase and Source construction still require substantial memory. Prediction
-measurements and WT results are assembled into the existing versioned
-result RDS. Report and export join indexes and the full-object R API still
-need memory proportional to the data they materialize.
+or Source-stage acceptance. Phase and Source construction still require substantial memory.
+Large Prediction checkpoints use a versioned SQLite store for measurements,
+statuses and WT results. Repeated large Origin-link lists can be stored once
+with the Candidate and read by score-only consumers without reconstructing
+those lists. Older prediction checkpoints remain readable. Evidence lookup
+uses a temporary disk index when an indexed checkpoint has more than 100,000
+keys; allow scratch space for it. Candidate records with many Origins, Source
+results, report and export joins, and the full-object R API can still require
+memory proportional to the data they materialize. In particular, the internal
+Source staging and linked Candidate experiments are not yet used by the
+standard CLI. These changes alone do not establish a bound for a complete WGS
+run or demonstrate full-scale 32 GiB acceptance.
 
 NetMHCpan 4.2f keeps one logical query inventory per allele and runs its
 physical parts sequentially. The plan uses the configured memory budget,

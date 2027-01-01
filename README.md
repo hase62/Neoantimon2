@@ -148,7 +148,8 @@ Large reports spool per-Event representatives to the staging directory. Mutant/W
 plans are generated and read in pages for identity and result assembly. Large
 Native predictions save
 scores, statuses and WT comparisons in a typed checkpoint that CLI reporting
-and reopen read in pages. The standard CLI runs analysis,
+and reopen read in pages. Repeated large Origin-link lists in these checkpoints
+are stored separately and can be shared by measurements. The standard CLI runs analysis,
 interoperability export and report in consecutive R processes so each worker
 releases its heap before the next starts. For indexed somatic runs, the export
 worker reads Core Candidates in order from the Peptide checkpoint and
@@ -165,6 +166,9 @@ Origin and Event records through a scratch index and assembles Native
 Candidate details one output page at a time. The
 [WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
 describes storage compatibility and the remaining whole-result operations.
+Source staging is still experimental; the standard CLI can materialize Source
+records and large Candidate groups. A complete WGS run under a 32 GiB limit
+has not yet been demonstrated.
 The [SHIROKANE synthetic WGS acceptance](docs/user/shirokane-wgs-acceptance.md)
 runs the fixed full-scale test in a native AGE job before real-data reacceptance.
 Post-Prediction Evidence is stored and validated in parts. See
