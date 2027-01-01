@@ -143,17 +143,47 @@ evidence_apply <- function(raw, field, consume) {
   invisible(NULL)
 }
 
-evidence_getter <- function(raw, field, key, projection = NULL) {
+evidence_getter <- function(raw, field, key, projection = NULL, disk = NULL) {
   ids <- evidence_keys(raw, field, key)
   if (anyDuplicated(ids)) stop("Duplicate evidence index key")
-  index <- external_value_index(ids, as.list(seq_along(ids)))
+  if (is.null(disk)) disk <- evidence_is_index(raw) && length(ids) > 100000L
+  index_db <- NULL
+  index_path <- NULL
+  if (disk) {
+    index_path <- tempfile("evidence-lookup-", fileext = ".sqlite")
+    index_db <- DBI::dbConnect(RSQLite::SQLite(), index_path)
+    ready <- FALSE
+    on.exit(if (!ready) {
+      if (DBI::dbIsValid(index_db)) DBI::dbDisconnect(index_db)
+      unlink(c(index_path, paste0(index_path, "-journal")))
+    }, add = TRUE)
+    DBI::dbExecute(index_db, "PRAGMA cache_size=-8192")
+    DBI::dbExecute(index_db, "PRAGMA synchronous=OFF")
+    DBI::dbExecute(index_db, "CREATE TABLE members (id TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID")
+    DBI::dbWithTransaction(index_db, {
+      stmt <- DBI::dbSendStatement(index_db, "INSERT INTO members (id, position) VALUES (?, ?)")
+      tryCatch({
+        if (length(ids)) for (first in seq.int(1L, length(ids), by = 4096L)) {
+          at <- seq.int(first, min(first + 4095L, length(ids)))
+          DBI::dbBind(stmt, list(ids[at], at))
+        }
+      }, finally = DBI::dbClearResult(stmt))
+    })
+    index <- NULL
+  } else index <- external_value_index(ids, as.list(seq_along(ids)))
+  rm(ids)
   accessor <- evidence_accessor(raw, field)
+  if (disk) ready <- TRUE
   # A small projected cache avoids repeated random reads for the same Event
   # across HLA candidates. The lifetime and selected fields are explicit.
   cache <- new.env(parent = emptyenv())
   size <- 0
   get <- function(id) {
-    i <- index[[id]]
+    i <- if (disk) {
+      if (!is.character(id) || length(id) != 1L || is.na(id) || !nzchar(id)) return(NULL)
+      found <- DBI::dbGetQuery(index_db, "SELECT position FROM members WHERE id = ?", params = list(id))
+      if (nrow(found)) found$position[[1L]] else NULL
+    } else index[[id]]
     if (is.null(i)) return(NULL)
     value <- cache[[id]]
     if (!is.null(value)) return(value)
@@ -172,7 +202,12 @@ evidence_getter <- function(raw, field, key, projection = NULL) {
     }
     value
   }
-  list(get = get, close = accessor$close)
+  list(get = get, close = function() {
+    accessor$close()
+    if (!is.null(index_db) && DBI::dbIsValid(index_db)) DBI::dbDisconnect(index_db)
+    if (!is.null(index_path)) unlink(c(index_path, paste0(index_path, "-journal")))
+    invisible(NULL)
+  })
 }
 
 evidence_subset <- function(raw, field, key, ids) {
