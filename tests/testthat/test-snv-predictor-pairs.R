@@ -144,6 +144,9 @@ test_that("indexed Prediction deduplicates large Origin arrays without changing 
   expect_identical(actual$store$version, "neo_prediction_sqlite_v2")
   expect_equal(actual$store$link_sets, 1)
   expect_equal(actual$store$links, length(candidate$origin_ids))
+  large <- actual
+  large$candidate_ids <- c(actual$candidate_ids, as.list(sprintf("extra-%06d", seq_len(100001L))))
+  expect_silent(n$predictor_validate_result(large))
   expect_identical(n$prediction_materialize(actual), expected)
   expect_identical(n$predictor_read_run(root, actual$run_id), expected)
   projected <- list()
