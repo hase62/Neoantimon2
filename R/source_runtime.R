@@ -443,7 +443,11 @@ source_validate_extension <- function(x, project, validate_hypothesis_payload = 
 }
 
 source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
-                             bundle = reference_bundle(project, retain_indexes = TRUE)) {
+                             bundle = reference_bundle(project, retain_indexes = TRUE),
+                             staged = FALSE, return_staged = FALSE) {
+  if (!is.logical(staged) || length(staged) != 1L || is.na(staged) ||
+      !is.logical(return_staged) || length(return_staged) != 1L || is.na(return_staged) ||
+      (return_staged && !staged)) stop("Invalid Source staging mode")
   if (!length(source_inputs(project))) return(NULL)
   bnd <- source_bnd_stage_run(project, bundle)
   background <- length(bnd) && any(vapply(project$inputs, function(x)
@@ -453,22 +457,50 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
     audit = if (germline_stage_enabled(project)) germline_stage_output(project) else NULL)
   fp <- checkpoint_fingerprints(inputs = list(sources = sorted_records(
     source_artifacts(project))),
-    config = list(version = source_extension_version(),
+    config = c(list(version = source_extension_version(),
       parser = "source-provider-adapters-v1",
       bnd_parser = if (length(source_bnd_inputs(project))) source_bnd_import_version() else NULL,
       bnd_background = if (background) "diploid-retained-fragment-v3" else NULL,
       reconstruction = "source-reconstruction-v1", orf = "fusion-splice-orf-v1",
       peptides = peptide_policy(project$config$peptides), hla = project$hla),
+      if (staged) list(storage = "neo_source_staged_v1")),
     dependencies = dependencies)
   cp <- Filter(function(x) x$step_id == "source_event_extension",
     read_manifest(project$path)$checkpoints)
   if (length(cp) && cp[[1L]]$status == "COMPLETED" &&
       checkpoint_reusable(project, "source_event_extension", fp))
     return(source_read_stage(project, cp[[1L]], materialize_hypotheses = FALSE,
-      validate = FALSE))
+      validate = FALSE, return_staged = return_staged))
   if (!length(cp)) checkpoint_update(project, "source_event_extension", fingerprints = fp)
   checkpoint_update(project, "source_event_extension", "RUNNING", fp)
   tryCatch({
+    if (staged) {
+      intermediate <- dirname(source_stage_path(project))
+      pending <- tempfile("source-pending-", tmpdir = intermediate)
+      destination <- tempfile("source-store-", tmpdir = intermediate)
+      result <- source_extension_stage_internal(project, pending, bundle = bundle, bnd = bnd,
+        germline_rows = phase_rows,
+        germline_audit = if (background) germline_stage_read(project) else list(),
+        prior_self = prior_self)
+      published <- source_staged_publish(result, destination)
+      opened <- source_staged_open(project, destination, published$inventory_sha256)
+      relative <- file.path("intermediate", basename(destination))
+      descriptor <- structure(list(schema_version = source_extension_version(),
+        directory = relative, inventory_sha256 = published$inventory_sha256),
+        class = "neo_source_staged_checkpoint")
+      tmp <- tempfile("source-extension-", tmpdir = intermediate)
+      on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+      saveRDS(descriptor, tmp, version = 3L)
+      if (!file.rename(tmp, source_stage_path(project))) stop("Could not store Source checkpoint descriptor")
+      paths <- c("intermediate/source_event_extension.rds", file.path(relative,
+        c("inventory.rds", "hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite")))
+      output <- lapply(paths, function(path) list(path = path,
+        checksum = list(algorithm = "sha256", scope = "file",
+          value = external_sha(file.path(project$path, path)))))
+      ready <- if (return_staged) opened else source_staged_materialize(opened, FALSE)
+      checkpoint_update(project, "source_event_extension", "COMPLETED", fp, output_records = output)
+      return(ready)
+    }
     rows <- tempfile("source-hypotheses-", tmpdir = dirname(source_stage_path(project)), fileext = ".sqlite")
     writer <- source_hypothesis_writer(rows)
     on.exit({
@@ -514,8 +546,24 @@ source_read <- function(project, materialize_hypotheses = TRUE) {
   source_read_stage(project, cp[[1L]], materialize_hypotheses)
 }
 
-source_read_stage <- function(project, checkpoint, materialize_hypotheses, validate = TRUE) {
+source_read_stage <- function(project, checkpoint, materialize_hypotheses, validate = TRUE,
+                              return_staged = FALSE) {
   x <- readRDS(source_stage_path(project))
+  if (inherits(x, "neo_source_staged_checkpoint")) {
+    if (!identical(x$schema_version, source_extension_version()) ||
+        !is.character(x$directory) || length(x$directory) != 1L || is.na(x$directory) ||
+        !grepl("^intermediate/source-store-[A-Za-z0-9._-]+$", x$directory))
+      stop("Invalid Source staged checkpoint descriptor")
+    expected <- c("intermediate/source_event_extension.rds", file.path(x$directory,
+      c("inventory.rds", "hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite")))
+    actual <- vapply(checkpoint$output_records, `[[`, "", "path")
+    if (length(actual) != length(expected) || anyDuplicated(actual) || !setequal(actual, expected))
+      stop("Source extension checkpoint inventory mismatch")
+    verify_checkpoint_outputs(checkpoint, project$path)
+    opened <- source_staged_open(project, file.path(project$path, x$directory), x$inventory_sha256)
+    return(if (return_staged) opened else source_staged_materialize(opened, materialize_hypotheses))
+  }
+  if (return_staged) stop("Source checkpoint does not contain staged stores")
   if (!identical(x$schema_version, source_extension_version()))
     stop("Source extension schema mismatch")
   indexed <- inherits(x$hypotheses, "neo_source_hypothesis_store")

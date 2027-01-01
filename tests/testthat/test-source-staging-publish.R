@@ -63,3 +63,62 @@ test_that("empty Source staging retains the legacy empty result", {
   expect_identical(ns$source_staged_materialize(reopened), ns$source_extension_construct(p))
 })
 
+test_that("experimental Source checkpoint reopens and detects damage", {
+  ns <- asNamespace("Neoantimon2")
+  input <- source_fixture_input("star-fusion-cases.tsv", "star_fusion")
+  p <- source_fixture_project(list(input), hla = list("patient-1" = "HLA-A*02:01"))
+  p <- ns$initialize_run(p)
+  expected <- ns$source_extension_construct(p)
+  staged <- ns$source_stage_run(p, staged = TRUE, return_staged = TRUE)
+  expect_s3_class(staged, "neo_source_staged_extension")
+  expect_identical(ns$source_staged_materialize(staged), expected)
+  expect_identical(ns$source_read(p), expected)
+  reused <- ns$source_stage_run(p, staged = TRUE, return_staged = TRUE)
+  expect_identical(ns$source_staged_materialize(reused), expected)
+  checkpoint <- Filter(function(x) x$step_id == "source_event_extension",
+    ns$read_manifest(p$path)$checkpoints)[[1L]]
+  expect_identical(checkpoint$status, "COMPLETED")
+  expect_length(checkpoint$output_records, 6L)
+  cat("x", file = staged$origins$path, append = TRUE)
+  expect_error(ns$source_read(p), "checksum|integrity", ignore.case = TRUE)
+  expect_error(ns$source_stage_run(p, staged = TRUE), "checksum|integrity", ignore.case = TRUE)
+})
+
+test_that("interrupted Source staging is not marked completed", {
+  ns <- asNamespace("Neoantimon2")
+  input <- source_fixture_input("star-fusion-cases.tsv", "star_fusion")
+  p <- ns$initialize_run(source_fixture_project(list(input),
+    hla = list("patient-1" = "HLA-A*02:01")))
+  local_mocked_bindings(source_staged_publish = function(...) stop("injected failure"),
+    .package = "Neoantimon2")
+  expect_error(ns$source_stage_run(p, staged = TRUE), "injected failure")
+  checkpoint <- Filter(function(x) x$step_id == "source_event_extension",
+    ns$read_manifest(p$path)$checkpoints)[[1L]]
+  expect_identical(checkpoint$status, "FAILED")
+  expect_length(checkpoint$output_records, 0L)
+  expect_error(ns$source_read(p), "checkpoint missing")
+})
+
+test_that("experimental Source checkpoint feeds indexed prediction without changing results", {
+  ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3", NEO_SOURCE_STORAGE = "")
+  base <- predictor_test_project()
+  base$config$predictors[[1L]]$options <- list(snv_pairs = TRUE)
+  core <- list(input_id = "predictor-fixture", input_role = "somatic_vcf",
+    sample_id = "sample-1", path = base$inputs[[1L]]$resolved_path)
+  p <- neo_project(samples = base$samples, config = base$config,
+    hla = list("patient-1" = "HLA-A*02:01"),
+    inputs = list(core, source_fixture_input("star-fusion-cases.tsv", "star_fusion")))
+  legacy <- neo_run(p)
+  Sys.setenv(NEO_SOURCE_STORAGE = "sqlite-v1")
+  staged <- neo_run(p)
+  cp <- function(project, prefix) Filter(function(x) startsWith(x$step_id, prefix),
+    ns$read_manifest(project$path)$checkpoints)
+  expect_length(cp(staged, "source_event_extension")[[1L]]$output_records, 6L)
+  old <- cp(legacy, "prediction_")
+  new <- cp(staged, "prediction_")
+  expect_identical(vapply(new, `[[`, "", "step_id"), vapply(old, `[[`, "", "step_id"))
+  expect_identical(neo_results(staged), neo_results(legacy))
+  expect_identical(ns$source_read(staged), ns$source_read(legacy))
+})
+

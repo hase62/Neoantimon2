@@ -94,8 +94,15 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
     }
     index_queries <- indexed && !isTRUE(project$config$patient_snp_self) && predictor_query_indexed(TRUE)
     prediction_input <- local({
+      staged_source <- index_queries && inherits(core_peptide$index, "neo_peptide_sqlite_v3") &&
+        length(source_inputs(project)) > 0L && !length(long_read_inputs(project)) &&
+        identical(Sys.getenv("NEO_SOURCE_STORAGE", unset = ""), "sqlite-v1")
       extension <- run_progress_stage(project, "source_extension",
-        source_stage_run(project, snapshot$events, prior_self, reference(TRUE)))
+        source_stage_run(project, snapshot$events, prior_self, reference(TRUE),
+          staged = staged_source, return_staged = staged_source))
+      if (staged_source)
+        return(structure(list(store = core_peptide, source = extension),
+          class = "neo_linked_source_prediction_input"))
       long_prior <- function(ids) {
         local <- extension$self_matches[intersect(ids, names(extension$self_matches))]
         missing <- setdiff(ids, names(local))
@@ -135,6 +142,19 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
       }, detail = list(event_object_bytes_estimated = event_bytes, memory_plan = budget))
     } else prediction_events <- snapshot$events
     run_progress_stage(project, "prediction",
+      if (inherits(prediction_input, "neo_linked_source_prediction_input"))
+        peptide_linked_candidate_provider(prediction_input$store, function(core)
+          source_candidate_provider(prediction_input$source$candidates,
+            prediction_input$source$origins, function(source)
+              predictor_candidate_union(core$candidates, source$candidates, source$candidate_links,
+                function(union) {
+                  union$origins <- function(ids) {
+                    found <- core$origins(ids)
+                    missing <- setdiff(ids, names(found))
+                    c(found, if (length(missing)) source$origins(missing) else list())
+                  }
+                  prediction_stage_run(project, union, prediction_events, retain = FALSE)
+                }, core_links = core$candidate_links))) else
       if (inherits(prediction_input, "neo_linked_prediction_input"))
         peptide_linked_candidate_provider(prediction_input$store, function(provider)
           prediction_stage_run(project, provider, prediction_events, retain = FALSE)) else
