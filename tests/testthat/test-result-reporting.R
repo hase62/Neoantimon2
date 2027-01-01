@@ -73,15 +73,20 @@ test_that("indexed Native and Event link reporting preserve the full report byte
   legacy <- ns$results_from_snapshot(project, snapshot, runs = runs)
   testthat::local_mocked_bindings(report_native_view_allowed = function(...) TRUE,
     .package = "Neoantimon2")
+  indexed_snapshot <- ns$read_runtime_snapshot(project, indexed = TRUE, stream_report = TRUE)
+  expect_s3_class(indexed_snapshot$neoantigen_results, "neo_peptide_store")
   for (format in c("tsv", "tsv-gzip")) {
     eager <- ns$report_bundle(project, tempfile("report-legacy-"), snapshot = snapshot,
       native = legacy, runs = runs, return_tables = FALSE, format = format)
-    indexed <- ns$report_bundle(project, tempfile("report-indexed-"), snapshot = snapshot,
+    indexed <- ns$report_bundle(project, tempfile("report-indexed-"), snapshot = indexed_snapshot,
       runs = runs, return_tables = FALSE, format = format)
     expect_identical(indexed$manifest, eager$manifest)
     expect_identical(indexed$candidate_summary, legacy[c("candidate_id", "hla_class")])
     expect_false(any(grepl("[.]sqlite", list.files(indexed$path, all.files = TRUE))))
   }
+  id <- legacy$candidate_id[[1L]]
+  expect_identical(ns$neo_explain_core(project, candidate_id = id, snapshot = indexed_snapshot, runs = runs),
+    ns$neo_explain_core(project, candidate_id = id, snapshot = snapshot, runs = runs))
 })
 test_that("all model metrics stay long and model selection only changes representatives", {
   f<-report_test_fixture();base<-report_test_build(f)

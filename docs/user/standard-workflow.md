@@ -578,8 +578,8 @@ database under the report staging directory. Budget scratch space for the
 index, sorted output and report together. The private index is discarded
 before the completed report is published.
 
-The report still holds Core Candidate records, Event rows, compact Origin
-projections and Candidate–Origin links. Somatic priority, long-read
+The report worker still holds compact Candidate and Origin projections,
+Event rows and Candidate–Origin links. Somatic priority, long-read
 extensions and other optional overlays can also need full Native result
 tables. Source extension outputs, CLI coverage and a single very large
 record can require additional memory. Patient-specific SNP self-search

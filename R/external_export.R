@@ -249,8 +249,24 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   # snapshot row comes first for shared IDs. Normalize only rows that came
   # from RDS and the annotations payload, leaving validated JSON rows intact.
   parsed_candidates <- if (is.null(priority)) core else list()
-  if (candidate_store) graph$candidate_pages <- external_merged_candidate_pages(core, added_candidates)
-  else if (!is.null(priority) || length(added_candidates))
+  if (candidate_store) {
+    graph$candidate_pages <- external_merged_candidate_pages(core, added_candidates)
+    if (report_extensions) {
+      fields <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key",
+        "hla_class", "analysis_context", "origin_ids", "final_grade")
+      pages <- list()
+      graph$candidate_pages(function(rows) {
+        pages[[length(pages) + 1L]] <<- lapply(rows, function(row)
+          row[intersect(fields, names(row))])
+      })
+      graph$candidates <- unlist(pages, recursive = FALSE)
+      if (!length(graph$candidates)) graph$candidates <- list()
+      links <- list()
+      external_candidate_link_pages(graph$candidates, view$ids)(function(rows)
+        links[[length(links) + 1L]] <<- rows)
+      graph$links <- if (length(links)) unlist(links, recursive = FALSE) else list()
+    }
+  } else if (!is.null(priority) || length(added_candidates))
     graph <- external_measure(project, "export_added_candidates_normalize", {
       graph$candidates <- external_normalize_added_rows(graph$candidates, parsed_candidates, "candidate_id")
       if (!indexed || report_extensions)

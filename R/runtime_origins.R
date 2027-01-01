@@ -27,6 +27,18 @@ runtime_origin_select <- function(origins, ids) {
   Filter(function(row) row$origin_id %in% ids, origins)
 }
 
+runtime_candidate_select <- function(store, ids) {
+  with_peptide_store(store, function(db) {
+    rows <- list()
+    for (start in seq_len(ceiling(length(ids) / 256L))) {
+      first <- (start - 1L) * 256L + 1L
+      page <- ids[seq.int(first, min(first + 255L, length(ids)))]
+      rows <- c(rows, unname(peptide_store_get(db, "candidates", page)))
+    }
+    external_plain_peptides(rows)
+  })
+}
+
 # Structural extensions retain their existing winning-row rule. Core records
 # live in the verified index; only extension records and the ordered IDs are
 # held here. Consumers can visit ordered pages or retrieve selected IDs.

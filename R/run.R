@@ -221,7 +221,7 @@ runtime_snapshot_origin_index <- function(project, manifest) {
 
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
                                   progress_path = NULL, compact = FALSE, indexed = FALSE, validated_sha256 = NULL,
-                                  stream_candidates = FALSE, export_events = NULL) {
+                                  stream_candidates = FALSE, export_events = NULL, stream_report = FALSE) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -245,6 +245,9 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
     peptide_origins = list(length(rows)), NULL)
   store <- if (indexed && !compact && runtime_indexed_origins_allowed(project))
     runtime_snapshot_origin_index(project, manifest)
+  if (stream_report && !is.null(store)) stream_candidates <- stream_candidates ||
+    report_native_view_allowed(project, list(neoantigen_results = store, peptide_origins = store,
+      run_manifest = manifest$run_manifest))
   started <- proc.time()
   parse_snapshot <- function(project_records)
     json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),

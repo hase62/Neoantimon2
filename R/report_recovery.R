@@ -70,7 +70,8 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
       stop("Completed run has no committed runtime snapshot")
     completed <- manifest$status == "COMPLETED"
-    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project), indexed = indexed)
+    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project),
+      indexed = indexed, stream_report = indexed)
     else {
       adapter <- function(project) {
         if (cp$status == "COMPLETED") stop("Report recovery must reuse the committed snapshot")

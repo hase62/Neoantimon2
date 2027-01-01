@@ -539,7 +539,7 @@ finish_run_worker <- function() {
     snapshot <- workflow_stage("cli_committed_snapshot", internal("read_runtime_snapshot")(project,
       progress_path = internal("run_progress_path")(project), indexed = TRUE,
       validated_sha256 = receipt$snapshot_sha256, stream_candidates = worker == "export",
-      export_events = export_events))
+      export_events = export_events, stream_report = worker == "report"))
     receipt$processes[[worker]] <- Sys.getpid()
     if (worker == "report") return(finish_workflow(project, snapshot, run_processes = receipt$processes))
     internal("run_progress_stage")(project, "result_optional_postrun",

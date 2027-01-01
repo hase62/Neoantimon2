@@ -15,7 +15,12 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
     validate_filter(get(x), x)
   if (all(vapply(list(candidate_id, reason, peptide, sample_id), is.null, logical(1))))
     stop("At least one explanation query is required", call. = FALSE)
-  results <- filter_records(if (is.null(priority)) snapshot$neoantigen_results else priority$rows,
+  rows <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
+  if (inherits(rows, "neo_peptide_store")) {
+    if (is.null(candidate_id)) stop("Indexed explanation requires Candidate IDs")
+    rows <- runtime_candidate_select(rows, candidate_id)
+  }
+  results <- filter_records(rows,
     list(candidate_id = candidate_id, peptide_sequence = peptide, sample_id = sample_id), reason)
   if (!is.null(inputs)) results <- input_display_rows(project,results,snapshot$peptide_origins,inputs)
   candidates <- lapply(results, function(result) {

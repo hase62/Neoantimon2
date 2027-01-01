@@ -712,16 +712,21 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
     resident = TRUE)
   required_candidates <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key")
   if (indexed_native) {
-    candidate_page <- function(indices) {
-      page <- native$display(candidates[indices], function(ids)
+    candidate_page <- function(rows) {
+      page <- native$display(rows, function(ids)
         unname(mget(ids, origin_by_id, inherits = FALSE)))
-      rows <- native$fetch(cids[indices])
-      unname(Map(candidate_row, page, rows))
+      detail <- native$fetch(vapply(rows, `[[`, "", "candidate_id"))
+      unname(Map(candidate_row, page, detail))
     }
     tables$pmhc_candidates <- emit_rows("pmhc_candidates", function(emit) {
-      for (offset in seq_len(ceiling(length(candidates) / 128L))) {
-        first <- (offset - 1L) * 128L + 1L
-        for (row in candidate_page(seq.int(first, min(first + 127L, length(candidates))))) emit(row)
+      project_page <- function(page) {
+        if (!is.null(candidate_id))
+          page <- Filter(function(row) !is.null(candidate_by_id[[row$candidate_id]]), page)
+        if (length(page)) for (row in candidate_page(page)) emit(row)
+      }
+      if (is.function(graph$candidate_pages)) graph$candidate_pages(project_page)
+      else if (length(candidates)) for (first in seq.int(1L, length(candidates), by = 128L)) {
+        project_page(candidates[seq.int(first, min(first + 127L, length(candidates)))])
       }
     }, required_candidates)
   } else if (is.null(emit_rows)) add_table("pmhc_candidates", report_frame(candidate_rows, required_candidates))
