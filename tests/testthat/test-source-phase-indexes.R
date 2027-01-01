@@ -173,6 +173,57 @@ test_that("phase checkpoint projection preserves Event values, order and validat
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
   expect_error(ns$phase_write_projected(c(rows, rows[1L]), path), "duplicate primary key")
   expect_identical(ns$json_read_records(path), ns$external_plain(expected))
+  expected_bytes <- readBin(path, "raw", file.size(path))
+  local_mocked_bindings(phase_assertion_should_spool = function(rows) TRUE,
+    .package = "Neoantimon2")
+  spilled <- ns$phase_write_projected(rows, path)
+  expect_s3_class(spilled$assertions, "neo_phase_assertions")
+  staged_path <- spilled$assertions$path
+  expect_true(file.exists(staged_path))
+  expect_identical(readBin(path, "raw", file.size(path)), expected_bytes)
+  owner$events <- rows
+  expect_identical(ns$phase_apply_projection(owner, spilled), expected)
+  expect_false(file.exists(staged_path))
+  expect_identical(ns$phase_resolve_events(rows), expected)
+})
+
+test_that("spilled Phase assertions preserve empty and oversized records and detect missing pages", {
+  ns <- asNamespace("Neoantimon2")
+  values <- list(list(), list(list(text = strrep("x", 5L * 1024L * 1024L))),
+    list(list(text = "日本語", integer = 1L, missing = NULL)))
+  local_mocked_bindings(phase_event_assertions = function(row) values[[row]],
+    .package = "Neoantimon2")
+  store <- ns$phase_assertion_spool(as.list(seq_along(values)), function(...) invisible(NULL))
+  path <- store$path
+  on.exit(ns$phase_assertion_close(store), add = TRUE)
+  expect_identical(ns$phase_assertion_get(store, 2L), values[[2L]])
+  expect_identical(ns$phase_assertion_subset(store, c(3L, 1L, 2L)), values[c(3L, 1L, 2L)])
+  store$page <- NULL
+  DBI::dbExecute(store$db, "DELETE FROM assertions WHERE ordinal = 2")
+  expect_error(ns$phase_assertion_get(store, 2L), "inventory")
+  ns$phase_assertion_close(store)
+  expect_false(file.exists(path))
+})
+
+test_that("failed Phase assertion generation removes its temporary store", {
+  ns <- asNamespace("Neoantimon2")
+  before <- list.files(tempdir(), pattern = "^neo-phase-assertions-")
+  local_mocked_bindings(phase_event_assertions = function(row) stop("injected phase failure"),
+    .package = "Neoantimon2")
+  expect_error(ns$phase_assertion_spool(list(1L), function(...) invisible(NULL)),
+    "injected phase failure")
+  expect_identical(list.files(tempdir(), pattern = "^neo-phase-assertions-"), before)
+})
+
+test_that("Phase assertion storage override selects a layout without changing the science", {
+  ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(c(NEO_PHASE_ASSERTION_STORAGE = "memory"))
+  expect_false(ns$phase_assertion_should_spool(list(1L)))
+  Sys.setenv(NEO_PHASE_ASSERTION_STORAGE = "sqlite")
+  expect_true(ns$phase_assertion_should_spool(list(1L)))
+  expect_false(ns$phase_assertion_should_spool(list()))
+  Sys.setenv(NEO_PHASE_ASSERTION_STORAGE = "bad")
+  expect_error(ns$phase_assertion_should_spool(list(1L)), "must be auto")
 })
 
 test_that("indexed Phase reread rejects canonical duplicate Event keys", {

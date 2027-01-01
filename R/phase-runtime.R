@@ -58,6 +58,7 @@ phase_stage_run <- function(project, input) {
   checkpoint_update(project, "phase_resolution", "RUNNING", fp)
   projected <- length(input$events) > 16L &&
     as.numeric(utils::object.size(input$events)) > 64 * 1024^2
+  output_value <- NULL
   value <- tryCatch({
     if (projected) {
       output_value <- run_progress_stage(project, "phase_json_write", phase_write_projected(
@@ -74,6 +75,7 @@ phase_stage_run <- function(project, input) {
       output_records = list(output))
     output_value
   }, error = function(e) {
+    if (projected && !is.null(output_value)) phase_assertion_close(output_value$assertions)
     checkpoint_update(project, "phase_resolution", "FAILED", fp,
       error = list(code = runtime_error_code(e)))
     stop(e)

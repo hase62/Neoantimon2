@@ -582,7 +582,16 @@ index uses TMPDIR and is removed after the worker completes. Runs with
 configured somatic-evidence sources retain the existing Event read path.
 
 For large Event imports, Phase computes assertions and orientation edges
-before writing resolved Events in their original order. The writer validates
+before writing resolved Events in their original order. When the Event input
+exceeds a budget-dependent planning threshold, Phase stores assertions in a
+temporary SQLite file and reads them in size-limited pages. Individual large
+assertions still need to be read in full. The Event collection and orientation
+graph remain in memory, so this does not bound the complete Phase stage. The
+temporary file requires writable `TMPDIR` space and is discarded on completion
+or failure; it is not a reusable checkpoint. For controlled comparisons in
+separate workspaces, `NEO_PHASE_ASSERTION_STORAGE=sqlite` or `memory` forces
+the respective layout; the default `auto` uses the planning threshold. This
+does not change which assertions or Events are analysed. The writer validates
 the global primary key and each emitted record. The Phase stage applies the
 verified projection to the typed Event collection it owns and hands that
 collection to Reconstruction. The relative

@@ -110,7 +110,7 @@ phase_conflicted_assertions <- function(assertions) {
 phase_marker_groups <- function(rows, assertions = NULL) {
   ids <- vapply(seq_along(rows), function(i) {
     row <- rows[[i]]
-    current <- if (is.null(assertions)) row$event_details_json$phase_assertions else assertions[[i]]
+    current <- if (is.null(assertions)) row$event_details_json$phase_assertions else phase_assertion_get(assertions, i)
     if (any(vapply(current, function(a) a$status %in% c("CONFLICT", "INTERPRETABLE"), TRUE)))
       phase_marker_key(row) else ""
   }, "")
@@ -155,10 +155,16 @@ phase_anchor_pairs <- function(by_class, emit) {
 phase_evidence_by_edge <- function(rows, markers, tick, assertions = NULL) {
   by_edge <- new.env(hash = TRUE, parent = emptyenv())
   n <- 0L
-  for (i in seq_along(markers)) {
-    tick(i, list(markers_processed = i - 1L, anchor_evidence = n))
+  # Spilled assertions are consumed in first-Event order to avoid random page
+  # reads. Edge and anchor output is sorted independently below.
+  marker_order <- if (inherits(assertions, "neo_phase_assertions"))
+    order(vapply(markers, `[[`, 0L, 1L), method = "radix") else seq_along(markers)
+  for (position in seq_along(marker_order)) {
+    i <- marker_order[[position]]
+    tick(position, list(markers_processed = position - 1L, anchor_evidence = n))
     candidates <- markers[[i]]
-    group <- phase_marker_anchors(rows[candidates], names(markers)[[i]], assertions[candidates])
+    group <- phase_marker_anchors(rows[candidates], names(markers)[[i]],
+      phase_assertion_subset(assertions, candidates))
     if (length(group) < 2L) next
     inputs <- split(group, vapply(group, `[[`, "", "input_id"))
     by_block <- function(x) split(x, vapply(x, `[[`, "", "block_id"))
@@ -167,7 +173,7 @@ phase_evidence_by_edge <- function(rows, markers, tick, assertions = NULL) {
       key <- paste(pair, collapse = "/")
       n <<- n + 1L
       if (n %% 128L == 0L)
-        tick(n, list(markers_processed = i - 1L, anchor_evidence = n))
+        tick(n, list(markers_processed = position - 1L, anchor_evidence = n))
       anchor <- list(source_block = pair[[1L]], target_block = pair[[2L]],
         orientation = if (identical(a$side, b$side)) "SAME" else "FLIPPED",
         evidence = kind, marker = a$marker,
@@ -269,12 +275,14 @@ phase_uncertain_warning <- function(row) {
 phase_assertion_projection <- function(rows, project) {
   total <- 0
   tick <- run_progress_tick(project, "phase_assertion_generation")
-  run_progress_stage(project, "phase_assertion_generation", lapply(seq_along(rows), function(i) {
+  run_progress_stage(project, "phase_assertion_generation", if (phase_assertion_should_spool(rows))
+    phase_assertion_spool(rows, tick) else lapply(seq_along(rows), function(i) {
     assertions <- phase_event_assertions(rows[[i]])
     total <<- total + length(assertions)
     tick(i, list(events_processed = i, assertions = total))
     assertions
-  }), detail = function(result) list(events = length(result), assertions = total))
+  }), detail = function(result) list(events = length(rows),
+    assertions = if (inherits(result, "neo_phase_assertions")) result$total else total))
 }
 
 phase_edge_assignments <- function(edges, rows) {
@@ -296,23 +304,28 @@ phase_event_links <- function(row, edges) {
 
 phase_event_projection <- function(rows, project = NULL) {
   assertions <- phase_assertion_projection(rows, project)
+  completed <- FALSE
+  on.exit(if (!completed) phase_assertion_close(assertions), add = TRUE)
   edges <- phase_orientations(rows, project, assertions)
   owned <- run_progress_stage(project, "phase_edge_ownership",
     phase_edge_assignments(edges, rows), detail = list(events = length(rows), edges = length(edges)))
-  list(assertions = assertions, edges = edges,
+  result <- list(assertions = assertions, edges = edges,
     ownership = external_value_index(names(owned), unname(owned)))
+  completed <- TRUE
+  result
 }
 
 phase_project_event <- function(row, i, projection) {
   identity <- c("event_id", "event_key", "canonical_event", "event_role", "contig", "pos", "ref", "alt")
   original <- row[identity]
-  row <- phase_event_annotation(row, projection$assertions[[i]])
+  row <- phase_event_annotation(row, phase_assertion_get(projection$assertions, i))
   row <- phase_event_links(row, projection$edges[projection$ownership[[as.character(i)]]])
   if (!identical(original, row[identity])) stop("Phase resolution changed event identity")
   row
 }
 
 phase_apply_projection <- function(input, projection) {
+  on.exit(phase_assertion_close(projection$assertions), add = TRUE)
   rows <- input$events
   input$events <- NULL
   for (i in seq_along(rows)) rows[[i]] <- phase_project_event(rows[[i]], i, projection)
@@ -322,6 +335,7 @@ phase_apply_projection <- function(input, projection) {
 phase_resolve_events <- function(rows, project = NULL) {
   if (!length(rows)) return(rows)
   projection <- phase_event_projection(rows, project)
+  on.exit(phase_assertion_close(projection$assertions), add = TRUE)
   result <- lapply(seq_along(rows), function(i) phase_project_event(rows[[i]], i, projection))
   run_progress_stage(project, "phase_validation", validate_table(result, "events"),
     detail = list(events = length(result)))
@@ -344,6 +358,8 @@ phase_write_projected <- function(rows, path, project = NULL) {
   }
   if (anyDuplicated(keys)) stop("events: duplicate primary key")
   projection <- phase_event_projection(rows, project)
+  completed <- FALSE
+  on.exit(if (!completed) phase_assertion_close(projection$assertions), add = TRUE)
   tick <- run_progress_tick(project, "phase_json_write")
   atomic_json(list(), path, fragments = function(emit, encode, leaf_bytes) {
     json_write_array_batches(function(accept) {
@@ -359,6 +375,7 @@ phase_write_projected <- function(rows, path, project = NULL) {
       }
     }, emit, encode, leaf_bytes)
   })
+  completed <- TRUE
   invisible(projection)
 }
 
