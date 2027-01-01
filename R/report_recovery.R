@@ -55,7 +55,7 @@ verify_report_recovery <- function(project, expected_versions) {
   list(manifest = manifest, run_ids = ids)
 }
 
-resume_report_pipeline <- function(project, expected_versions, finish, project_run = identity) {
+resume_report_pipeline <- function(project, expected_versions, finish, project_run = identity, indexed = FALSE) {
   with_pipeline_writer(project, function() {
     verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
       verify_report_recovery(project, expected_versions))
@@ -71,7 +71,7 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
       stop("Completed run has no committed runtime snapshot")
     completed <- manifest$status == "COMPLETED"
-    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project))
+    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project), indexed = indexed)
     else {
       adapter <- function(project) {
         if (cp$status == "COMPLETED") stop("Report recovery must reuse the committed snapshot")
@@ -93,7 +93,7 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
       }
       return(run_locked_pipeline(project, adapter,
         function(project, snapshot) finish(project, snapshot, load_runs()),
-        export = FALSE))
+        export = FALSE, indexed = indexed))
     }
     runtime_postrun(project, snapshot, check_priority = TRUE)
     finish(project, snapshot, load_runs())

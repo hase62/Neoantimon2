@@ -182,8 +182,26 @@ validate_runtime_manifest <- function(snapshot, project, manifest = read_manifes
   invisible(TRUE)
 }
 
+runtime_indexed_origins_allowed <- function(project) {
+  is.null(project$config$somatic_evidence) && is.null(project$config$hla_loh) &&
+    !vaccine_enabled(project) && !length(recognition_inputs(project)) &&
+    !length(presentation_inputs(project)) && is.null(longitudinal_settings(project)) &&
+    !allo_enabled(project)
+}
+
+runtime_snapshot_origin_index <- function(project, manifest) {
+  cp <- Filter(function(x) identical(x$step_id, "peptide_candidates"), manifest$checkpoints)
+  if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED") return(NULL)
+  records <- cp[[1L]]$output_records
+  if (!any(grepl("^intermediate/peptide-store-.*[.]sqlite$",
+    vapply(records, `[[`, "", "path")))) return(NULL)
+  value <- peptide_open_artifact(project$path, "intermediate/peptide_candidates.rds", records)
+  if (!inherits(value, "neo_peptide_store")) stop("Expected a verified SQLite peptide checkpoint")
+  value
+}
+
 read_runtime_snapshot <- function(project, manifest = read_manifest(project$path),
-                                  progress_path = NULL, compact = FALSE) {
+                                  progress_path = NULL, compact = FALSE, indexed = FALSE) {
   path <- runtime_snapshot_path(project)
   if (is.null(path) || !file.exists(path))
     stop("Results are not available: runtime output is missing", call. = FALSE)
@@ -200,13 +218,41 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
   projection <- if (compact) function(field, rows) switch(field,
     neoantigen_results = lapply(rows, function(row) row[c("candidate_id", "hla_class")]),
     peptide_origins = list(length(rows)), NULL)
+  store <- if (indexed && !compact && runtime_indexed_origins_allowed(project))
+    runtime_snapshot_origin_index(project, manifest)
   started <- proc.time()
-  snapshot <- run_progress_stage(project, if (compact) "result_reopen_projection" else "result_materialization",
+  parse_snapshot <- function(project_records)
     json_read_records(path, c("events", "peptide_origins", "neoantigen_results", "multisample_summary"),
       function(table, rows) run_progress(progress_path, "result_materialization", "UPDATE",
         started, list(table = table, rows = rows)),
-      function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest), projection),
-    path = progress_path, detail = list(bytes = unname(file.info(path)$size)))
+      function(value) validate_runtime_manifest(list(run_manifest = value), project, manifest), project_records)
+  read_projected <- function() {
+    if (is.null(store)) return(parse_snapshot(projection))
+    with_peptide_store(store, function(db) {
+      seen <- 0
+      last <- NULL
+      value <- parse_snapshot(function(field, rows) {
+        if (field != "peptide_origins") return(rows)
+        # Compare the persisted JSON and typed checkpoint in the same radix
+        # order; matching individual IDs would miss duplicates and omissions.
+        page <- DBI::dbGetQuery(db, paste("SELECT id, origin FROM origins",
+          if (length(last)) "WHERE id > ?" else "", "ORDER BY id LIMIT ?"),
+          params = c(last, list(length(rows))))
+        expected <- external_plain_peptides(peptide_store_decode(page$origin))
+        if (!identical(rows, expected)) stop("Runtime snapshot Origins differ from verified peptide checkpoint")
+        seen <<- seen + length(rows)
+        last <<- list(page$id[[nrow(page)]])
+        NULL
+      })
+      if (!"peptide_origins" %in% names(value) || seen != store$index$counts[["origins"]])
+        stop("Runtime snapshot Origin inventory differs from verified peptide checkpoint")
+      value$peptide_origins <- store
+      value
+    })
+  }
+  snapshot <- run_progress_stage(project, if (compact) "result_reopen_projection"
+      else if (!is.null(store)) "result_indexed_origin_projection" else "result_materialization",
+    read_projected(), path = progress_path, detail = list(bytes = unname(file.info(path)$size)))
   run_progress_stage(project, "result_checkpoint_validation",
     verify_checkpoint_outputs(cp[[1L]], project$path), path = progress_path)
   started <- proc.time()
@@ -258,7 +304,7 @@ read_runtime_snapshot <- function(project, manifest = read_manifest(project$path
     if (project$fixture_kind == "real" && !is.null(runtime_contract(snapshot)$peptide_version) &&
         (!length(peptide_cp) || peptide_cp[[1L]]$status != "COMPLETED"))
       stop("Peptide candidate checkpoint integrity failure", call. = FALSE)
-    if (length(peptide_cp)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
+    if (length(peptide_cp) && is.null(store)) verify_checkpoint_outputs(peptide_cp[[1L]], project$path)
     bnd_cp <- Filter(function(x) x$step_id == "source_bnd_import",
       manifest$checkpoints)
     if (length(bnd_cp)) {
@@ -296,7 +342,8 @@ runtime_error_code <- function(condition) {
 neo_run <- function(project) run_runtime(project)
 
 # Adapter injection is internal and restricted to synthetic/mock fixtures.
-run_runtime <- function(project, adapter = NULL, finish = function(project, snapshot) project) {
+run_runtime <- function(project, adapter = NULL, finish = function(project, snapshot) project,
+                        indexed = FALSE) {
   if (!inherits(project, "neo_project")) stop("project must be a neo_project", call. = FALSE)
   peptide_fasta_verify(project)
   if (!is.null(adapter)) {
@@ -305,7 +352,7 @@ run_runtime <- function(project, adapter = NULL, finish = function(project, snap
       stop("Injected adapters are restricted to synthetic/mock projects", call. = FALSE)
   } else adapter <- default_runtime_adapter
   if (is.null(project$path)) project <- initialize_run(project)
-  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish))
+  with_pipeline_writer(project, function() run_locked_pipeline(project, adapter, finish, indexed = indexed))
 }
 
 runtime_postrun <- function(project, snapshot, check_priority) {
@@ -318,10 +365,10 @@ runtime_postrun <- function(project, snapshot, check_priority) {
   invisible(NULL)
 }
 
-run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
+run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed = FALSE) {
   manifest <- read_manifest(project$path)
   completed <- manifest$status == "COMPLETED"
-  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project))
+  if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project), indexed = indexed)
   else {
     update_run_status(project, "RUNNING")
     snapshot <- tryCatch({
@@ -348,7 +395,7 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE) {
         checkpoint_update(project, "pipeline", "COMPLETED", fp,
           output_records = list(runtime_output_record(project)))
       }
-      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project))
+      value <- read_runtime_snapshot(project, progress_path = run_progress_path(project), indexed = indexed)
       update_run_status(project, "COMPLETED")
       value
     }, error = function(e) {

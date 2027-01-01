@@ -399,7 +399,7 @@ finish_workflow <- function(project, snapshot,
                               internal("somatic_prediction_runs")(project,
                                 function(run) workflow_report_run(project, run))), compact = FALSE) {
   generate <- action %in% c("run", "resume-report")
-  large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
+  large <- length(snapshot$events) >= 10000L || internal("runtime_origin_count")(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
     workflow_stage("cli_report_input_evidence", internal("input_evidence_open")(project))
   native <- NULL
@@ -450,7 +450,7 @@ finish_workflow <- function(project, snapshot,
       candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
         data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
           hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
-      origins <- length(snapshot$peptide_origins)
+      origins <- internal("runtime_origin_count")(snapshot$peptide_origins)
       if (extensions) origins <- origins + length(internal("source_read")(project)$origins) +
         length(internal("long_read_read")(project)$origins)
       list(candidates = candidates, origins = origins)
@@ -549,7 +549,7 @@ tryCatch({
     internal("run_runtime")(project, finish = function(project, snapshot) {
       exit_code <<- finish_workflow(project, snapshot)
       invisible(project)
-    })
+    }, indexed = TRUE)
     quit(status = exit_code)
   } else if (action == "resume-report") {
     phase <- "EXECUTION_FAILED"
@@ -563,7 +563,7 @@ tryCatch({
     check_hla(project, providers)
     exit_code <- internal("resume_report_pipeline")(project,
       lapply(providers, `[[`, "version"), finish_workflow,
-      project_run = function(run) workflow_report_run(project, run))
+      project_run = function(run) workflow_report_run(project, run), indexed = TRUE)
     quit(status = exit_code)
   } else {
     phase <- "EXECUTION_FAILED"
@@ -584,10 +584,7 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  compact <- identical(action, "reopen") && is.null(project$config$somatic_evidence) &&
-    is.null(project$config$hla_loh) && !internal("vaccine_enabled")(project) &&
-    !length(internal("recognition_inputs")(project)) && !length(internal("presentation_inputs")(project)) &&
-    is.null(internal("longitudinal_settings")(project)) && !internal("allo_enabled")(project)
+  compact <- identical(action, "reopen") && internal("runtime_indexed_origins_allowed")(project)
   snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
     progress_path = internal("run_progress_path")(project), compact = compact))
   if (compact) {

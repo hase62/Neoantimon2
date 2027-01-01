@@ -1,6 +1,12 @@
 # Read-only measurement projection. Never used for grading or native ranking.
 input_display_projector <- function(origins, event_evidence) {
-  oi <- external_group_index(vapply(origins, `[[`, "", "origin_id"))
+  get_origin <- if (is.function(origins)) origins else {
+    oi <- external_group_index(vapply(origins, `[[`, "", "origin_id"))
+    function(id) {
+      at <- external_index_get(oi, id)
+      if (length(at) == 1L) origins[[at]]
+    }
+  }
   get_event <- if (is.function(event_evidence)) event_evidence else {
     ei <- external_group_index(vapply(event_evidence, `[[`, "", "event_id"))
     function(id) {
@@ -9,10 +15,9 @@ input_display_projector <- function(origins, event_evidence) {
     }
   }
   origin_path <- function(id) {
-    at <- external_index_get(oi, id)
-    if (length(at) != 1L)
+    origin <- get_origin(id)
+    if (is.null(origin))
       return(list(path = list(origin_id = id, status = "origin_unavailable", events = list(), vaf = NULL)))
-    origin <- origins[[at]]
     ids <- as.character(unlist(origin$source_event_ids))
     evidence <- lapply(ids, get_event)
     obs <- unname(Map(function(eid, e) list(event_id = eid, evidence_id = e$evidence_id,
@@ -69,8 +74,22 @@ input_display_rows <- function(project, rows, origins, raw = input_evidence_open
   if(is.null(raw)) return(rows) # Preserve compatible older persisted projects.
   evidence <- input_display_reader(raw)
   on.exit(evidence$close(), add = TRUE)
+  if (inherits(origins, "neo_peptide_store")) return(with_peptide_store(origins, function(db)
+    input_display_indexed_batches(rows, function(ids) runtime_origin_lookup(db, ids, c("origin_id", "source_event_ids")), evidence$get)))
   input_display_candidates(rows,origins,evidence$get)
 }
 
 input_display_reader <- function(raw) evidence_getter(raw, "event_evidence", "event_id",
   c("sample_id", "evidence_id", "tumor"))
+
+input_display_indexed_batches <- function(rows, get, event_evidence) {
+  if (!length(rows)) return(list())
+  result <- vector("list", length(rows))
+  for (start in seq.int(1L, length(rows), by = 128L)) {
+    indices <- seq.int(start, min(start + 127L, length(rows)))
+    batch <- rows[indices]
+    ids <- unique(unlist(lapply(batch, `[[`, "origin_ids"), use.names = FALSE))
+    result[indices] <- input_display_candidates(batch, get(ids), event_evidence)
+  }
+  result
+}

@@ -100,6 +100,20 @@ report_peptide_ref <- function(sample, sequence) paste0("report-peptide:",
   report_hash(list(sample_id = sample, peptide_sequence = sequence)))
 report_scalar <- function(x, default = NA_character_) if (is.null(x) || !length(x)) default else x
 
+report_origin_projection <- function(view) {
+  fields <- c("origin_id", "sample_id", "peptide_sequence", "source_event_ids", "germline_context_ids",
+    "phase_unresolved_event_ids", "source_antigen_key", "source_domain", "gene_symbol", "genes_json",
+    "transcript_id", "transcript_version", "protein_id")
+  rows <- vector("list", length(view$ids))
+  offset <- 0
+  with_merged_runtime_origins(view, function(get, visit) visit(function(page) {
+    index <- offset + seq_along(page)
+    rows[index] <<- page
+    offset <<- offset + length(page)
+  }, fields))
+  rows
+}
+
 report_catalog <- function(graph) {
   catalog <- new.env(hash = TRUE, parent = emptyenv())
   event_refs <- new.env(hash = TRUE, parent = emptyenv())
@@ -735,6 +749,21 @@ report_write_origins <- function(origins, project_row, required, path, format) {
   }, path, format)
 }
 
+report_write_indexed_origins <- function(view, ids, project_row, required, path, format) {
+  with_merged_runtime_origins(view, function(get, visit) {
+    replay <- function(indices) lapply(get(ids[indices]), project_row)
+    produce <- if (identical(ids, view$ids)) function(emit) visit(function(page) {
+      for (row in page) emit(project_row(row))
+    }) else function(emit) {
+      if (length(ids)) for (start in seq.int(1L, length(ids), by = 256L)) {
+        indices <- seq.int(start, min(start + 255L, length(ids)))
+        for (row in replay(indices)) emit(row)
+      }
+    }
+    report_spool_rows(produce, required, path, format, replay)
+  })
+}
+
 report_write_evidence <- function(raw, path, format) {
   # Infer the same table-wide kinds through one sequential pass. Leading
   # batches with only NULL measurements cannot determine the column type.
@@ -898,7 +927,10 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     if (is.null(raw)) somatic_read_sidecar(project, materialize = FALSE)$raw else raw,
     yield_plan,candidate_id,external_channels,reference,endpoint,assay,
     defer_raw = !return_tables, emit_table = emit_table,
-    emit_origins = if (!return_tables && length(graph$origins) >= 10000L)
+    emit_origins = if (!is.null(graph$origin_view)) function(origins, project_row, required)
+      report_measure("report_indexed_origin_batches", report_write_indexed_origins(
+        graph$origin_view, names(origins), project_row, required, report_table_path(tmp, "origins", format), format))
+    else if (!return_tables && length(graph$origins) >= 10000L)
       function(origins, project_row, required) report_measure("report_origin_batches",
         report_write_origins(origins, project_row, required, report_table_path(tmp, "origins", format), format)),
     emit_evidence = if (!return_tables) function(raw)

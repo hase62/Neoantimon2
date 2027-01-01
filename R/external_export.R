@@ -54,15 +54,41 @@ external_tsv_flat <- function(rows, fields) {
 
 external_write_tsv <- function(rows, fields, path, project = NULL, project_batch = identity) {
   size <- 4096L
-  for (start in seq.int(1L, max(1L, length(rows)), by = size)) {
-    end <- min(length(rows), start + size - 1L)
-    batch <- if (start > end) list() else rows[seq.int(start, end)]
-    detail <- list(table = basename(path), rows = length(batch), row_end = end)
+  external_write_tsv_visit(function(visit) {
+    if (length(rows)) for (start in seq.int(1L, length(rows), by = size))
+      visit(rows[seq.int(start, min(length(rows), start + size - 1L))])
+  }, fields, path, project, project_batch)
+}
+
+external_write_tsv_visit <- function(produce, fields, path, project = NULL, project_batch = identity) {
+  written <- 0
+  output <- file(path, "wt")
+  on.exit(close(output), add = TRUE)
+  write <- function(batch) {
+    first <- written == 0
+    written <<- written + length(batch)
+    detail <- list(table = basename(path), rows = length(batch), row_end = written)
     flat <- external_measure(project, "export_tsv_encode", external_tsv_flat(project_batch(batch), fields), detail)
     external_measure(project, "export_tsv_write",
-      utils::write.table(flat, path, sep = "\t", row.names = FALSE,
-        col.names = start == 1L, append = start > 1L, quote = TRUE, qmethod = "double", na = ""), detail)
+      utils::write.table(flat, output, sep = "\t", row.names = FALSE,
+        col.names = first, quote = TRUE, qmethod = "double", na = ""), detail)
   }
+  produce(write)
+  if (!written) write(list())
+}
+
+external_origin_write_plan <- function(view, threshold) {
+  fields <- c("origin_id", "sample_id", "peptide_sequence")
+  small <- list()
+  bytes <- 0
+  with_merged_runtime_origins(view, function(get, visit) visit(function(rows) {
+    fields <<- external_fields(rows, fields)
+    if (!is.null(small)) {
+      bytes <<- bytes + external_array_payload_bytes(rows)
+      small <<- if (bytes > threshold && length(view$ids) > 16L) NULL else c(small, rows)
+    }
+  }))
+  list(fields = fields, rows = small)
 }
 
 external_export_files <- function() c("peptides.tsv", "pmhc_queries.tsv", "candidates.tsv",
@@ -197,9 +223,19 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
       "hypotheses", "peptides")]
     if (!is.null(lr)) annotations$long_read <- lr[c("events", "observations", "peptides")]
   }
+  indexed <- inherits(snapshot$peptide_origins, "neo_peptide_store")
+  added_origins <- c(source$origins, lr$origins)
+  origins <- if (!indexed) c(snapshot$peptide_origins, added_origins)
+  view <- if (indexed) external_measure(project, "export_origin_index",
+    merged_runtime_origins(snapshot$peptide_origins, added_origins))
   graph <- external_measure(project, "export_graph_links", external_merge_graph(
-    c(core, source$candidates, lr$candidates), c(snapshot$peptide_origins, source$origins, lr$origins),
-    snapshot$events, annotations, normalize = FALSE))
+    c(core, source$candidates, lr$candidates), origins,
+    snapshot$events, annotations, normalize = FALSE, origin_ids = view$ids,
+    materialize_links = !indexed || report_extensions))
+  if (indexed) {
+    graph$origin_view <- view
+    if (report_extensions) graph$origins <- report_origin_projection(view)
+  }
 
   # Merge and check conflicts with the original records first. The winning
   # snapshot row comes first for shared IDs. Normalize only rows that came
@@ -211,7 +247,7 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
       graph$links <- external_normalize_added_rows(graph$links, parsed_candidates, "candidate_id")
       graph
     })
-  if (length(source$origins) || length(lr$origins))
+  if (!indexed && length(added_origins))
     graph$origins <- external_measure(project, "export_added_origins_normalize",
       external_normalize_added_rows(graph$origins, snapshot$peptide_origins, "origin_id"))
   if (!is.null(peptide))
@@ -253,13 +289,14 @@ external_graph <- function(project, snapshot = read_runtime_snapshot(project),
     graph <- external_snapshot_graph(project, snapshot, parts$source, parts$long_read,
       parts$priority, peptide, report_extensions = report_extensions)
   }
-  graph$candidates <- external_measure(project, "export_display_evidence",
-    input_display_rows(project, graph$candidates, graph$origins, raw))
+  if (is.null(graph$origin_view) || report_extensions) graph$candidates <-
+    external_measure(project, "export_display_evidence",
+      input_display_rows(project, graph$candidates, graph$origins, raw))
   graph
 }
 
 external_merge_graph <- function(candidates, origins, events = list(), annotations = list(),
-                                 normalize = TRUE) {
+                                 normalize = TRUE, origin_ids = NULL, materialize_links = TRUE) {
   # An ID shared by extensions denotes the same candidate with more origins.
   ids <- vapply(candidates, `[[`, "", "candidate_id")
   candidate_index <- external_group_index(ids)
@@ -273,15 +310,20 @@ external_merge_graph <- function(candidates, origins, events = list(), annotatio
     first$n_origins <- length(first$origin_ids)
     first
   })
-  oids <- vapply(origins, `[[`, "", "origin_id")
-  origin_index <- external_group_index(oids)
-  for (id in unique(oids[duplicated(oids)])) {
-    group <- origins[external_index_get(origin_index, id)]
-    if (length(unique(vapply(group, function(o) infra_hash(external_plain(o)), ""))) != 1L)
-      external_error("ANNOTATION_CONFLICT", paste("Origin", id))
+  if (is.null(origin_ids)) {
+    oids <- vapply(origins, `[[`, "", "origin_id")
+    origin_index <- external_group_index(oids)
+    for (id in unique(oids[duplicated(oids)])) {
+      group <- origins[external_index_get(origin_index, id)]
+      if (length(unique(vapply(group, function(o) infra_hash(external_plain(o)), ""))) != 1L)
+        external_error("ANNOTATION_CONFLICT", paste("Origin", id))
+    }
+    origins <- external_sort(origins[!duplicated(oids)], "origin_id")
+  } else {
+    if (materialize_links) origin_index <- external_value_index(origin_ids, rep(list(TRUE), length(origin_ids)))
+    origins <- list()
   }
-  origins <- external_sort(origins[!duplicated(oids)], "origin_id")
-  links <- unlist(lapply(merged, function(c) lapply(c$origin_ids, function(id) {
+  links <- if (materialize_links) unlist(lapply(merged, function(c) lapply(c$origin_ids, function(id) {
     if (!exists(id, envir = origin_index, inherits = FALSE))
       external_error("MISSING_ORIGIN", paste(c$candidate_id, id))
     list(candidate_id = c$candidate_id, origin_id = id, sample_id = c$sample_id)
@@ -289,6 +331,27 @@ external_merge_graph <- function(candidates, origins, events = list(), annotatio
   graph <- list(candidates = merged, origins = origins, links = links,
     events = external_sort(events, "event_id"), annotations = annotations)
   if (normalize) external_plain(graph) else graph
+}
+
+external_candidate_link_pages <- function(candidates, origin_ids) {
+  index <- external_value_index(origin_ids, rep(list(TRUE), length(origin_ids)))
+  function(visit) {
+    page <- vector("list", 4096L)
+    n <- 0L
+    for (candidate in candidates) for (id in candidate$origin_ids) {
+      if (!exists(id, envir = index, inherits = FALSE))
+        external_error("MISSING_ORIGIN", paste(candidate$candidate_id, id))
+      n <- n + 1L
+      page[[n]] <- list(candidate_id = candidate$candidate_id, origin_id = id,
+        sample_id = candidate$sample_id)
+      if (n == length(page)) {
+        visit(page)
+        n <- 0L
+      }
+    }
+    if (n) visit(page[seq_len(n)])
+    invisible(NULL)
+  }
 }
 
 external_records <- function(root, files) lapply(files, function(f)
@@ -374,18 +437,22 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   peptide_fragment <- if (!return_graph && !longitudinal_aggregate(project)) external_peptide_fragment(project)
   candidate_fragment <- NULL
   project_candidates <- identity
-  if (is.null(peptide_fragment)) {
+  if (is.null(peptide_fragment) && !inherits(snapshot$peptide_origins, "neo_peptide_store")) {
     graph <- external_graph(project, snapshot)
   } else {
     raw <- external_measure(project, "export_input_evidence_read", input_evidence_open(project))
-    graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = FALSE)
+    graph <- external_graph(project, snapshot, raw = NULL, include_core_peptides = is.null(peptide_fragment))
     if (!is.null(raw)) {
       evidence <- input_display_reader(raw)
       on.exit(evidence$close(), add = TRUE)
-      project_display <- input_display_projector(graph$origins, evidence$get)
+      view <- graph$origin_view
+      project_display <- if (is.null(view)) input_display_projector(graph$origins, evidence$get) else
+        function(rows) with_merged_runtime_origins(view, function(get, visit)
+          input_display_indexed_batches(rows, function(ids) get(ids, c("origin_id", "source_event_ids")), evidence$get))
       project_candidates <- function(rows) external_measure(project, "export_display_evidence_batch",
         project_display(rows), list(records = length(rows)))
-      candidate_fragment <- external_candidate_fragment(graph$candidates, project_candidates)
+      if (!is.null(peptide_fragment))
+        candidate_fragment <- external_candidate_fragment(graph$candidates, project_candidates)
       if (is.null(candidate_fragment)) {
         graph$candidates <- project_candidates(graph$candidates)
         project_candidates <- identity
@@ -421,7 +488,25 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
   write_tsv(query$peptides, "peptide_sequence", "peptides.tsv")
   write_tsv(query$queries, c("peptide_sequence", "mhc_key", "hla_class", "hla_alpha",
     "hla_beta", "hla_allele"), "pmhc_queries.tsv")
+  origin_view <- graph$origin_view
+  graph$origin_view <- NULL
+  origin_fragment <- NULL
   for (table in c("candidates", "origins", "events")) {
+    if (table == "origins" && !is.null(origin_view)) {
+      threshold <- if (!is.null(peptide_fragment) || as.numeric(utils::object.size(graph)) > 64 * 1024^2)
+        8 * 1024^2 else 64 * 1024^2
+      plan <- external_origin_write_plan(origin_view, threshold)
+      if (is.null(plan$rows)) {
+        visit_origins <- function(consume) with_merged_runtime_origins(origin_view, function(get, visit) visit(consume))
+        external_write_tsv_visit(visit_origins, plan$fields, file.path(tmp, "origins.tsv"), project)
+        origin_fragment <- function(emit, encode, leaf_bytes)
+          json_write_array_batches(visit_origins, emit, encode, leaf_bytes)
+      } else {
+        graph$origins <- plan$rows
+        write_tsv(plan$rows, plan$fields, "origins.tsv")
+      }
+      next
+    }
     required <- switch(table, candidates = c("candidate_id", "sample_id", "peptide_sequence",
       "mhc_key", "hla_class", "origin_ids"), origins = c("origin_id", "sample_id", "peptide_sequence"),
       events = c("event_id", "sample_id"))
@@ -430,15 +515,40 @@ export_bundle <- function(project, dir = NULL, snapshot = read_runtime_snapshot(
     write_tsv(graph[[table]], external_fields(graph[[table]], required), paste0(table, ".tsv"),
       if (streamed) project_candidates else identity)
   }
-  write_tsv(graph$links, c("candidate_id", "origin_id", "sample_id"), "candidate_origin_links.tsv")
+  link_fields <- c("candidate_id", "origin_id", "sample_id")
+  link_fragment <- NULL
+  if (is.null(origin_view)) write_tsv(graph$links, link_fields, "candidate_origin_links.tsv")
+  else {
+    visit_links <- external_candidate_link_pages(graph$candidates, origin_view$ids)
+    # While writing the TSV, retain only a small JSON array. Leave the original
+    # envelope formatting unchanged when the whole export fits one JSON leaf.
+    threshold <- if (!is.null(peptide_fragment) || !is.null(origin_fragment) ||
+        as.numeric(utils::object.size(graph)) > 64 * 1024^2) 8 * 1024^2 else 64 * 1024^2
+    small <- list()
+    bytes <- 0
+    external_write_tsv_visit(function(consume) visit_links(function(page) {
+      if (!is.null(small)) {
+        bytes <<- bytes + external_array_payload_bytes(page)
+        small <<- if (bytes > threshold) NULL else c(small, page)
+      }
+      consume(page)
+    }), link_fields, file.path(tmp, "candidate_origin_links.tsv"), project)
+    graph["links"] <- list(if (length(small)) small)
+    if (is.null(small)) link_fragment <- function(emit, encode, leaf_bytes)
+      json_write_array_batches(visit_links, emit, encode, leaf_bytes)
+  }
   write_tsv(query$status, c("candidate_id", "pmhc_query_status"), "query_coverage.tsv")
   # Extension events have their own canonical ID namespaces, preserved verbatim.
   source_events <- external_annotation_records(graph, "source", "canonical_events")
   long_read_events <- external_annotation_records(graph, "long_read", "events")
   write_tsv(source_events, external_fields(source_events, "source_event_id"), "source_events.tsv")
   write_tsv(long_read_events, external_fields(long_read_events, "long_read_source_event_id"), "long_read_events.tsv")
-  fragments <- if (!is.null(peptide_fragment)) list(candidates = candidate_fragment,
-    annotations = list(core_peptides = peptide_fragment))
+  fragments <- list()
+  if (!is.null(candidate_fragment)) fragments$candidates <- candidate_fragment
+  if (!is.null(origin_fragment)) fragments$origins <- origin_fragment
+  if (!is.null(link_fragment)) fragments$links <- link_fragment
+  if (!is.null(peptide_fragment)) fragments$annotations <- list(core_peptides = peptide_fragment)
+  if (!length(fragments)) fragments <- NULL
   external_measure(project, "export_annotations_json",
     atomic_json(graph, file.path(tmp, "annotations.json"), fast = TRUE, fragments = fragments))
   meta <- list(schema_version = external_version(), contract = "external-export-1.0.0",

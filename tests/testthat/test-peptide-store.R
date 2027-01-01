@@ -67,3 +67,38 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   cat("damaged", file = store$path, append = TRUE)
   expect_error(Neoantimon2:::peptide_open_artifact(target, path, outputs), "checksum|integrity")
 })
+
+test_that("the CLI can defer verified Origins and rejects disagreement with its snapshot", {
+  previous <- Sys.getenv("NEO_PEPTIDE_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(previous)) Sys.unsetenv("NEO_PEPTIDE_STORAGE") else
+    Sys.setenv(NEO_PEPTIDE_STORAGE = previous), add = TRUE)
+  Sys.setenv(NEO_PEPTIDE_STORAGE = "sqlite")
+  ns <- asNamespace("Neoantimon2")
+  p <- peptide_test_run()
+  full <- ns$read_runtime_snapshot(p)
+  deferred <- ns$read_runtime_snapshot(p, indexed = TRUE)
+  expect_s3_class(deferred$peptide_origins, "neo_peptide_store")
+  expect_identical(ns$runtime_origin_count(deferred$peptide_origins), as.double(length(full$peptide_origins)))
+  ids <- vapply(full$peptide_origins, `[[`, "", "origin_id")
+  expect_identical(ns$runtime_origin_select(deferred$peptide_origins, rev(ids)), full$peptide_origins)
+
+  added <- full$peptide_origins[[1L]]
+  added$origin_id <- "zz:additional-origin"
+  view <- ns$merged_runtime_origins(deferred$peptide_origins, list(added, full$peptide_origins[[1L]]))
+  expect_identical(view$ids, c(ids, added$origin_id))
+  expect_identical(ns$with_merged_runtime_origins(view, function(get, visit) get(rev(view$ids))),
+    rev(c(full$peptide_origins, list(added))))
+  conflict <- full$peptide_origins[[1L]]
+  conflict$gene_symbol <- "CONFLICT"
+  expect_error(ns$merged_runtime_origins(deferred$peptide_origins, list(conflict)), "ANNOTATION_CONFLICT")
+
+  # Even if the supplied snapshot checksum matches the changed artifact, it
+  # must agree with the independently verified Peptide checkpoint.
+  bogus <- full
+  bogus$peptide_origins[[1L]]$gene_symbol <- "CORRUPTED"
+  ns$atomic_json(bogus, ns$runtime_snapshot_path(p))
+  manifest <- ns$read_manifest(p$path)
+  step <- which(vapply(manifest$checkpoints, function(cp) cp$step_id == "pipeline", TRUE))
+  manifest$checkpoints[[step]]$output_records <- list(ns$runtime_output_record(p))
+  expect_error(ns$read_runtime_snapshot(p, manifest, indexed = TRUE), "Origins differ")
+})

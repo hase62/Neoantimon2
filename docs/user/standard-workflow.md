@@ -514,10 +514,19 @@ rows in batches. They retain column kinds and sort keys, then project the
 requested rows from resident input in report order. One-way producers such
 as the long prediction table still spool rows to the report staging directory.
 
-Run still reads the committed snapshot for downstream joins. Report and
-export keep complete Origin and linkage indexes, and prediction planning
-still keeps all Candidates and WT plans. The full R result object requires
-memory for the returned records.
+For standard somatic CLI runs with an indexed Peptide checkpoint, the
+snapshot reader checks the Origin JSON against the typed checkpoint page by
+page. Export reuses that verified index for the complete Origin table and
+writes Candidate–Origin links in batches. Report keeps an Origin projection
+for the joins and reads the complete records in batches when writing the
+Origin table. This reads the checkpoint more than once to reduce resident
+payload.
+
+Events, Candidates, prediction plans and results, report joins and
+structural-extension outputs can still require memory proportional to the
+run size. Older Peptide formats and workflows with optional full-result
+consumers continue to use the full snapshot. The public R API can still
+return all records in memory.
 
 With neither detected nor specified memory, the planning default is
 8192 MiB. Set memory limits in the scheduler or container runtime.
