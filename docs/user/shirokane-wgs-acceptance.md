@@ -177,7 +177,11 @@ python3 "$NEO_CORE/scripts/development/compare_wgs_report_records.py" \
 The typed comparison covers canonical Events, the ordered Phase snapshot,
 Reconstruction, Translation, Peptide, Source and the saved input Evidence.
 The report comparator verifies inventory and compares all records using
-SQLite. If the physical prediction layout changes, review raw artifact
+SQLite. For a storage-only comparison of prediction outputs with the same
+provider configuration, physical batch layout and run identities, run
+`measure_prediction_storage.R compare BASE_PREDICTION_RUNS NEW_PREDICTION_RUNS`
+with the tested Core library. It checks typed measurements, statuses, core
+mappings, WT pairs, commands and raw artifact checksums. If the physical prediction layout changes, review raw artifact
 names and row references separately from biological values. For a strict
 format comparison with an older unpartitioned baseline, use a separate
 candidate project with `NEO_PREDICTION_BATCH_QUERIES=0`. Keep that project

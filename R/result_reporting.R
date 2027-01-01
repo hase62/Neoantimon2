@@ -249,10 +249,12 @@ report_visit_predictions <- function(graph, runs, external, emit) {
       record_kind = kind, evidence_id = report_scalar(e$evidence_id), source_record = e)
   }
   for (run in runs) {
-    for (e in run$evidence) if (!is.null(e$candidate_id) && !is.null(candidates[[e$candidate_id]]))
-      record(native(e, run, "measurement"))
-    for (e in run$statuses) if (!is.null(e$candidate_id) && !is.null(candidates[[e$candidate_id]]))
-      record(native(e, run, "provider_status"))
+    emit_native <- function(field, kind) prediction_visit(run, field, function(rows) {
+      for (e in rows) if (!is.null(e$candidate_id) && !is.null(candidates[[e$candidate_id]]))
+        record(native(e, run, kind))
+    })
+    emit_native("evidence", "measurement")
+    emit_native("statuses", "provider_status")
   }
   for (a in external) for (e in a$payload$evidence) if (!is.null(candidates[[e$candidate_id]])) {
     if (identical(e$status, "evaluated") && (is.null(e$numeric_score) || !is.finite(e$numeric_score)))
@@ -672,9 +674,22 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   add_table("expression_evidence", report_frame(lapply(raw_evidence$expression_evidence,with_raw),c("sample_id","transcript_id")))
   add_table("source_observations", report_frame(lapply(external_annotation_records(graph,"source","observations"),with_raw),"source_event_id"))
   add_table("long_read_observations", report_frame(lapply(external_annotation_records(graph,"long_read","observations"),with_raw),"long_read_source_event_id"))
-  add_table("native_run_statuses", report_frame(unlist(lapply(runs,function(run) lapply(run$statuses,function(s) {
-    r<-s;r$run_id<-run$run_id;r$provider<-run$provider;with_raw(r,s)
-  })),recursive=FALSE),c("run_id","provider","candidate_id","status","reason")))
+  visit_statuses <- function(emit) {
+    for (run in runs) prediction_visit(run, "statuses", function(rows) {
+      for (status in rows) {
+        row <- status
+        row$run_id <- run$run_id
+        row$provider <- run$provider
+        emit(with_raw(row, status))
+      }
+    })
+  }
+  status_fields <- c("run_id", "provider", "candidate_id", "status", "reason")
+  if (is.null(emit_rows)) {
+    statuses <- list()
+    visit_statuses(function(row) statuses[[length(statuses) + 1L]] <<- row)
+    add_table("native_run_statuses", report_frame(statuses, status_fields))
+  } else tables$native_run_statuses <- emit_rows("native_run_statuses", visit_statuses, status_fields)
   if(!is.null(yield_plan)) {
     for(n in c("units","pair_evidence","curve","targets","summary"))
       add_table(paste0("experimental_yield_",n), yield_plan[[n]])
@@ -885,7 +900,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
     snapshot = report_measure("report_read_snapshot", read_runtime_snapshot(project)),
     raw = report_measure("report_read_evidence", input_evidence_open(project)),
     native = report_measure("report_read_native", results_from_snapshot(project, snapshot, raw = raw, runs = runs)),
-    runs = report_measure("report_read_predictions", somatic_prediction_runs(project)),
+    runs = report_measure("report_read_predictions", somatic_prediction_runs(project, indexed = !return_tables)),
     return_tables = TRUE, format = "tsv") {
   format <- report_format(format)
   if (is.null(dir) && format != "tsv") stop("A target is required for a compressed report")
@@ -919,7 +934,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   if(length(ids))external<-external[order(ids,method="radix")]
   emit_rows <- if (!return_tables &&
       max(length(graph$events), length(graph$origins), sum(vapply(runs, function(run)
-        length(run$evidence) + length(run$snv_pairs), 0))) >= 10000L)
+        prediction_count(run, "evidence") + prediction_count(run, "snv_pairs"), 0))) >= 10000L)
     function(name, produce, required, replay = NULL) report_measure("report_spooled_table",
       report_spool_rows(produce, required, report_table_path(tmp, name, format), format, replay),
       list(table = name))
@@ -940,18 +955,19 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   out$tables <- report_measure("report_construct_additional_tables", {
     tables <- out$tables
     selection <- out$selection
-    if (any(vapply(runs, function(run) !is.null(run$snv_pairs), TRUE))) {
+    if (any(vapply(runs, function(run) prediction_has(run, "snv_pairs"), TRUE))) {
       required <- c("candidate_id", "origin_id", "status", "reason", "mutant_sequence",
         "wild_type_sequence", "mhc_key", "prediction_run_id")
       if (is.null(emit_rows)) {
-        pairs <- unlist(lapply(runs, `[[`, "snv_pairs"), recursive = FALSE)
+        pairs <- unlist(lapply(runs, prediction_collect, field = "snv_pairs", prototype = list(NULL)), recursive = FALSE)
         pairs <- pairs[vapply(pairs, `[[`, "", "candidate_id") %in% selection$candidates]
         tables$snv_prediction_pairs <- emit_table("snv_prediction_pairs", report_frame(pairs, required))
       } else {
         member <- external_value_index(selection$candidates, rep(list(TRUE), length(selection$candidates)))
         tables$snv_prediction_pairs <- emit_rows("snv_prediction_pairs", function(emit) {
-          for (run in runs) for (pair in run$snv_pairs)
-            if (isTRUE(member[[pair$candidate_id]])) emit(pair)
+          for (run in runs) prediction_visit(run, "snv_pairs", function(rows) {
+            for (pair in rows) if (isTRUE(member[[pair$candidate_id]])) emit(pair)
+          })
         }, required)
       }
     }

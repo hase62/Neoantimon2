@@ -313,13 +313,14 @@ check_predictors <- function(config, providers, smoke) {
 }
 
 prediction_coverage_run <- function(run) {
+  project <- internal("prediction_columns")
+  evidence <- project(run, "evidence", c("candidate_id", "metric"))
+  statuses <- project(run, "statuses", c("candidate_id", "status", "reason"))
   list(provider = run$provider, task = run$task,
-    ids = vapply(run$evidence, `[[`, "", "candidate_id"),
-    metrics = vapply(run$evidence, `[[`, "", "metric"),
-    statuses = vapply(run$statuses, `[[`, "", "status"),
-    status_ids = vapply(run$statuses, function(row) if (is.null(row$candidate_id)) "" else row$candidate_id, ""),
-    reasons = vapply(run$statuses, `[[`, "", "reason"),
-    pairs = vapply(run$snv_pairs, `[[`, "", "status"), pairs_recorded = !is.null(run$snv_pairs))
+    ids = evidence$candidate_id, metrics = evidence$metric,
+    statuses = statuses$status, status_ids = statuses$candidate_id, reasons = statuses$reason,
+    pairs = project(run, "snv_pairs", "status")$status,
+    pairs_recorded = internal("prediction_has")(run, "snv_pairs"))
 }
 
 prediction_coverage_saved <- function(project) {
@@ -327,7 +328,7 @@ prediction_coverage_saved <- function(project) {
   ids <- if (dir.exists(root)) sort(list.dirs(root, recursive = FALSE, full.names = FALSE), method = "radix")
     else character()
   stats::setNames(lapply(ids, function(id)
-    prediction_coverage_run(internal("predictor_read_run")(root, id))), ids)
+    prediction_coverage_run(internal("predictor_read_run")(root, id, indexed = TRUE))), ids)
 }
 
 prediction_summary <- function(project, results, stored = NULL, compact = FALSE) {
@@ -397,7 +398,7 @@ workflow_report_run <- function(project, run) {
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
                               internal("somatic_prediction_runs")(project,
-                                function(run) workflow_report_run(project, run))), compact = FALSE) {
+                                function(run) workflow_report_run(project, run), indexed = TRUE)), compact = FALSE) {
   generate <- action %in% c("run", "resume-report")
   large <- length(snapshot$events) >= 10000L || internal("runtime_origin_count")(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
@@ -469,7 +470,7 @@ finish_workflow <- function(project, snapshot,
     })
   }
   retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
-    if (length(args) == 4L) args[[4L]]) else NULL
+    if (length(args) == 4L) args[[4L]], indexed = TRUE) else NULL
   prediction <- workflow_stage("cli_prediction_coverage",
     prediction_summary(project, counts$candidates, if (retry) retried else stored, compact = compact))
   retry_receipt <- if (retry) list(attempt = args[[3L]],

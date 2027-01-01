@@ -77,11 +77,11 @@ somatic_pmhc_band <- function(rank, hla_class, policy) {
     comparisons=comparisons,status="evaluated")
 }
 
-somatic_prediction_runs <- function(project, project_run = identity) {
+somatic_prediction_runs <- function(project, project_run = identity, indexed = FALSE) {
   root <- predictor_artifact_root(project)
   if (!dir.exists(root)) return(list())
   ids <- sort(list.dirs(root, recursive=FALSE, full.names=FALSE),method="radix")
-  out <- lapply(ids, function(id) project_run(predictor_read_run(root, id)))
+  out <- lapply(ids, function(id) project_run(predictor_read_run(root, id, indexed = indexed)))
   names(out) <- ids
   out
 }
@@ -260,23 +260,35 @@ somatic_priority_construct <- function(candidates,somatic,runs,policy) {
   on.exit({ links$close(); eligible$close(); events$close() }, add = TRUE)
   expression <- stats::setNames(raw$expression_evidence,
     vapply(raw$expression_evidence,`[[`,"","evidence_id"))
-  prediction_rows <- lapply(runs, function(run) {
+  stores <- vector("list", length(runs))
+  on.exit(for (db in stores) if (!is.null(db)) DBI::dbDisconnect(db), add = TRUE)
+  for (i in seq_along(runs)) if (inherits(runs[[i]], "neo_prediction_store"))
+    stores[[i]] <- predictor_store_db(runs[[i]]$store$path)
+  decoders <- Map(function(run, db) if (!is.null(db)) predictor_store_decoder(db, run$store$max_page_bytes),
+    runs, stores)
+  prediction_rows <- Map(function(run, db) {
+    if (!is.null(db)) return(NULL)
     groups <- function(rows) {
       keys <- vapply(rows, function(r) if (is.null(r$candidate_id)) "shared-status" else r$candidate_id, "")
       external_group_index(keys)
     }
     list(evidence = groups(run$evidence), statuses = groups(run$statuses))
-  })
+  }, runs, stores)
   rows <- lapply(candidates,function(candidate) {
     id <- candidate$candidate_id
     link <- links$get(id)
     assessment <- eligible$get(id)
-    local_runs <- Map(function(run, index) {
-      run$evidence <- run$evidence[external_index_get(index$evidence, id)]
-      statuses <- sort(c(external_index_get(index$statuses, id), external_index_get(index$statuses, "shared-status")))
-      run$statuses <- run$statuses[statuses]
+    local_runs <- Map(function(run, index, db, decode) {
+      if (!is.null(db)) {
+        run$evidence <- predictor_store_lookup(db, "evidence", id, decode)
+        run$statuses <- predictor_store_lookup(db, "statuses", id, decode, shared = TRUE)
+      } else {
+        run$evidence <- run$evidence[external_index_get(index$evidence, id)]
+        statuses <- sort(c(external_index_get(index$statuses, id), external_index_get(index$statuses, "shared-status")))
+        run$statuses <- run$statuses[statuses]
+      }
       run
-    }, runs, prediction_rows)
+    }, runs, prediction_rows, stores, decoders)
     primary <- somatic_select_primary(candidate,local_runs,policy)
     rank <- if (is.null(primary$selected)) NULL else primary$selected$percentile_rank
     band <- somatic_pmhc_band(rank,candidate$hla_class,policy)

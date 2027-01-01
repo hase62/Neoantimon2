@@ -70,8 +70,8 @@ somatic_priority_summary <- function(project,events,peptide,rows,runs) {
     predictor_runs=lapply(runs,function(x) list(run_id=x$run_id,provider=x$provider,
       task=x$task,predictor_version=x$predictor_version,model_version=x$model_version,
       availability_status=x$capability$availability_status,
-      evaluated_rows=length(x$evidence),status_rows=length(x$statuses),
-      status_reasons=as.list(table(vapply(x$statuses,`[[`,"","reason"))))),
+      evaluated_rows=prediction_count(x, "evidence"), status_rows=prediction_count(x, "statuses"),
+      status_reasons=as.list(table(prediction_columns(x, "statuses", "reason")$reason)))),
     rna_status_counts=as.list(table(vapply(rows,`[[`,"","rna_status"))),
     ccf_status_counts=as.list(table(vapply(rows,`[[`,"","ccf_status"))),
     cn_status_counts=as.list(table(vapply(somatic_priority_cn_records(rows),`[[`,"","status"))),
@@ -110,12 +110,17 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
   evidence_apply(somatic$raw, "evidence_rows", function(batch)
     utils::write.table(somatic_flat(batch,fields),evidence_path,sep="\t",row.names=FALSE,
       col.names=FALSE,quote=TRUE,na="",append=TRUE))
-  predictions <- unlist(lapply(runs,function(run) c(run$evidence,
-    lapply(run$statuses,function(s) c(list(run_id=run$run_id,
-      predictor=run$provider),s)))),recursive=FALSE)
-  somatic_write_tsv(predictions,c("run_id","candidate_id","predictor","task","metric",
-    "percentile_rank","raw_score","predictor_version","model_version",
-    "raw_output_ref","raw_row_index","status","reason"),file.path(root,"predictions.tsv"))
+  fields <- c("run_id", "candidate_id", "predictor", "task", "metric", "percentile_rank", "raw_score",
+    "predictor_version", "model_version", "raw_output_ref", "raw_row_index", "status", "reason")
+  predictions_path <- file.path(root, "predictions.tsv")
+  somatic_write_tsv(list(), fields, predictions_path)
+  append_rows <- function(batch) utils::write.table(somatic_flat(batch, fields), predictions_path,
+    sep = "\t", row.names = FALSE, col.names = FALSE, quote = TRUE, na = "", append = TRUE)
+  for (run in runs) {
+    prediction_visit(run, "evidence", append_rows)
+    prediction_visit(run, "statuses", function(batch)
+      append_rows(lapply(batch, function(s) c(list(run_id = run$run_id, predictor = run$provider), s))))
+  }
   summary <- somatic_priority_summary(project,events,peptide,rows,runs)
   atomic_json(summary,file.path(root,"run_summary.json"))
   top <- function(cl) {
@@ -153,7 +158,7 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
 
 somatic_priority_stage_run <- function(project,events,peptide,somatic) {
   policy <- project$config$somatic_priority
-  runs <- somatic_prediction_runs(project)
+  runs <- somatic_prediction_runs(project, indexed = TRUE)
   fp <- somatic_priority_fingerprints(project,policy,runs)
   cp <- Filter(function(x)x$step_id=="somatic_priority",
     read_manifest(project$path)$checkpoints)
@@ -236,7 +241,7 @@ somatic_priority_postrun <- function(project,snapshot) {
   if (!identical(infra_hash(stored$somatic_evidence),
     infra_hash(project$config$somatic_evidence)))
     stop("Completed run somatic evidence configuration changed")
-  runs <- somatic_prediction_runs(project)
+  runs <- somatic_prediction_runs(project, indexed = TRUE)
   fp <- somatic_priority_fingerprints(project,project$config$somatic_priority,runs)
   root <- somatic_priority_variant_dir(project,fp)
   if (file.exists(file.path(root,"checkpoint.json")))
@@ -265,7 +270,7 @@ somatic_priority_read <- function(project,snapshot=NULL,allow_original=FALSE) {
   original <- somatic_priority_original_read(project,snapshot)
   if (is.null(original) || allow_original ||
       somatic_priority_policy_equal(original$policy,project$config$somatic_priority)) return(original)
-  runs <- somatic_prediction_runs(project)
+  runs <- somatic_prediction_runs(project, indexed = TRUE)
   fp <- somatic_priority_fingerprints(project,project$config$somatic_priority,runs)
   somatic_priority_variant_verify(project,fp,snapshot)
 }

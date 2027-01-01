@@ -532,9 +532,20 @@ still readable. For an independent storage comparison in a new project,
 use `NEO_CONTEXT_STORAGE=legacy` or `NEO_CONTEXT_STORAGE=sqlite`. Existing
 checkpoint reuse still requires matching fingerprints and verified files.
 
-Phase Events, transcript and reference indexes, Candidates, prediction plans
-and results, report joins and structural-extension outputs can still require
-memory proportional to the run size. Older Peptide formats and workflows
+Large Native prediction runs write typed measurements, provider statuses,
+core mappings and mutant/WT comparisons to a checksum-bound SQLite
+checkpoint. Report and independent `reopen` read those records in pages. The
+raw predictor files, query ordering and logical prediction identity stay the
+same. Existing prediction RDS files are readable. For a storage comparison
+in a fresh project, set `NEO_PREDICTION_STORAGE=legacy` or `sqlite`.
+The public R API can materialize all prediction records on request. An
+individual record, the query plan, and parts of CLI coverage and report joins
+can require memory proportional to the run size. The MHCflurry adapter still
+reads the complete CSV for each logical batch.
+
+Phase Events, transcript and reference indexes, Candidates, prediction plans,
+report joins and structural-extension outputs can still require substantial
+memory. Older Peptide formats and workflows
 with optional full-result consumers continue to use the full snapshot. The
 public R API can still return all records in memory.
 

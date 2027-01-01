@@ -10,8 +10,6 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
   somatic <- somatic_read_sidecar(project, materialize = FALSE)
   priority <- somatic_priority_read(project,snapshot)
   hla <- hla_loh_read(project)
-  core_evidence <- if (is.null(priority)) list() else
-    unlist(lapply(runs,`[[`,"core_evidence"),recursive=FALSE)
   format <- match.arg(format)
   for (x in c("candidate_id", "reason", "peptide", "sample_id"))
     validate_filter(get(x), x)
@@ -60,8 +58,8 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
       item$protein_provenance <- lapply(origins,function(x) x[c("origin_id",
         "protein_id","sequence_id","mutant_sequence_ref","normal_sequence_ref",
         "sequence_context_id","source_event_ids")])
-      item$predictor_core_evidence <- Filter(function(x)
-        identical(x$candidate_id,result$candidate_id),core_evidence)
+      item$predictor_core_evidence <- unlist(lapply(runs, prediction_subset,
+        field = "core_evidence", candidate = result$candidate_id), recursive = FALSE)
     }
     if (!is.null(hla)) {
       link <- Filter(function(x) identical(x$candidate_id,result$candidate_id),hla$links)

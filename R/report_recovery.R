@@ -36,7 +36,7 @@ verify_report_recovery <- function(project, expected_versions) {
   ids <- sub("^prediction_", "predictor-run-", names(pred))
   observed <- integer()
   for (id in ids) {
-    run <- predictor_read_run(predictor_artifact_root(project), id)
+    run <- predictor_read_run(predictor_artifact_root(project), id, indexed = TRUE)
     matched <- which(vapply(requests, function(request) identical(run$provider, request$provider) &&
       identical(run$task, request$task) && identical(infra_hash(run$options), infra_hash(request$options)), TRUE))
     if (length(matched) != 1L || matched %in% observed) stop("Saved prediction request mismatch")
@@ -59,12 +59,11 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
   with_pipeline_writer(project, function() {
     verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
       verify_report_recovery(project, expected_versions))
-    # Recover the snapshot before loading full prediction data for report
-    # generation. The earlier pass retained only verified run identities.
+    # Recover the snapshot before opening the verified prediction views.
     load_runs <- function() {
       if (!length(verified$run_ids)) return(list())
       stats::setNames(lapply(verified$run_ids, function(id)
-        project_run(predictor_read_run(predictor_artifact_root(project), id))), verified$run_ids)
+        project_run(predictor_read_run(predictor_artifact_root(project), id, indexed = indexed))), verified$run_ids)
     }
     manifest <- verified$manifest
     cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]

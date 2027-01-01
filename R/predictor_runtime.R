@@ -65,11 +65,13 @@ predictor_artifact_root <- function(project) file.path(project$path,"intermediat
 predictor_result_path <- function(project, run_id)
   file.path(predictor_artifact_root(project),run_id,"result.rds")
 
-predictor_output_record <- function(project, run_id) {
-  path <- predictor_result_path(project,run_id)
-  list(path=file.path("intermediate","prediction_runs",run_id,"result.rds"),
-    checksum=list(algorithm="sha256",scope="file",value=digest::digest(
-      file=path,algo="sha256",serialize=FALSE)))
+predictor_output_records <- function(project, run) {
+  directory <- file.path("intermediate", "prediction_runs", run$run_id)
+  records <- list(event_checkpoint_record(project, file.path(directory, "result.rds")))
+  if (inherits(run, "neo_prediction_store")) records[[2L]] <- list(
+    path = file.path(directory, predictor_store_file()),
+    checksum = list(algorithm = "sha256", scope = "file", value = run$store$sha256))
+  records
 }
 
 predictor_fingerprints <- function(project, prepared, options,
@@ -84,7 +86,7 @@ predictor_fingerprints <- function(project, prepared, options,
     "model_version","model_identity","executable_checksum")]),
   hash = infra_stream_hash)
 
-predictor_read_run <- function(artifact_root, run_id) {
+predictor_read_run <- function(artifact_root, run_id, indexed = FALSE) {
   target <- file.path(artifact_root,run_id)
   stored <- file.path(target,"result.rds")
   checksum_path <- file.path(target,"result.sha256")
@@ -92,7 +94,7 @@ predictor_read_run <- function(artifact_root, run_id) {
       !identical(readLines(checksum_path,warn=FALSE),
         digest::digest(file=stored,algo="sha256",serialize=FALSE)))
     stop("Predictor result cache integrity failure")
-  old <- readRDS(stored)
+  old <- predictor_store_open(readRDS(stored), target)
   if (!identical(old$run_id,run_id)) stop("Predictor cache identity mismatch")
   predictor_validate_result(old)
   for (record in old$raw_artifacts) {
@@ -107,14 +109,14 @@ predictor_read_run <- function(artifact_root, run_id) {
         algo="sha256",serialize=FALSE),command$input_sha256))
       stop("Predictor input cache integrity failure")
   }
-  old
+  if (indexed) old else prediction_materialize(old)
 }
 
 predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw = NULL,
                           previous = NULL, evidence_root = file.path("intermediate", "prediction_runs"),
                           run_id = predictor_run_identity(prepared, options),
                           progress = function(stage, code, detail = list()) force(code),
-                          resume_batches = FALSE) {
+                          resume_batches = FALSE, indexed = FALSE) {
   predictor_options_validate(prepared$provider,prepared$task,options)
   if (!is.null(previous)) {
     same_options <- function(x) {
@@ -124,12 +126,12 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     if (!identical(previous$run_id, predictor_run_identity(prepared, previous$options)) ||
         !identical(same_options(options), same_options(previous$options)))
       stop("Prediction retry identity mismatch")
-    previous$result <- predictor_read_run(previous$root, previous$run_id)
+    previous$result <- predictor_read_run(previous$root, previous$run_id, indexed = TRUE)
     previous$path <- file.path(previous$root, previous$run_id)
   }
   target <- file.path(artifact_root,run_id)
   stored <- file.path(target,"result.rds")
-  if (file.exists(stored)) return(predictor_read_run(artifact_root,run_id))
+  if (file.exists(stored)) return(predictor_read_run(artifact_root, run_id, indexed = indexed))
   dir.create(artifact_root,recursive=TRUE,showWarnings=FALSE)
   artifact_root <- normalizePath(artifact_root, winslash = "/", mustWork = TRUE)
   limit <- if (!is.null(previous)) previous$result$physical_batch_limit else
@@ -292,36 +294,43 @@ predictor_run <- function(prepared, artifact_root, options = list(), fixture_raw
     file <- raw_files[[batch]]
     if (!is.null(file)) file.path(temp, file)
   }
-  normalized <- progress("prediction_normalize",
-    predictor_normalize(prepared, read_batch, run_id, raw_refs, prepared$capability$model_version,
-      raw_paths = TRUE),
-    function(x) list(evidence = length(x$evidence), statuses = length(x$statuses)))
-  result <- c(list(run_id=run_id, provider=prepared$provider, task=prepared$task,
+  result <- list(run_id=run_id, provider=prepared$provider, task=prepared$task,
     predictor_version=prepared$capability$predictor_version,
     model_version=prepared$capability$model_version,
     capability=prepared$capability, candidate_ids=as.list(vapply(prepared$candidates,`[[`,"","candidate_id")),
     commands=commands, raw_artifacts=artifacts, adapter_version=predictor_adapter_version(),
-    evidence_schema_version=predictor_evidence_schema_version(),
-    options=options),normalized)
-  if (!is.null(limit)) result$physical_batch_limit <- limit
-  if (!is.null(prepared$snv_pairs)) {
-    result$snv_pairs <- progress("prediction_pair_evidence", snv_pair_evidence(prepared$snv_pairs, result))
-    native <- function(id) is.null(id) || !startsWith(id, "snv-wt:")
-    result$candidate_ids <- Filter(native, result$candidate_ids)
-    for (field in c("evidence", "core_evidence", "statuses"))
-      result[[field]] <- Filter(function(row) native(row$candidate_id), result[[field]])
+    evidence_schema_version=predictor_evidence_schema_version(), options=options)
+  if (predictor_store_selected(prepared)) {
+    if (!is.null(limit)) result$physical_batch_limit <- limit
+    result <- predictor_store_normalize(prepared, read_batch, raw_refs, result, temp, progress)
+    verified <- predictor_store_open(result, temp)
+  } else {
+    normalized <- progress("prediction_normalize",
+      predictor_normalize(prepared, read_batch, run_id, raw_refs, result$model_version, raw_paths = TRUE),
+      function(x) list(evidence = length(x$evidence), statuses = length(x$statuses)))
+    result <- c(result, normalized)
+    if (!is.null(limit)) result$physical_batch_limit <- limit
+    if (!is.null(prepared$snv_pairs)) {
+      result$snv_pairs <- progress("prediction_pair_evidence", snv_pair_evidence(prepared$snv_pairs, result))
+      native <- function(id) is.null(id) || !startsWith(id, "snv-wt:")
+      result$candidate_ids <- Filter(native, result$candidate_ids)
+      for (field in c("evidence", "core_evidence", "statuses"))
+        result[[field]] <- Filter(function(row) native(row$candidate_id), result[[field]])
+    }
+    verified <- result
   }
-  progress("prediction_validate_result", predictor_validate_result(result),
-    list(evidence = length(result$evidence), core_evidence = length(result$core_evidence),
-      statuses = length(result$statuses), candidates = length(result$candidate_ids),
-      wild_type_pairs = length(result$snv_pairs)))
+  progress("prediction_validate_result", predictor_validate_result(verified),
+    list(evidence = prediction_count(verified, "evidence"), core_evidence = prediction_count(verified, "core_evidence"),
+      statuses = prediction_count(verified, "statuses"), candidates = length(verified$candidate_ids),
+      wild_type_pairs = prediction_count(verified, "snv_pairs")))
   progress("prediction_store_result", {
     saveRDS(result,file.path(temp,"result.rds"),version=3L)
     writeLines(digest::digest(file=file.path(temp,"result.rds"),algo="sha256",
       serialize=FALSE),file.path(temp,"result.sha256"))
     if (!file.rename(temp,target)) stop("Could not atomically store predictor run")
   })
-  result
+  if (inherits(verified, "neo_prediction_store")) verified$store$path <- file.path(target, predictor_store_file())
+  if (indexed) verified else prediction_materialize(verified)
 }
 
 predictor_prepare_request <- function(request, peptide_result, events,
@@ -341,11 +350,13 @@ predictor_prepare_request <- function(request, peptide_result, events,
 }
 
 predictor_report_view <- function(project, run) {
-  # Full RDS integrity and provider identity are checked before projection.
+  # Checkpoint integrity and provider identity are checked before projection.
   # Reporting requires original measurements and statuses, including raw values.
   keys <- c("run_id", "provider", "task", "predictor_version", "model_version", "model_identity",
     "capability", "evidence", "statuses", "snv_pairs",
     if (!is.null(project$config$somatic_evidence)) "core_evidence")
+  if (inherits(run, "neo_prediction_store"))
+    return(structure(run[intersect(names(run), c(keys, "store"))], class = class(run)))
   run[intersect(names(run), keys)]
 }
 
@@ -380,7 +391,7 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
     if (length(cp) && cp[[1L]]$status=="COMPLETED" &&
         checkpoint_reusable(project,step,fp)) {
       saved <- progress("prediction_reuse_verified",
-        predictor_read_run(predictor_artifact_root(project), run_id))
+        predictor_read_run(predictor_artifact_root(project), run_id, indexed = !retain))
       if (retain) out[[run_id]] <- saved
       rm(saved, prepared)
       next
@@ -389,11 +400,11 @@ prediction_stage_run <- function(project, peptide_result, events = list(), retai
     checkpoint_update(project,step,"RUNNING",fp)
     tryCatch({
       result <- predictor_run(prepared,predictor_artifact_root(project),options,
-        run_id = run_id, progress = progress, resume_batches = TRUE)
+        run_id = run_id, progress = progress, resume_batches = TRUE, indexed = TRUE)
       progress("prediction_finalize", checkpoint_update(project,step,"COMPLETED",fp,
-        output_records=list(predictor_output_record(project,run_id))),
-        list(run_id = run_id, measurements = length(result$evidence), statuses = length(result$statuses)))
-      if (retain) out[[run_id]] <- result
+        output_records = predictor_output_records(project, result)),
+        list(run_id = run_id, measurements = prediction_count(result, "evidence"), statuses = prediction_count(result, "statuses")))
+      if (retain) out[[run_id]] <- prediction_materialize(result)
       rm(result)
     },error=function(e) {
       checkpoint_update(project,step,"FAILED",fp,error=list(code="PREDICTOR_ADAPTER_FAILED"))

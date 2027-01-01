@@ -89,29 +89,33 @@ snv_pair_plan <- function(candidates, origins, events, task) {
   list(pairs = pairs, queries = queries)
 }
 
-snv_pair_evidence <- function(pairs, result) {
-  comparable <- which(vapply(pairs, function(p) is.null(p$reason), TRUE))
-  requested <- unique(c(vapply(pairs[comparable], `[[`, "", "candidate_id"),
-    vapply(pairs[comparable], `[[`, "", "wild_type_query_id")))
-  index <- function(rows) {
-    if (!length(requested)) return(new.env(parent = emptyenv()))
-    keys <- vapply(rows, function(row) {
-      if (is.null(row$candidate_id)) "" else row$candidate_id
-    }, "")
-    keep <- keys %in% requested
-    groups <- split(rows[keep], keys[keep])
-    external_value_index(names(groups), groups)
+snv_pair_evidence <- function(pairs, result, get = NULL, put = NULL) {
+  if (is.null(get)) {
+    comparable <- which(vapply(pairs, function(p) is.null(p$reason), TRUE))
+    requested <- unique(c(vapply(pairs[comparable], `[[`, "", "candidate_id"),
+      vapply(pairs[comparable], `[[`, "", "wild_type_query_id")))
+    index <- function(rows) {
+      if (!length(requested)) return(new.env(parent = emptyenv()))
+      keys <- vapply(rows, function(row) {
+        if (is.null(row$candidate_id)) "" else row$candidate_id
+      }, "")
+      keep <- keys %in% requested
+      groups <- split(rows[keep], keys[keep])
+      external_value_index(names(groups), groups)
+    }
+    by_query <- index(result$evidence)
+    by_status <- index(result$statuses)
+    get <- function(field, id) if (field == "evidence") by_query[[id]] else by_status[[id]]
   }
-  by_query <- index(result$evidence)
-  by_status <- index(result$statuses)
   visited <- new.env(hash = TRUE, parent = emptyenv())
+  cache_count <- 0L
   expected <- c("BA_nM", "BA_rank", if (result$provider %in% c("netmhcpan", "netmhciipan"))
     c("EL_score", "EL_rank"))
   read_side <- function(query_id) {
     if (!is.null(visited[[query_id]])) return(visited[[query_id]])
-    scores <- Filter(function(row) row$metric %in% expected, by_query[[query_id]])
+    scores <- Filter(function(row) row$metric %in% expected, get("evidence", query_id))
     metrics <- vapply(scores, `[[`, "", "metric")
-    statuses <- by_status[[query_id]]
+    statuses <- get("statuses", query_id)
     reasons <- unique(vapply(statuses, `[[`, "", "reason"))
     state <- if (all(expected %in% metrics) && !length(reasons)) "SUCCESS" else
       if (length(scores)) "PARTIAL_SUCCESS" else
@@ -122,10 +126,15 @@ snv_pair_evidence <- function(pairs, result) {
     info <- list(status = state, reasons = as.list(reasons), scores = lapply(scores, function(row)
       row[c("metric", "unit", "task", "raw_score", "raw_output_ref",
             "raw_row_index", "predictor_column")]))
+    if (!is.null(put) && cache_count >= 1024L) {
+      visited <<- new.env(hash = TRUE, parent = emptyenv())
+      cache_count <<- 0L
+    }
     visited[[query_id]] <- info
+    cache_count <<- cache_count + 1L
     info
   }
-  lapply(pairs, function(pair) {
+  compare <- function(pair) {
     pair$prediction_run_id <- result$run_id
     pair$provider <- result$provider
     pair$task <- result$task
@@ -149,5 +158,8 @@ snv_pair_evidence <- function(pairs, result) {
         pair[[paste0(side, "_", row$metric)]] <- row$raw_score
     }
     pair
-  })
+  }
+  if (is.null(put)) return(lapply(pairs, compare))
+  for (pair in pairs) put("snv_pairs", compare(pair))
+  invisible(NULL)
 }

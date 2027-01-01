@@ -501,10 +501,9 @@ source_result_metadata <- function(extension, candidate) {
 
 source_prediction_evidence <- function(project, candidate_id, runs = NULL) {
   if (is.null(runs)) runs <- somatic_prediction_runs(project)
-  list(evidence = unlist(lapply(runs, function(run) Filter(function(x)
-    identical(x$candidate_id, candidate_id), run$evidence)), recursive = FALSE),
-    statuses = unlist(lapply(runs, function(run) Filter(function(x)
-      identical(x$candidate_id, candidate_id), run$statuses)), recursive = FALSE))
+  list(evidence = unlist(lapply(runs, prediction_subset, field = "evidence", candidate = candidate_id),
+    recursive = FALSE), statuses = unlist(lapply(runs, prediction_subset, field = "statuses",
+      candidate = candidate_id), recursive = FALSE))
 }
 
 source_candidates_with_prediction <- function(project, extension, runs = somatic_prediction_runs(project)) {
@@ -512,10 +511,8 @@ source_candidates_with_prediction <- function(project, extension, runs = somatic
   ids <- vapply(extension$candidates, `[[`, "", "candidate_id")
   completed <- failed <- rep(FALSE, length(ids))
   for (run in runs) {
-    completed <- completed | ids %in% vapply(run$evidence, `[[`, "", "candidate_id")
-    bad <- vapply(run$statuses, function(row)
-      if (identical(row$status, "failed") && !is.null(row$candidate_id)) row$candidate_id else "", "")
-    failed <- failed | ids %in% bad
+    completed <- completed | prediction_presence(run, "evidence", ids, "evaluated")
+    failed <- failed | prediction_presence(run, "statuses", ids, "failed")
   }
   state <- ifelse(completed, "SUCCESS", ifelse(failed, "FAILED", NA_character_))
   rows <- extension$candidates
