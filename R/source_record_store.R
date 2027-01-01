@@ -1,0 +1,131 @@
+# Private staging for Source Origins and their paired provenance. This format
+# is not used by the runtime until all downstream consumers support pages.
+source_record_file <- function() "intermediate/source_records.sqlite"
+
+source_record_writer <- function(path, budget = wgs_memory_budget()) {
+  link <- Sys.readlink(path)
+  if (file.exists(path) || dir.exists(path) || (!is.na(link) && nzchar(link)))
+    stop("Source record staging path already exists")
+  db <- DBI::dbConnect(RSQLite::SQLite(), path)
+  ready <- FALSE
+  on.exit(if (!ready) DBI::dbDisconnect(db))
+  DBI::dbExecute(db, "PRAGMA cache_size=-8192")
+  DBI::dbExecute(db, "PRAGMA temp_store=FILE")
+  # The database is a disposable staging artifact until closed, hashed and
+  # published together with a completed checkpoint by its future caller.
+  DBI::dbExecute(db, "PRAGMA synchronous=OFF")
+  DBI::dbGetQuery(db, "PRAGMA journal_mode=MEMORY")
+  DBI::dbExecute(db, paste("CREATE TABLE origins (id TEXT PRIMARY KEY, grp TEXT NOT NULL,",
+    "ordinal INTEGER NOT NULL UNIQUE, origin BLOB NOT NULL, peptide BLOB NOT NULL) WITHOUT ROWID"))
+  DBI::dbExecute(db, paste("CREATE TEMP TABLE incoming (id TEXT NOT NULL, grp TEXT NOT NULL,",
+    "ordinal INTEGER NOT NULL, origin BLOB NOT NULL, peptide BLOB NOT NULL)"))
+  limit <- max(1L, min(128L, budget$record_batch))
+  byte_limit <- max(1, budget$byte_batch / 4)
+  buffer <- vector("list", limit)
+  used <- 0L
+  emitted <- bytes <- maximum <- 0
+  closed <- FALSE
+  flush <- function() {
+    if (!used) return(invisible(NULL))
+    rows <- buffer[seq_len(used)]
+    data <- data.frame(id = vapply(rows, `[[`, "", "id"),
+      grp = vapply(rows, `[[`, "", "grp"),
+      ordinal = vapply(rows, `[[`, 0, "ordinal"),
+      origin = I(lapply(rows, `[[`, "origin")), peptide = I(lapply(rows, `[[`, "peptide")))
+    DBI::dbWithTransaction(db, {
+      DBI::dbAppendTable(db, "incoming", data)
+      # Source's legacy deduplication keeps the first Origin and its paired
+      # peptide record, including when later records with that ID differ.
+      DBI::dbExecute(db, paste("INSERT OR IGNORE INTO origins",
+        "SELECT id, grp, ordinal, origin, peptide FROM incoming ORDER BY ordinal"))
+      DBI::dbExecute(db, "DELETE FROM incoming")
+    })
+    buffer <<- vector("list", limit)
+    used <<- 0L
+    bytes <<- 0
+    invisible(NULL)
+  }
+  add <- function(origin, peptide) {
+    if (closed) stop("Source record writer is closed")
+    scalar_text(origin$origin_id, "Source Origin ID")
+    scalar_text(origin$sample_peptide_id, "Source sample peptide ID")
+    if (!identical(origin$origin_id, peptide$origin_id)) stop("Source Origin/provenance identity mismatch")
+    origin_blob <- memCompress(serialize(origin, NULL, version = 3L), "gzip")
+    peptide_blob <- memCompress(serialize(peptide, NULL, version = 3L), "gzip")
+    size <- as.numeric(utils::object.size(origin)) + as.numeric(utils::object.size(peptide))
+    if (used && bytes + size > byte_limit) flush()
+    emitted <<- emitted + 1
+    used <<- used + 1L
+    maximum <<- max(maximum, size)
+    bytes <<- bytes + size
+    buffer[[used]] <<- list(id = origin$origin_id, grp = origin$sample_peptide_id,
+      ordinal = emitted, origin = origin_blob, peptide = peptide_blob)
+    if (used == limit) flush()
+    invisible(NULL)
+  }
+  close <- function() {
+    if (DBI::dbIsValid(db)) DBI::dbDisconnect(db)
+    closed <<- TRUE
+    invisible(NULL)
+  }
+  finish <- function() {
+    if (closed) stop("Source record writer is closed")
+    flush()
+    DBI::dbExecute(db, "CREATE UNIQUE INDEX origins_ordinal ON origins(ordinal)")
+    DBI::dbExecute(db, "CREATE INDEX origins_group ON origins(grp, ordinal)")
+    count <- as.double(DBI::dbGetQuery(db, "SELECT COUNT(*) AS n FROM origins")$n[[1L]])
+    close()
+    structure(list(version = 1L, count = count, emitted = emitted,
+      max_record_bytes = maximum, checksum = external_sha(path)), class = "neo_source_record_store")
+  }
+  ready <- TRUE
+  list(add = add, finish = finish, close = close)
+}
+
+source_record_open <- function(store, project = NULL, pending = NULL) {
+  scalar_count <- function(x) is.numeric(x) && length(x) == 1L &&
+    is.finite(x) && x >= 0 && x == floor(x)
+  if (!inherits(store, "neo_source_record_store") || !identical(store$version, 1L) ||
+      !scalar_count(store$count) || !scalar_count(store$emitted) || store$count > store$emitted ||
+      !scalar_count(store$max_record_bytes) || length(store$checksum) != 1L ||
+      !is.character(store$checksum) || !grepl("^[a-f0-9]{64}$", store$checksum))
+    stop("Invalid Source record inventory")
+  if (is.null(pending) && (is.null(project) || is.null(project$path)))
+    stop("Source record project path is missing")
+  path <- if (is.null(pending)) file.path(project$path, source_record_file()) else pending
+  if (!file.exists(path) || dir.exists(path) || !identical(external_sha(path), store$checksum))
+    stop("Source record checksum mismatch or missing file")
+  store$path <- path
+  store
+}
+
+source_record_visit <- function(store, visit, by_group = FALSE, group = NULL) {
+  if (!inherits(store, "neo_source_record_store") || is.null(store$path))
+    stop("Source record store is not open")
+  if (!is.null(group)) scalar_text(group, "Source sample peptide ID")
+  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+  on.exit(DBI::dbDisconnect(db))
+  DBI::dbExecute(db, "PRAGMA cache_size=-8192")
+  order <- if (by_group && is.null(group)) "grp, ordinal" else "ordinal"
+  sql <- paste("SELECT id, grp, ordinal, origin, peptide FROM origins",
+    if (!is.null(group)) "WHERE grp = ?" else "", "ORDER BY", order)
+  cursor <- if (is.null(group)) DBI::dbSendQuery(db, sql) else
+    DBI::dbSendQuery(db, sql, params = list(group))
+  on.exit(DBI::dbClearResult(cursor), add = TRUE, after = FALSE)
+  batch <- external_export_page_size(store$max_record_bytes)
+  seen <- 0
+  repeat {
+    page <- DBI::dbFetch(cursor, n = batch)
+    if (!nrow(page)) break
+    origins <- lapply(as.list(page$origin), function(blob) unserialize(memDecompress(blob, "gzip")))
+    peptides <- lapply(as.list(page$peptide), function(blob) unserialize(memDecompress(blob, "gzip")))
+    if (!identical(vapply(origins, `[[`, "", "origin_id"), page$id) ||
+        !identical(vapply(origins, `[[`, "", "sample_peptide_id"), page$grp) ||
+        !identical(vapply(peptides, `[[`, "", "origin_id"), page$id) ||
+        any(page$ordinal < 1 | page$ordinal > store$emitted)) stop("Source record index mismatch")
+    seen <- seen + nrow(page)
+    visit(origins, peptides, page$ordinal)
+  }
+  if (is.null(group) && seen != store$count) stop("Source record inventory count mismatch")
+  invisible(seen)
+}
