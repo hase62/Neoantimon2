@@ -939,6 +939,43 @@ test_that("Source ingestion streams generated Origin and peptide records in lega
     "sink failed")
 })
 
+test_that("Source candidate staging retains all ordered Origin links", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = c("HLA-A*02:01", "HLA-B*07:02")))
+  expected <- ns$source_extension_construct(p)
+  expect_gt(length(expected$candidates), 0L)
+  origin_path <- tempfile(fileext = ".sqlite")
+  candidate_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(c(origin_path, candidate_path)), add = TRUE)
+  writer <- ns$source_record_writer(origin_path, list(record_batch = 2L, byte_batch = 1024))
+  on.exit(writer$close(), add = TRUE)
+  ns$source_extension_construct(p, .record_sink = writer$add)
+  store <- ns$source_record_open(writer$finish(), pending = origin_path)
+  staged <- ns$source_candidate_build(p, store, function(seq) expected$self_matches[[seq]], candidate_path)
+  expect_s3_class(staged, "neo_source_candidate_staging")
+  expect_identical(ns$source_candidate_materialize(staged), expected$candidates)
+  expect_equal(staged$links, sum(vapply(expected$candidates, function(x) length(x$origin_ids), 0L)))
+  pages <- list()
+  ns$source_candidate_with(staged, function(db) {
+    count <- ns$source_candidate_visit(db, function(rows, ordinals) {
+      for (i in seq_along(rows)) {
+        links <- character()
+        ns$source_candidate_visit_links(db, ordinals[[i]], rows[[i]]$n_origins,
+          function(ids) links <<- c(links, ids), batch = 1L)
+        rows[[i]]$origin_ids <- as.list(links)
+        pages[[length(pages) + 1L]] <<- rows[[i]]
+      }
+    }, batch = 1L)
+    expect_equal(count, staged$count)
+    expect_error(ns$source_candidate_visit_links(db, 1, 999, function(ids) NULL), "linkage")
+  })
+  expect_identical(pages, expected$candidates)
+  expect_error(ns$source_candidate_build(p, store, function(seq) NULL, candidate_path), "already exists")
+  cat("x", file = candidate_path, append = TRUE)
+  expect_error(ns$source_candidate_materialize(staged), "checksum")
+})
+
 test_that("large typed hypothesis arrays retain the legacy JSON layout", {
   ns <- asNamespace("Neoantimon2")
   build <- function(n, repeats) {
