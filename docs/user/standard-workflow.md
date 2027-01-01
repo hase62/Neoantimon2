@@ -509,9 +509,10 @@ pages. Before committing the runtime snapshot, validation visits indexed
 Origin pages and checks Candidate membership against each indexed peptide
 group. The snapshot writer emits those Origins in the existing JSON layout.
 Report recovery uses the same path when verified checkpoints can reconstruct
-a missing snapshot. Large CLI reports spool projected candidate, peptide and
-link rows to the report staging directory and write them in report order.
-This adds temporary disk I/O.
+a missing snapshot. Large CLI reports project candidate, peptide and link
+rows in batches. They retain column kinds and sort keys, then project the
+requested rows from resident input in report order. One-way producers such
+as the long prediction table still spool rows to the report staging directory.
 
 Run still reads the committed snapshot for downstream joins. Report and
 export keep complete Origin and linkage indexes, and prediction planning

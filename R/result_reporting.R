@@ -615,19 +615,21 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   }
   tables <- list()
   add_table <- function(name, frame) tables[[name]] <<- emit_table(name, frame)
-  add_row_table <- function(name, rows, required, project_row = identity) {
+  add_row_table <- function(name, rows, required, project_row = identity, resident = FALSE) {
     if (is.null(emit_rows)) add_table(name, report_frame(lapply(rows, project_row), required))
     else tables[[name]] <<- emit_rows(name, function(emit) {
       for (row in rows) emit(project_row(row))
-    }, required)
+    }, required, replay = if (resident) function(indices) lapply(rows[indices], project_row))
   }
   add_row_table("events", catalog$events, c("event_ref", "event_domain", "event_id", "sample_id"), event_row)
   add_row_table("event_summary", catalog$events, c("event_ref", "event_id", "n_pmhc_candidates"), event_summary)
-  add_row_table("event_best_by_channel", best, c("event_ref","event_id","scope_id","source","status","best_candidate_id"))
-  add_row_table("peptide_summary", peptide_keys, c("peptide_unit_id","sample_id","peptide_sequence"), peptide_row)
+  add_row_table("event_best_by_channel", best, c("event_ref","event_id","scope_id","source","status","best_candidate_id"),
+    resident = TRUE)
+  add_row_table("peptide_summary", peptide_keys, c("peptide_unit_id","sample_id","peptide_sequence"), peptide_row,
+    resident = TRUE)
   required_candidates <- c("candidate_id", "sample_id", "peptide_sequence", "mhc_key")
   if (is.null(emit_rows)) add_table("pmhc_candidates", report_frame(candidate_rows, required_candidates))
-  else add_row_table("pmhc_candidates", candidates, required_candidates, candidate_row)
+  else add_row_table("pmhc_candidates", candidates, required_candidates, candidate_row, resident = TRUE)
   required_predictions <- c("prediction_record_id", "candidate_id", "source", "analysis_id",
     "raw_score", "prediction_status")
   if (!stream_predictions) add_table("pmhc_predictions", report_frame(predictions, required_predictions))
@@ -641,11 +643,12 @@ report_construct <- function(graph, native, runs = list(), external = list(), ra
   required_origins <- c("origin_id", "sample_id", "peptide_sequence")
   if (is.null(emit_origins)) add_table("origins", report_frame(lapply(origins, origin_row), required_origins))
   else tables$origins <- emit_origins(origins, origin_row, required_origins)
-  add_row_table("candidate_origin_links", graph$links, c("candidate_id","origin_id","sample_id"))
-  add_row_table("origin_event_links", event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source"))
+  add_row_table("candidate_origin_links", graph$links, c("candidate_id","origin_id","sample_id"), resident = TRUE)
+  add_row_table("origin_event_links", event_links, c("origin_id","event_ref","event_domain","event_id","link_role","is_source"),
+    resident = TRUE)
   add_row_table("candidate_peptide_links", candidates, c("candidate_id","sample_id","peptide_unit_id"),
     function(c) list(candidate_id=c$candidate_id,sample_id=c$sample_id,
-      peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence)))
+      peptide_unit_id=report_peptide_ref(c$sample_id,c$peptide_sequence)), resident = TRUE)
   if (evidence_is_index(raw_evidence) && !is.null(emit_evidence)) {
     tables$molecular_event_evidence <- emit_evidence(raw_evidence)
   } else {
@@ -888,8 +891,8 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   emit_rows <- if (!return_tables &&
       max(length(graph$events), length(graph$origins), sum(vapply(runs, function(run)
         length(run$evidence) + length(run$snv_pairs), 0))) >= 10000L)
-    function(name, produce, required) report_measure("report_spooled_table",
-      report_spool_rows(produce, required, report_table_path(tmp, name, format), format),
+    function(name, produce, required, replay = NULL) report_measure("report_spooled_table",
+      report_spool_rows(produce, required, report_table_path(tmp, name, format), format, replay),
       list(table = name))
   out<-report_measure("report_construct", report_construct(graph,native,runs,external,
     if (is.null(raw)) somatic_read_sidecar(project, materialize = FALSE)$raw else raw,

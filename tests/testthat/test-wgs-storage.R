@@ -129,6 +129,12 @@ test_that("spooled wide reports retain column kinds, original tie order and cell
     b <- ns$report_spool_rows(function(emit) for (r in records) emit(r),
       required, right, format)
     expect_identical(a[setdiff(names(a), "file")], b[setdiff(names(b), "file")])
-    expect_identical(readBin(left, "raw", n = file.size(left)), readBin(right, "raw", n = file.size(right)))
+    expected_bytes <- readBin(left, "raw", n = file.size(left))
+    expect_identical(expected_bytes, readBin(right, "raw", n = file.size(right)))
+    replayed <- tempfile()
+    indexed <- ns$report_spool_rows(function(emit) for (r in records) emit(r),
+      required, replayed, format, replay = function(indices) records[indices])
+    expect_identical(a[setdiff(names(a), "file")], indexed[setdiff(names(indexed), "file")])
+    expect_identical(expected_bytes, readBin(replayed, "raw", n = file.size(replayed)))
   }
 })
