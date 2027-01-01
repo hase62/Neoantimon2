@@ -228,7 +228,17 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
   interval <- lapply(segments, somatic_cn_index)
   source_index <- somatic_index_sources(sources)
   expression <- somatic_expression_records(sources, peptide$origins, peptide$origin_visit)
-  relations <- new.env(hash = TRUE, parent = emptyenv())
+  relation_path <- tempfile("evidence-relations-", fileext = ".sqlite")
+  relations <- DBI::dbConnect(RSQLite::SQLite(), relation_path)
+  on.exit({
+    DBI::dbDisconnect(relations)
+    unlink(c(relation_path, paste0(relation_path, "-journal")))
+  }, add = TRUE)
+  DBI::dbExecute(relations, "PRAGMA cache_size=-8192")
+  DBI::dbExecute(relations, "PRAGMA synchronous=OFF")
+  DBI::dbExecute(relations, paste("CREATE TABLE event_relations (",
+    "event_id TEXT PRIMARY KEY, evidence_id TEXT NOT NULL,",
+    "source_event_role TEXT NOT NULL, sample_id TEXT NOT NULL) WITHOUT ROWID"))
   size <- budget$record_batch
   batch_events <- batch_rows <- vector("list", size)
   count <- 0L
@@ -236,8 +246,14 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
   flush <- function() {
     if (!count) return(invisible(NULL))
     used <- seq_len(count)
-    writer$append("event_evidence", batch_events[used], bytes)
+    saved_events <- batch_events[used]
+    writer$append("event_evidence", saved_events, bytes)
     writer$append("evidence_rows", do.call(c, batch_rows[used]), bytes)
+    DBI::dbWithTransaction(relations, DBI::dbAppendTable(relations, "event_relations", data.frame(
+      event_id = vapply(saved_events, `[[`, "", "event_id"),
+      evidence_id = vapply(saved_events, `[[`, "", "evidence_id"),
+      source_event_role = vapply(saved_events, `[[`, "", "source_event_role"),
+      sample_id = vapply(saved_events, `[[`, "", "sample_id"))))
     batch_events <<- batch_rows <<- vector("list", size)
     count <<- 0L
     bytes <<- 0
@@ -259,7 +275,6 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
     bytes <- bytes + weight
     batch_events[[count]] <- record
     batch_rows[[count]] <- metrics
-    relations[[record$event_id]] <- record[c("evidence_id", "source_event_role", "sample_id")]
   }
   flush()
   # Expression records follow all Event metric rows in the historical order.
@@ -279,7 +294,22 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
     expression_bytes <<- expression_bytes + weight
   })
   write_expression()
-  compose <- somatic_link_projector(peptide$origins, peptide$peptides, relations, expression, sources)
+  find_relations <- function(ids) {
+    values <- vector("list", length(ids))
+    names(values) <- ids
+    if (length(ids)) for (start in seq.int(1L, length(ids), by = 256L)) {
+      page <- ids[seq.int(start, min(start + 255L, length(ids)))]
+      marks <- paste(rep("?", length(page)), collapse = ",")
+      rows <- DBI::dbGetQuery(relations, paste0(
+        "SELECT event_id, evidence_id, source_event_role, sample_id FROM event_relations WHERE event_id IN (",
+        marks, ")"), params = as.list(page))
+      for (i in seq_len(nrow(rows))) values[[rows$event_id[[i]]]] <- list(
+        evidence_id = rows$evidence_id[[i]], source_event_role = rows$source_event_role[[i]],
+        sample_id = rows$sample_id[[i]])
+    }
+    values
+  }
+  compose <- somatic_link_projector(peptide$origins, peptide$peptides, find_relations, expression, sources)
   if (!is.function(peptide$candidates) && anyDuplicated(vapply(peptide$candidates, `[[`, "", "candidate_id")))
     stop("Duplicate candidate identity in evidence links")
   evidence_write_records(function(accept) {

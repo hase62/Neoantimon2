@@ -520,7 +520,8 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
       somatic_ids <- sort(unique(as.character(unlist(origin$source_event_ids))),method="radix")
       germline_ids <- sort(unique(as.character(unlist(origin$germline_context_ids))),method="radix")
       all_ids <- sort(unique(c(somatic_ids,germline_ids)),method="radix")
-      found <- stats::setNames(lapply(all_ids, function(id) event_index[[id]]), all_ids)
+      found <- if (is.function(event_index)) event_index(all_ids) else
+        stats::setNames(lapply(all_ids, function(id) event_index[[id]]), all_ids)
       if (any(lengths(found) == 0L)) stop("Origin source event evidence missing")
       if (any(vapply(found[somatic_ids],function(x)x$source_event_role!="somatic",TRUE)) ||
           any(vapply(found[germline_ids],function(x)x$source_event_role!="germline",TRUE)))
