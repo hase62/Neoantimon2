@@ -24,6 +24,26 @@ phase_read_checkpoint <- function(project) {
   phase_read_validated(project)
 }
 
+phase_read_indexed <- function(project, store) {
+  if (!checkpoint_reusable(project, "phase_resolution", phase_stage_fingerprints(project)))
+    stop("Phase checkpoint missing, changed or incomplete after prediction")
+  contract <- schema_contract()
+  definition <- contract$tables$events
+  if (!identical(unlist(definition$primary_key, use.names = FALSE), "event_id"))
+    stop("Unsupported Event identity for indexed Phase checkpoint")
+  fields <- vapply(definition$fields, `[[`, "", "name")
+  seen <- 0
+  run_progress_stage(project, "phase_validation", json_read_records(phase_stage_path(project),
+    project_records = function(field, rows) {
+      for (i in seq_along(rows))
+        validate_record(rows[[i]], definition, contract, paste0("events[", seen + i, "]"), fields)
+      store$append(rows)
+      seen <<- seen + length(rows)
+      NULL
+    }), detail = function(result) list(events = seen))
+  store
+}
+
 phase_stage_run <- function(project, input) {
   fp <- phase_stage_fingerprints(project)
   cp <- Filter(function(x) identical(x$step_id, "phase_resolution"),

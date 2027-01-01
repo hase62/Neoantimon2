@@ -220,8 +220,11 @@ evidence_materialize <- function(raw, fields = NULL) {
 # is indivisible. Keep only the compact relation keys for candidate linking.
 evidence_construct <- function(events, peptide, sources, run_id, writer, budget = wgs_memory_budget()) {
   somatic_validate_source_targets(sources, events)
-  ids <- vapply(events, `[[`, "", "event_id")
-  if (anyDuplicated(ids)) stop("Duplicate Event identity")
+  indexed_events <- inherits(events, "neo_export_event_store")
+  if (!indexed_events) {
+    ids <- vapply(events, `[[`, "", "event_id")
+    if (anyDuplicated(ids)) stop("Duplicate Event identity")
+  }
   cn_sources <- Filter(function(x) x$kind == "facets_cn", sources)
   segments <- stats::setNames(lapply(cn_sources, somatic_facets_segments),
     vapply(cn_sources, `[[`, "", "sample_id"))
@@ -258,7 +261,7 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
     count <<- 0L
     bytes <<- 0
   }
-  for (event in events) {
+  generate <- function(page) for (event in page) {
     record <- somatic_event_record(event, source_index, interval)
     metrics <- somatic_event_metric_rows(event, record)
     if (length(metrics) != 25L || anyDuplicated(vapply(metrics, `[[`, "", "evidence_id")) ||
@@ -271,11 +274,12 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
     }
     weight <- as.numeric(utils::object.size(record)) + as.numeric(utils::object.size(metrics))
     if (count == size || (count && bytes + weight > budget$byte_batch)) flush()
-    count <- count + 1L
-    bytes <- bytes + weight
-    batch_events[[count]] <- record
-    batch_rows[[count]] <- metrics
+    count <<- count + 1L
+    bytes <<- bytes + weight
+    batch_events[[count]] <<- record
+    batch_rows[[count]] <<- metrics
   }
+  if (indexed_events) events$visit_original(generate) else generate(events)
   flush()
   # Expression records follow all Event metric rows in the historical order.
   expression_batch <- list()

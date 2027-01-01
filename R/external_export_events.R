@@ -20,16 +20,17 @@ external_event_store <- function(report = FALSE) {
   DBI::dbExecute(db, "PRAGMA synchronous=OFF")
   definition <- if (report)
     paste(", ordinal INTEGER NOT NULL, report_ref TEXT NOT NULL, sample_id TEXT,",
-      "event_role TEXT NOT NULL, summary BLOB NOT NULL") else ""
+      "event_role TEXT NOT NULL, summary BLOB NOT NULL") else ", ordinal INTEGER NOT NULL"
   DBI::dbExecute(db, paste0("CREATE TABLE events (id TEXT PRIMARY KEY",
     definition, ", payload BLOB NOT NULL) WITHOUT ROWID"))
+  DBI::dbExecute(db, "CREATE UNIQUE INDEX events_by_ordinal ON events(ordinal)")
   required <- c("event_id", "sample_id")
   payload <- count <- maximum <- 0
   append <- function(rows) {
     blobs <- peptide_store_blobs(rows)
     page <- data.frame(id = vapply(rows, `[[`, "", "event_id"), payload = blobs)
+    page$ordinal <- count + seq_along(rows)
     if (report) {
-      page$ordinal <- count + seq_along(rows)
       page$report_ref <- vapply(page$id, function(id) report_event_ref("core", id), "")
       page$sample_id <- vapply(rows, function(row) report_scalar(row$sample_id), "")
       page$event_role <- vapply(rows, function(row) report_scalar(row$event_role, "unknown"), "")
@@ -56,6 +57,14 @@ external_event_store <- function(report = FALSE) {
         FALSE
       }, external_export_page_size(maximum))
     if (n != count) stop("Export Event inventory size mismatch")
+    invisible(NULL)
+  }
+  visit_original <- function(consume) {
+    n <- peptide_store_rows(db, "events", "ordinal", function(page) {
+      consume(peptide_store_decode(page$payload))
+      FALSE
+    }, external_export_page_size(maximum))
+    if (n != count) stop("Event inventory size mismatch")
     invisible(NULL)
   }
   visit_summary <- function(consume) {
@@ -87,7 +96,8 @@ external_event_store <- function(report = FALSE) {
       values$report_ref, values$sample_id, values$event_role), values$id)
   }
   ready <- TRUE
-  structure(list(append = append, fields = function() required, visit = visit, close = close,
+  structure(list(append = append, fields = function() required, visit = visit,
+    visit_original = visit_original, close = close,
     count = function() if (count <= .Machine$integer.max) as.integer(count) else count,
     lookup = lookup, visit_summary = visit_summary,
     charge = function() external_record_charge(payload, count),

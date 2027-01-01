@@ -34,6 +34,16 @@ test_that("Evidence parts preserve legacy identity, order, sources, links and re
   raw <- evidence_validate_index(index, root, outputs)
   expect_length(raw$parts$event_evidence, 2L)
   expect_identical(evidence_materialize(raw), old)
+  event_store <- external_event_store()
+  on.exit(event_store$close(), add = TRUE)
+  event_store$append(events)
+  stored_writer <- evidence_writer(root, "indexed-events-", function(...) NULL)
+  stored <- stored_writer$finish(evidence_construct(event_store, peptide, list(), "evidence-fixture",
+    stored_writer, budget = list(record_batch = 1L, byte_batch = 5000L)))
+  validate_evidence_generated(stored, event_store, peptide)
+  empty_source_old <- somatic_raw_construct(events, peptide, list(), "evidence-fixture")
+  expect_identical(evidence_materialize(evidence_validate_index(stored, root,
+    evidence_output_records(stored))), empty_source_old)
   paged <- peptide
   paged$candidates <- function(visit) for (candidate in peptide$candidates) visit(list(candidate))
   streamed <- evidence_writer(root, "paged-", function(...) NULL)

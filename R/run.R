@@ -34,6 +34,8 @@ prediction_inputs <- function(peptide, extension, long_read) {
 
 default_runtime_adapter <- function(project, stream_candidates = FALSE) {
   snapshot <- empty_runtime_snapshot(project)
+  phase_owner <- NULL
+  on.exit(if (!is.null(phase_owner)) phase_owner$close(), add = TRUE)
   if (longitudinal_aggregate(project)) return(snapshot)
   if (project$fixture_kind == "real") {
     reference <- run_reference_bundle(project)
@@ -129,8 +131,16 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
     run_progress_stage(project, "prediction",
       prediction_stage_run(project, prediction_input, prediction_events, retain = FALSE))
     rm(prediction_input, prediction_events)
-    if (separate_events) snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
-      phase_read_checkpoint(project))
+    if (separate_events) {
+      page_events <- indexed && stream_candidates && is.null(project$config$somatic_evidence) &&
+        !length(somatic_source_files(project))
+      if (page_events) {
+        phase_owner <- external_event_store()
+        snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
+          phase_read_indexed(project, phase_owner))
+      } else snapshot$events <- run_progress_stage(project, "prediction_phase_checkpoint_reload",
+        phase_read_checkpoint(project))
+    }
     if (indexed) peptide$candidates <- peptide_candidate_pages(core_peptide)
     somatic <- run_progress_stage(project, "postprediction_source_evidence",
       somatic_stage_run(project, snapshot$events, peptide))
@@ -145,6 +155,7 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
     snapshot$run_manifest <- read_manifest(project$path)$run_manifest
     snapshot$peptide_origins <- if (indexed) core_peptide else peptide$origins
     snapshot$neoantigen_results <- if (is.function(peptide$candidates)) core_peptide else peptide$candidates
+    phase_owner <- NULL
   }
   else if (length(project$inputs)) stop("Fixture inputs require an injected internal adapter", call. = FALSE)
   snapshot
@@ -172,15 +183,22 @@ runtime_output_record <- function(project) {
 }
 
 write_runtime_snapshot <- function(project, value) {
-  store <- value$peptide_origins
+  event_store <- value$events
   fragments <- NULL
+  if (inherits(event_store, "neo_export_event_store")) {
+    value$events <- list()
+    if (event_store$count() > 0)
+      fragments$events <- function(emit, encode, leaf_bytes)
+        json_write_array_batches(event_store$visit_original, emit, encode, leaf_bytes)
+  }
+  store <- value$peptide_origins
   if (inherits(store, "neo_peptide_store")) {
     value$peptide_origins <- list()
     if (store$index$counts[["origins"]] > 0) {
-      fragments <- list(peptide_origins = function(emit, encode, leaf_bytes) {
+      fragments$peptide_origins <- function(emit, encode, leaf_bytes) {
         json_write_array_batches(function(accept) with_peptide_store(store, function(db)
           peptide_store_origins(store, db, accept)), emit, encode, leaf_bytes)
-      })
+      }
     }
   }
   candidates <- value$neoantigen_results
@@ -447,6 +465,10 @@ run_locked_pipeline <- function(project, adapter, finish, export = TRUE, indexed
         if (!length(cp)) checkpoint_update(project, "pipeline", fingerprints = fp)
         checkpoint_update(project, "pipeline", "RUNNING", fp)
         snapshot <- adapter(project)
+        if (inherits(snapshot$events, "neo_export_event_store")) {
+          close_events <- snapshot$events$close
+          on.exit(close_events(), add = TRUE)
+        }
         if (!is.list(snapshot) || !identical(sort(names(snapshot)),
           sort(c("run_manifest", "events", "peptide_origins", "neoantigen_results",
                  "multisample_summary"))))

@@ -203,11 +203,21 @@ evidence_commit_index <- function(project, path, raw) {
 }
 
 validate_evidence_generated <- function(raw, events, peptide) {
-  if (!identical(evidence_keys(raw, "event_evidence", "event_id"), vapply(events, `[[`, "", "event_id")) ||
-      !identical(evidence_keys(raw, "event_evidence", "sample_id"), vapply(events, `[[`, "", "sample_id")) ||
+  event_ids <- evidence_keys(raw, "event_evidence", "event_id")
+  samples <- evidence_keys(raw, "event_evidence", "sample_id")
+  observed <- 0
+  check_events <- function(page) {
+    indices <- observed + seq_along(page)
+    if (!identical(event_ids[indices], vapply(page, `[[`, "", "event_id")) ||
+        !identical(samples[indices], vapply(page, `[[`, "", "sample_id")))
+      stop("Source evidence count, ID or sample mismatch")
+    observed <<- observed + length(page)
+  }
+  if (inherits(events, "neo_export_event_store")) events$visit_original(check_events) else check_events(events)
+  if (observed != length(event_ids) || length(samples) != observed ||
       anyDuplicated(evidence_keys(raw, "event_evidence", "evidence_id")) ||
       sum(vapply(raw$parts$evidence_rows, `[[`, 0L, "rows")) !=
-        25 * length(events) + 2 * length(raw$expression_evidence))
+        25 * observed + 2 * length(raw$expression_evidence))
     stop("Source evidence count, ID or sample mismatch")
   parts <- raw$parts$candidate_links
   part <- 1L

@@ -334,3 +334,17 @@ test_that("indexed Event validation retains snapshot identity and linkage checks
   indexed$events <- bad
   expect_error(n$validate_snapshot(indexed, n$runtime_contract(indexed)), "Invalid event_id")
 })
+
+test_that("indexed runtime Event serialization preserves input order", {
+  n <- asNamespace("Neoantimon2")
+  p <- n$run_runtime(t004_project(), adapter = t004_adapter())
+  snapshot <- n$read_runtime_snapshot(p)
+  event_store <- n$external_event_store()
+  on.exit(event_store$close())
+  event_store$append(snapshot$events)
+  snapshot$events <- event_store
+  n$write_runtime_snapshot(p, snapshot)
+  actual <- n$json_read_records(n$runtime_snapshot_path(p),
+    c("events", "peptide_origins", "neoantigen_results", "multisample_summary"))
+  expect_identical(actual$events, n$external_plain(t004_adapter()(p)$events))
+})
