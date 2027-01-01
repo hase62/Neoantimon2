@@ -35,18 +35,68 @@ verify_peptide <- function(i) {
   ns$verify_checkpoint_outputs(cp[[1L]], paths[[i]])
   cp[[1L]]$output_records
 }
+partition_peptide <- function(i, relative, directory) {
+  records <- verify_peptide(i)
+  path <- paste0("intermediate/", relative)
+  store <- ns$peptide_open_artifact(paths[[i]], path, records)
+  sqlite <- inherits(store, "neo_peptide_store")
+  fields <- if (sqlite) store$index$order else if (!is.null(store$fields))
+    names(store$fields) else names(store$legacy)
+  spec <- lapply(seq_along(fields), function(j) {
+    name <- fields[[j]]
+    size <- if (sqlite && name %in% names(store$index$counts)) store$index$counts[[name]] else NULL
+    output <- function(value, k)
+      saveRDS(value, file.path(directory, sprintf("%05d-%06d.rds", j, k)), version = 3L)
+    visit <- NULL
+    if (length(size)) {
+      visit <- function(consume) ns$peptide_store_visit(store, name, consume)
+    } else if (!is.null(store$fields) && isTRUE(store$fields[[name]]$split)) {
+      field <- store$fields[[name]]
+      size <- field$length
+      visit <- function(consume) for (p in field$parts) consume(store$read_part(p))
+    }
+    if (is.null(visit)) {
+      value <- if (sqlite) store$index$metadata[[name]] else if (!is.null(store$fields))
+        store$read_part(store$fields[[name]]$parts[[1L]]) else store$legacy[[name]]
+      if (is.list(value) && length(value) > 1024L &&
+          (is.null(attributes(value)) || identical(names(attributes(value)), "names"))) {
+        size <- length(value)
+        visit <- function(consume) consume(value)
+      } else {
+        output(value, 1L)
+        return(list(length = length(value), parts = 1L))
+      }
+    }
+    buffer <- if (name == "self_matches") stats::setNames(list(), character()) else list()
+    ordinal <- 0L
+    observed <- 0
+    visit(function(rows) {
+      observed <<- observed + length(rows)
+      buffer <<- c(buffer, rows)
+      while (length(buffer) >= 1024L) {
+        ordinal <<- ordinal + 1L
+        output(buffer[seq_len(1024L)], ordinal)
+        buffer <<- buffer[-seq_len(1024L)]
+      }
+      FALSE
+    })
+    if (length(buffer) || !ordinal) {
+      ordinal <- ordinal + 1L
+      output(buffer, ordinal)
+    }
+    if (observed != size) stop("Peptide part count mismatch: ", name)
+    list(length = as.double(size), parts = ordinal)
+  })
+  # Use one count type across RDS and SQLite.
+  spec <- lapply(spec, function(x) { x$length <- as.double(x$length); x })
+  list(whole = FALSE, length = length(fields), attributes = list(names = fields), fields = spec)
+}
+
 partition <- function(i, relative, directory) {
   dir.create(directory)
-  if (relative == "peptide_candidates.rds") {
-    records <- verify_peptide(i)
-    path <- paste0("intermediate/", relative)
-    index <- readRDS(file.path(paths[[i]], path))
-    sharded <- inherits(index, "neo_peptide_parts_v1")
-    fields <- if (sharded) vapply(index$fields, `[[`, "", "name") else names(index)
-    get <- if (sharded) function(field) ns$peptide_read_artifact(paths[[i]], path, records, field)[[1L]]
-      else function(field) index[[field]]
-    attrs <- list(names = fields)
-  } else {
+  if (relative == "peptide_candidates.rds") return(partition_peptide(i, relative, directory))
+  {
+
     index <- readRDS(file.path(paths[[i]], "intermediate", relative))
     fields <- names(index)
     if (!is.list(index) || anyDuplicated(fields) ||

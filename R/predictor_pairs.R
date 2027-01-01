@@ -19,18 +19,17 @@ predictor_somatic_snv_ids <- function(events) {
 snv_pair_plan <- function(candidates, origins, events, task) {
   class <- if (startsWith(task, "mhc2_")) "II" else "I"
   candidates <- Filter(function(c) c$hla_class == class, candidates)
-  by_origin <- external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
+  by_origin <- if (!is.function(origins)) external_value_index(vapply(origins, `[[`, "", "origin_id"), origins)
   snv_ids <- if (is.character(events)) events else predictor_somatic_snv_ids(events)
   is_snv <- external_value_index(snv_ids, rep(list(TRUE), length(snv_ids)))
   query_templates <- new.env(hash = TRUE, parent = emptyenv())
   pairs <- list()
-  for (candidate in candidates) for (oid in unlist(candidate$origin_ids)) {
-    origin <- by_origin[[oid]]
+  append_pair <- function(candidate, oid, origin) {
     ids <- unlist(origin$phase_causal_event_ids)
     if (!length(ids)) ids <- unlist(origin$source_event_ids)
-    if (!length(ids)) next
+    if (!length(ids)) return(invisible(NULL))
     snvs <- ids[vapply(ids, function(id) isTRUE(is_snv[[id]]), TRUE)]
-    if (!length(snvs)) next
+    if (!length(snvs)) return(invisible(NULL))
     wt <- origin$wt_peptide_sequence
     mutant <- candidate$ligand_sequence
     no_call <- isTRUE(origin$wt_comparison_status %in% c("GERMLINE_CALLABILITY_GAP", "GERMLINE_ALLELE_UNRESOLVED"))
@@ -47,7 +46,7 @@ snv_pair_plan <- function(candidates, origins, events, task) {
       if (is.null(query_templates[[query_id]]))
         query_templates[[query_id]] <- predictor_comparison_query(candidate, wt, query_id, character())
     }
-    pairs[[length(pairs) + 1L]] <- list(candidate_id = candidate$candidate_id,
+    pairs[[length(pairs) + 1L]] <<- list(candidate_id = candidate$candidate_id,
       origin_id = oid, sample_id = candidate$sample_id, mhc_key = candidate$mhc_key,
       somatic_event_ids = as.list(ids), mutant_sequence = mutant,
       wild_type_sequence = wt, wild_type_query_id = query_id,
@@ -56,6 +55,17 @@ snv_pair_plan <- function(candidates, origins, events, task) {
       wild_type_source = origin$normal_sequence_ref,
       germline_context_ids = origin$germline_context_ids,
       wild_type_mapping = origin$wt_comparison_status, reason = reason)
+  }
+  for (candidate in candidates) {
+    ids <- unlist(candidate$origin_ids, use.names = FALSE)
+    if (!length(ids)) next
+    if (is.function(origins)) {
+      for (first in seq.int(1L, length(ids), by = 256L)) {
+        part <- ids[seq.int(first, min(first + 255L, length(ids)))]
+        found <- origins(part)
+        for (oid in part) append_pair(candidate, oid, found[[oid]])
+      }
+    } else for (oid in ids) append_pair(candidate, oid, by_origin[[oid]])
   }
   valid <- Filter(function(pair) !is.null(pair$wild_type_query_id), pairs)
   query_ids <- vapply(valid, `[[`, "", "wild_type_query_id")

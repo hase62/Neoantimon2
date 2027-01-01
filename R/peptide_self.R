@@ -50,6 +50,7 @@ peptide_self_search <- function(sequences, path = NULL, reference_identity = NUL
   checksum <- if (available && length(sequences)) progress("self_reference_checksum",
     digest::digest(file = path, algo = "sha256", serialize = FALSE)) else NULL
   comparator <- "BOUND_REFERENCE_PROTEOME_ALL_ISOFORMS"
+  if (is.function(prior)) prior <- prior(sequences)
   overlap <- intersect(sequences, names(prior))
   reusable <- overlap[vapply(prior[overlap], function(x)
     identical(x$reference_checksum, checksum) && identical(x$reference_identity, reference_identity) &&

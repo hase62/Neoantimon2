@@ -227,7 +227,7 @@ evidence_construct <- function(events, peptide, sources, run_id, writer, budget 
     vapply(cn_sources, `[[`, "", "sample_id"))
   interval <- lapply(segments, somatic_cn_index)
   source_index <- somatic_index_sources(sources)
-  expression <- somatic_expression_records(sources, peptide$origins)
+  expression <- somatic_expression_records(sources, peptide$origins, peptide$origin_visit)
   relations <- new.env(hash = TRUE, parent = emptyenv())
   size <- budget$record_batch
   batch_events <- batch_rows <- vector("list", size)

@@ -10,6 +10,9 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 [ -z "$(git -C "$root" status --porcelain)" ] || exit 64
 mode=$1
 output=$2
+profile=${NEO_WGS_FIXTURE:-legacy-both}
+case "$profile" in legacy-both|class-i) ;; *) exit 64 ;; esac
+[ "$mode" != control ] || [ "$profile" = legacy-both ] || exit 64
 case "$output" in /*) ;; *) exit 64 ;; esac
 case "$output/" in "$root/"*) exit 64 ;; esac
 case "$mode" in
@@ -28,6 +31,7 @@ export NEO_WORKFLOW_R_LIB="$output/library-$NEO_FIXED_HEAD"
 export NEO_WGS_MEMORY_MIB=$((limit * 3 / 4))
 unset NEO_PREDICTION_BATCH_QUERIES
 git -C "$root" rev-parse HEAD > "$output/core.sha"
+printf '%s\n' "$profile" > "$output/fixture-profile"
 if [ "$mode" = control ]; then
     python3 - "$limit" > "$output/limits.json" <<'PY'
 import json
@@ -52,6 +56,7 @@ printf '%s\n' "$NEO_FIXED_HEAD" > "$NEO_WORKFLOW_R_LIB/Neoantimon2/setup/workflo
 Rscript --vanilla -e 'cat(R.version.string, "\n"); print(sessionInfo())' > "$output/r-environment.log"
 set --
 if [ "$mode" = control ]; then set -- --class-ii; fi
+if [ "$profile" = class-i ]; then set -- --class-i-only; fi
 python3 "$scripts/generate_source_phase_workflow.py" "$root" "$output/fixture" \
     --loci "$loci" --seed 291201 --isoforms 3 --phase-block-size 8 --normal-b-phase-block-size 7 \
     --germline-per-locus "$germline" --fusions "$fusions" --indel-every 29 --wt-control-every 8 --sequence-templates "$templates" "$@"

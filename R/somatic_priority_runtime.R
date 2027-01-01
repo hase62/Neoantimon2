@@ -60,9 +60,10 @@ somatic_priority_summary <- function(project,events,peptide,rows,runs) {
   eligibility <- c("eligible","ineligible","not_evaluated")
   eligible_counts <- stats::setNames(as.list(vapply(eligibility,function(g)
     sum(vapply(rows,function(r) identical(r$technical_eligibility,g),TRUE)),0L)),eligibility)
+  origin_count <- if (is.null(peptide$origin_count)) length(peptide$origins) else peptide$origin_count
   list(run_id=project$run_id,analysis_id=project$analysis_id,
     samples=as.list(sort(unique(vapply(project$samples,`[[`,"","sample_id")),method="radix")),
-    events=length(events),peptide_origins=length(peptide$origins),
+    events=length(events),peptide_origins=origin_count,
     candidates=length(rows),grade_counts=counts,eligibility_counts=eligible_counts,
     not_graded_reasons=as.list(sort(unique(as.character(unlist(lapply(Filter(function(r)
       r$final_grade=="NOT_GRADED",rows),`[[`,"grade_reason_codes")))),method="radix")),
@@ -127,7 +128,7 @@ somatic_priority_materialize <- function(project,events,peptide,somatic,runs,row
   }
   report <- c("# Somatic candidate results", "",
     paste0("Run: `",project$run_id,"`; analysis: `",project$analysis_id,"`."),"",
-    paste0("Events: ",length(events),"; peptide origins: ",length(peptide$origins),
+    paste0("Events: ",length(events),"; peptide origins: ",summary$peptide_origins,
       "; candidates: ",length(rows),"."),"",
     paste0("Grades: ",paste(paste(names(summary$grade_counts),
       unlist(summary$grade_counts),sep="="),collapse=", "),"."),"",

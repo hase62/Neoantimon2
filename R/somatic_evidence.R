@@ -316,7 +316,7 @@ somatic_loh <- function(event,row,source,cn) {
     provenance=cn$provenance)
 }
 
-somatic_expression_records <- function(sources,origins=list()) {
+somatic_expression_records <- function(sources,origins=list(), origin_visit = NULL) {
   out <- list()
   for (source in Filter(function(x) x$kind=="expression",sources)) {
     for (row in source$rows) {
@@ -345,17 +345,23 @@ somatic_expression_records <- function(sources,origins=list()) {
   }
   keys <- vapply(out,function(x) paste(x$sample_id,x$transcript_id,x$gene_id,sep="\037"),"")
   if (anyDuplicated(keys)) stop("Duplicate expression transcript/gene row")
-  for (origin in origins) {
+  add_origin <- function(origin) {
     gene_tpm <- somatic_number(origin$gene_tpm,"origin gene_tpm",minimum=0)
     transcript_tpm <- somatic_number(origin$transcript_tpm,"origin transcript_tpm",minimum=0)
-    if (is.null(gene_tpm) && is.null(transcript_tpm)) next
+    if (is.null(gene_tpm) && is.null(transcript_tpm)) return(invisible(NULL))
     record <- list(sample_id=origin$sample_id,transcript_id=origin$transcript_id,
       gene_id=NULL,gene_tpm=gene_tpm,transcript_tpm=transcript_tpm,
       status="available",provenance=list(source="frozen_peptide_origin",
         origin_id=origin$origin_id))
     record$evidence_id <- paste0("expression-evidence:",infra_hash(record))
-    out[[length(out)+1L]] <- record
+    out[[length(out)+1L]] <<- record
   }
+  if (is.null(origin_visit)) {
+    for (origin in origins) add_origin(origin)
+  } else origin_visit(function(batch) {
+    for (origin in batch) add_origin(origin)
+    FALSE
+  })
   if (length(out)) out <- out[!duplicated(vapply(out,`[[`,"","evidence_id"))]
   out
 }
@@ -482,8 +488,11 @@ somatic_event_record <- function(event,sources,segments_by_sample) {
 }
 
 somatic_link_projector <- function(origins,peptides,event_index,expression,sources) {
-  origin_index <- external_value_index(vapply(origins,`[[`,"","origin_id"), origins)
-  peptide_index <- external_value_index(vapply(peptides,`[[`,"","peptide_id"), peptides)
+  indexed <- is.function(origins) && is.function(peptides)
+  if (!indexed) {
+    origin_index <- external_value_index(vapply(origins,`[[`,"","origin_id"), origins)
+    peptide_index <- external_value_index(vapply(peptides,`[[`,"","peptide_id"), peptides)
+  }
   expression_samples <- vapply(Filter(function(x) x$kind == "expression", sources), `[[`, "", "sample_id")
   expression_key <- function(sample, transcript) paste(sample, transcript, sep = "\037")
   by_transcript <- Filter(function(x) !is.null(x$transcript_id), expression)
@@ -500,7 +509,7 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
       sample_paths[[sample]] <- cached
     }
     has_expression_source <- sample %in% expression_samples
-    paths <- lapply(unlist(candidate$origin_ids),function(id) {
+    make_path <- function(id, origin_index, peptide_index) {
       if (!is.null(cached[[id]])) return(cached[[id]])
       origin <- origin_index[[id]]
       if (is.null(origin)) stop("Candidate origin missing from frozen peptide artifact")
@@ -518,8 +527,9 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
       path <- list(origin_id=id,peptide_id=origin$sample_peptide_id,
         phase_condition=peptide$provenance$phase_condition,
         peptide_phase=peptide$provenance$peptide_phase,
-        reconstruction_ids=as.list(sort(unique(vapply(peptide$provenance_occurrences,
-          `[[`,"","reconstruction_id")),method="radix")),
+        reconstruction_ids=if (indexed) peptide$reconstruction_ids else
+          as.list(sort(unique(vapply(peptide$provenance_occurrences,
+            `[[`,"","reconstruction_id")),method="radix")),
         translation_id=origin$sequence_context_id,
         somatic_event_ids=as.list(somatic_ids),germline_event_ids=as.list(germline_ids),
         event_evidence_ids=as.list(vapply(found,`[[`,"","evidence_id")),
@@ -539,7 +549,18 @@ somatic_link_projector <- function(origins,peptides,event_index,expression,sourc
         remaining <<- remaining - bytes
       }
       path
-    })
+    }
+    ids <- unlist(candidate$origin_ids)
+    paths <- if (indexed) {
+      batches <- lapply(seq_len(ceiling(length(ids) / 128)), function(batch) {
+        first <- (batch - 1L) * 128L + 1L
+        part <- ids[seq.int(first, min(first + 127L, length(ids)))]
+        local_origins <- origins(part)
+        local_peptides <- peptides(part)
+        lapply(part, make_path, origin_index = local_origins, peptide_index = local_peptides)
+      })
+      if (length(batches)) unlist(batches, recursive = FALSE) else list()
+    } else lapply(ids, make_path, origin_index = origin_index, peptide_index = peptide_index)
     list(candidate_id=candidate$candidate_id,sample_id=candidate$sample_id,
       origin_paths=paths)
     })

@@ -491,13 +491,28 @@ result, or one large record can have a substantial transient peak.
 The CLI reads the enforced Linux cgroup memory limit when present and
 accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
 controls record batches in large peptide checkpoints and standard report
-writing. New Peptide annotation parts also split by estimated in-memory
-bytes within each record batch. With neither, the planning default is 8192 MiB. Request memory
-separately from the scheduler or container runtime. The planning value
-is recorded in progress logs and the peptide index and is a batching
-hint. It does not set a process or job memory limit. Candidate and
-Origin selection are independent of the planning cap.
+writing. Peptide generation uses an indexed SQLite checkpoint when the input has at
+least 1,024 translation contexts or one translated protein exceeds 4,096
+residues. Smaller new runs keep the existing output format. Set
+`NEO_PEPTIDE_STORAGE=sqlite` to exercise the indexed format on smaller
+inputs or `NEO_PEPTIDE_STORAGE=legacy` for an independent comparison in a
+new output directory. Both settings reuse a scientifically matching,
+validated Peptide checkpoint if one is already present.
 
+The indexed format saves ordered batches of Origins, all provenance
+occurrences, statuses, distinct exact-self results and Candidate requests.
+DBI and RSQLite are installed by the workflow bootstrap. The reader
+continues to support monolithic and version 1 partitioned Peptide RDS.
+Source exact-self lookup, WT planning and input Evidence look up linked
+Origins or sequences by ID, and the export writer can visit annotation
+pages. Some operations still expand all Candidates, all WT plans or all
+runtime Origins. The full R result object also requires memory for the
+returned records.
+
+With neither detected nor specified memory, the planning default is
+8192 MiB. Set memory limits in the scheduler or container runtime.
+The planning budget controls batches and is independent of Candidate and
+Origin selection.
 Use enough local or shared scratch for the complete original project, a
 fresh output directory, and atomic report/export staging. A scientific
 checkpoint comparison of different RDS layouts uses temporary typed

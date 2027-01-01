@@ -13,10 +13,16 @@ import time
 
 
 def cgroup_location():
-    group = next(line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
-                 if line.startswith("0::"))
+    group = proc_cgroup("self")
+    if group is None:
+        raise ValueError("No unified cgroup v2 membership in /proc/self/cgroup")
+    if not group.startswith("/") or ".." in Path(group).parts:
+        raise ValueError("Invalid unified cgroup v2 membership")
     root = Path("/sys/fs/cgroup")
-    return root / group.lstrip("/") if (root / group.lstrip("/") / "memory.current").is_file() else root
+    path = root / group.lstrip("/")
+    if not (path / "memory.current").is_file():
+        raise ValueError("Job cgroup v2 memory controller is not visible")
+    return path
 
 
 def cgroup_values(root, optional=False):

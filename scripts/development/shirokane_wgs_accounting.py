@@ -65,7 +65,7 @@ def inspect_job(root_pid, mode):
         limits["strict_refusal"] = None
     except (ValueError, OSError, KeyError, StopIteration) as error:
         limits["cgroup"] = None
-        limits["strict_refusal"] = str(error)
+        limits["strict_refusal"] = str(error).strip() or type(error).__name__
     return limits
 
 
@@ -100,8 +100,9 @@ def main():
     except (ValueError, OSError) as error:
         parser.exit(2, f"AGE precheck refused: {error}\n")
     print(json.dumps(result, indent=2))
-    if args.mode == "full" and result["strict_refusal"]:
-        parser.exit(2, f"Strict 32 GiB precheck refused: {result['strict_refusal']}\n")
+    if args.mode == "full" and (not result.get("cgroup") or result.get("strict_refusal") is not None):
+        reason = result.get("strict_refusal") or "positive dedicated cgroup v2 evidence is missing"
+        parser.exit(2, f"Strict 32 GiB precheck refused: {reason}\n")
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ peptide_correspondence <- function(normal, map, intervals, start, end,
       if (identical(span, mutant_sequence)) "IDENTICAL" else "DIFFERENT")
 }
 
-peptide_enumerate <- function(context, policy = peptide_policy(), events = list()) {
+peptide_enumerate <- function(context, policy = peptide_policy(), events = list(), emit = NULL) {
   t <- context$translation
   provenance <- peptide_translation_provenance(context)
   phase_window <- peptide_phase_window_context(context, events)
@@ -110,50 +110,62 @@ peptide_enumerate <- function(context, policy = peptide_policy(), events = list(
   lengths_i <- peptide_class_lengths(policy, "I")
   lengths_ii <- peptide_class_lengths(policy, "II")
   lengths <- sort(unique(c(lengths_i, lengths_ii)), method = "radix")
-  peptides <- list(); n <- nchar(mutant)
+  peptides <- list(); n <- nchar(mutant); produced <- FALSE
   protein_checksum <- peptide_digest(mutant)
   for (len in lengths) {
     if (len > n) next
-    starts <- sort(unique(unlist(lapply(intervals, function(x) {
+    spans <- lapply(intervals, function(x) {
       lo <- max(1L, x$mutant_aa_start - len + 1L)
       hi <- min(n - len + 1L, if (x$mutant_aa_end < x$mutant_aa_start)
         x$mutant_aa_start - 1L else x$mutant_aa_end)
-      if (lo > hi) integer() else seq.int(lo, hi)
-    }))), method = "radix")
-    for (start in starts) {
-      end <- start + len - 1L
-      hits <- peptide_hits(intervals, start, end)
-      if (!length(hits)) next
-      sequence <- substring(mutant, start, end)
-      peptide_sequence_validate(sequence)
-      if (grepl("U", sequence, fixed = TRUE) && !length(t$translation_exception_ids))
-        stop("T009 Sec translation provenance missing")
-      changed <- unique(unlist(lapply(intervals[hits], function(x) {
-        a <- max(start, x$mutant_aa_start); b <- min(end, x$mutant_aa_end)
-        if (a > b) integer() else seq.int(a, b)
-      })))
-      junctions <- vapply(Filter(function(x) x$mutant_aa_start > x$mutant_aa_end,
-        intervals[hits]), `[[`, 0L, "mutant_aa_start")
-      peptide <- list(peptide_sequence = sequence, peptide_start_aa = as.integer(start),
-        peptide_end_aa = as.integer(end), peptide_length = as.integer(len),
-        classes = as.list(c(if (len %in% lengths_i) "I", if (len %in% lengths_ii) "II")),
-        mutant_reference_status = "MUTANT", protein_checksum = protein_checksum,
-        difference_interval_indices = as.list(as.integer(hits)),
-        altered_intervals = intervals[hits], altered_positions = as.list(as.integer(changed)),
-        junction_positions = as.list(as.integer(junctions)),
-        overlaps_altered_sequence = length(changed) > 0L,
-        overlaps_altered_junction = length(junctions) > 0L,
-        altered_at_n_terminus = start %in% changed,
-        altered_at_c_terminus = end %in% changed,
-        altered_internal = any(changed > start & changed < end),
-        normal_correspondence = peptide_correspondence(normal, map, intervals,
-          start, end, t$frame_effect, sequence, t$frameshift_start_aa),
-        reference_correspondence = peptide_correspondence(t$reference_protein,
-          reference_map, t$reference_tumor_difference_intervals, start, end,
-          t$frame_effect, sequence, t$frameshift_start_aa), provenance = provenance)
-      peptide$provenance$peptide_phase <- peptide_phase_window(phase_window, peptide)
-      peptides[[length(peptides) + 1L]] <- peptide
+      if (lo <= hi) c(lo, hi)
+    })
+    spans <- Filter(length, spans)
+    if (!length(spans)) next
+    spans <- spans[order(vapply(spans, `[[`, 0, 1L), method = "radix")]
+    # Traverse the ordered union without allocating a vector per affected
+    # position. seq.int keeps each continuous window range compact.
+    last <- 0L
+    for (span in spans) {
+      low <- max(span[[1L]], last + 1L)
+      if (low > span[[2L]]) next
+      last <- span[[2L]]
+      for (start in seq.int(low, last)) {
+        end <- start + len - 1L
+        hits <- peptide_hits(intervals, start, end)
+        if (!length(hits)) next
+        sequence <- substring(mutant, start, end)
+        peptide_sequence_validate(sequence)
+        if (grepl("U", sequence, fixed = TRUE) && !length(t$translation_exception_ids))
+          stop("T009 Sec translation provenance missing")
+        changed <- unique(unlist(lapply(intervals[hits], function(x) {
+          a <- max(start, x$mutant_aa_start); b <- min(end, x$mutant_aa_end)
+          if (a > b) integer() else seq.int(a, b)
+        })))
+        junctions <- vapply(Filter(function(x) x$mutant_aa_start > x$mutant_aa_end,
+          intervals[hits]), `[[`, 0L, "mutant_aa_start")
+        peptide <- list(peptide_sequence = sequence, peptide_start_aa = as.integer(start),
+          peptide_end_aa = as.integer(end), peptide_length = as.integer(len),
+          classes = as.list(c(if (len %in% lengths_i) "I", if (len %in% lengths_ii) "II")),
+          mutant_reference_status = "MUTANT", protein_checksum = protein_checksum,
+          difference_interval_indices = as.list(as.integer(hits)),
+          altered_intervals = intervals[hits], altered_positions = as.list(as.integer(changed)),
+          junction_positions = as.list(as.integer(junctions)),
+          overlaps_altered_sequence = length(changed) > 0L,
+          overlaps_altered_junction = length(junctions) > 0L,
+          altered_at_n_terminus = start %in% changed,
+          altered_at_c_terminus = end %in% changed,
+          altered_internal = any(changed > start & changed < end),
+          normal_correspondence = peptide_correspondence(normal, map, intervals,
+            start, end, t$frame_effect, sequence, t$frameshift_start_aa),
+          reference_correspondence = peptide_correspondence(t$reference_protein,
+            reference_map, t$reference_tumor_difference_intervals, start, end,
+            t$frame_effect, sequence, t$frameshift_start_aa), provenance = provenance)
+        peptide$provenance$peptide_phase <- peptide_phase_window(phase_window, peptide)
+        if (is.null(emit)) peptides[[length(peptides) + 1L]] <- peptide else emit(peptide)
+        produced <- TRUE
+      }
     }
   }
-  answer(if (length(peptides)) "GENERATED" else "NO_ALTERED_LIGAND", peptides)
+  answer(if (produced) "GENERATED" else "NO_ALTERED_LIGAND", peptides)
 }

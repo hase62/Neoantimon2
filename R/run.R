@@ -39,7 +39,7 @@ default_runtime_adapter <- function(project) {
     })
     # Scope each input to its last scientific consumer. Staged records remain
     # recoverable even as translation and reconstruction are released.
-    peptide <- local({
+    core_peptide <- local({
       translated <- local({
         contexts <- run_progress_stage(project, "reconstruction",
           reconstruction_stage_run(project, snapshot$events, reference()),
@@ -48,31 +48,61 @@ default_runtime_adapter <- function(project) {
           translation_stage_run(project, snapshot$events, contexts, reference()),
           detail = function(x) list(translations = length(x)))
       })
-      full <- run_progress_stage(project, "peptide", peptide_stage_run(project, translated, snapshot$events),
-        detail = function(x) list(candidates = length(x$candidates), origins = length(x$origins)))
-      # Source needs the exact-self cache, Evidence only the linked peptide
-      # provenance. Keep both projections and let translation and the rest of
-      # the verified peptide artifact leave scope before Source construction.
-      list(schema_version = full$schema_version, candidates = full$candidates,
-        origins = full$origins, self_matches = full$self_matches,
-        peptides = lapply(full$peptides, function(p)
-          p[c("peptide_id", "provenance", "provenance_occurrences")]))
+      full <- run_progress_stage(project, "peptide",
+        peptide_stage_run(project, translated, snapshot$events, retain = FALSE),
+        detail = function(x) if (inherits(x, "neo_peptide_store"))
+          as.list(x$index$counts[c("candidates", "origins")]) else
+          list(candidates = length(x$candidates), origins = length(x$origins)))
+      if (inherits(full, "neo_peptide_store")) full else {
+        # Retain the two projections needed by Source and Evidence for old artifacts.
+        list(schema_version = full$schema_version, candidates = full$candidates,
+          origins = full$origins, self_matches = full$self_matches,
+          peptides = lapply(full$peptides, function(p)
+            p[c("peptide_id", "provenance", "provenance_occurrences")]))
+      }
     })
+    indexed <- inherits(core_peptide, "neo_peptide_store")
+    if (indexed) {
+      db <- DBI::dbConnect(RSQLite::SQLite(), core_peptide$path, flags = RSQLite::SQLITE_RO)
+      on.exit(DBI::dbDisconnect(db), add = TRUE)
+      DBI::dbExecute(db, "PRAGMA cache_size=-32768")
+      lookup <- function(field) function(ids) {
+        if (!length(ids)) return(list())
+        starts <- seq.int(1L, length(ids), by = 256L)
+        pages <- lapply(starts, function(first) peptide_store_get(db, field,
+          ids[seq.int(first, min(first + 255L, length(ids)))]))
+        do.call(c, pages)
+      }
+      prior_self <- lookup("self_matches")
+      peptide <- list(schema_version = core_peptide$index$metadata$schema_version,
+        origin_count = unname(core_peptide$index$counts[["origins"]]),
+        origins = lookup("origins"), peptides = function(ids) peptide_store_evidence(db, ids),
+        origin_visit = function(visit) peptide_store_visit(core_peptide, "origins", visit))
+    } else {
+      peptide <- core_peptide
+      prior_self <- peptide$self_matches
+      peptide$self_matches <- NULL
+      rm(core_peptide)
+    }
     prediction_input <- local({
       extension <- run_progress_stage(project, "source_extension",
-        source_stage_run(project, snapshot$events, peptide$self_matches, reference(TRUE)))
+        source_stage_run(project, snapshot$events, prior_self, reference(TRUE)))
+      long_prior <- function(ids) {
+        local <- extension$self_matches[intersect(ids, names(extension$self_matches))]
+        missing <- setdiff(ids, names(local))
+        c(local, if (is.function(prior_self)) prior_self(missing) else
+          prior_self[intersect(missing, names(prior_self))])
+      }
       long_read <- run_progress_stage(project, "long_read",
-        long_read_stage_run(project, c(extension$self_matches,
-          peptide$self_matches[setdiff(names(peptide$self_matches), names(extension$self_matches))]),
-          reference(TRUE)))
+        long_read_stage_run(project, long_prior, reference(TRUE)))
+      if (indexed) peptide$candidates <<- peptide_store_read(core_peptide, "candidates")$candidates
       prediction_input <- prediction_inputs(peptide[c("candidates", "origins")], extension, long_read)
       if (isTRUE(project$config$patient_snp_self))
         run_progress_stage(project, "patient_snp_self",
           patient_snp_self_run(project, prediction_input$candidates))
       prediction_input
     })
-    rm(reference)
-    peptide$self_matches <- NULL
+    rm(reference, prior_self)
     policy <- predictor_policy(project$config$predictors)
     budget <- wgs_memory_budget()
     event_bytes <- if (length(policy)) as.numeric(utils::object.size(snapshot$events)) else 0
@@ -100,7 +130,7 @@ default_runtime_adapter <- function(project) {
       m
     })
     snapshot$run_manifest <- read_manifest(project$path)$run_manifest
-    snapshot$peptide_origins <- peptide$origins
+    snapshot$peptide_origins <- if (indexed) peptide_store_read(core_peptide, "origins")$origins else peptide$origins
     snapshot$neoantigen_results <- peptide$candidates
   }
   else if (length(project$inputs)) stop("Fixture inputs require an injected internal adapter", call. = FALSE)

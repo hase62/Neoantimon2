@@ -113,6 +113,19 @@ def verify_fixture(evidence):
     return len(checked)
 
 
+def verify_fixture_scope(profile, policy, observed):
+    require(profile in ("legacy-both", "class-i"), "Unknown fixture profile")
+    class_i_only = profile == "class-i"
+    class_i_lengths = list(range(8, 13))
+    require((policy.get("classes") == ["I"] if class_i_only else "classes" not in policy) and
+            policy["class_i_lengths"] == class_i_lengths and policy["class_ii_lengths"] == [15],
+            "Fixture peptide policy does not match its declared profile")
+    expected = dict(mode="EXPLICIT_CLASSES" if class_i_only else "LEGACY_BOTH_CLASSES",
+                    classes=["I"] if class_i_only else ["I", "II"],
+                    class_i_lengths=class_i_lengths, class_ii_lengths=[] if class_i_only else [15])
+    require(observed == expected, "Saved preflight peptide scope does not match the fixture profile")
+
+
 def verify_job(scope, evidence, launch, memory):
     require(launch["mode"] == scope, "Evidence was collected for a different acceptance mode")
     job = launch["job"]
@@ -336,7 +349,7 @@ def verify(scope, evidence, fixed_head=None):
         summary["age"] = age
         summary["evidence_sha256"] = {
             name: sha256(evidence / name) for name in ("limits.json", "memory/memory.json", "memory/samples.jsonl",
-                                                     "fixture.sha256", "workflow.exit")}
+                                                     "fixture.sha256", "fixture-profile", "workflow.exit")}
         require(disk_observations > 0 and measured_count(memory["work_allocated_final_bytes"]) and
                 memory["work_allocated_final_bytes"] > 0, "Missing sampled disk measurements")
         require(measured_count(memory["work_allocated_peak_bytes_sampled"]) and
@@ -344,6 +357,10 @@ def verify(scope, evidence, fixed_head=None):
                 memory["work_allocated_peak_bytes_sampled"] >= memory["work_allocated_final_bytes"],
                 "Invalid disk usage summary")
         summary["fixture_files"] = verify_fixture(evidence)
+        profile = (evidence / "fixture-profile").read_text().strip()
+        verify_fixture_scope(profile, load(work.parent / "candidate.json")["core"]["peptides"],
+                             states["preflight"]["peptide_scope"])
+        summary["fixture_profile"] = profile
         submitted = submitted_class_i_queries(work, run, obs, run_pid)
         require(submitted == summary["max_logical_i_queries"], "Logical and submitted query counts disagree")
         summary["submitted_unique_class_i_queries"] = submitted
@@ -388,6 +405,9 @@ def main():
         path = args.evidence / ("site-limit.json" if args.scope == "site-limit" else "acceptance.json")
         prior = load(path) if args.require_receipt else None
         result = verify(args.scope, args.evidence, args.fixed_head)
+        if result.get("fixture_profile") == "class-i":
+            require(not args.require_receipt, "Class I supplemental fixture cannot authorize the real-data gate")
+            path = path.with_name("class-i-" + path.name)
         text = json.dumps(result, indent=2) + "\n"
         if args.publish:
             publish(path, text)

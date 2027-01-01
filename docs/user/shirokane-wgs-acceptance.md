@@ -34,7 +34,8 @@ depends on the allocated node and queue.
   Its successful completion file is `site-limit.json`. It cannot be used
   as the strict 32 GiB receipt.
 
-The runner checks the assigned job and records its limits before bootstrapping
+The runner requires affirmative cgroup v2 evidence in strict mode. Missing,
+unreadable and shared job controllers cause refusal before bootstrapping
 or generating inputs. A refused `full` attempt leaves diagnostics. If the
 allocation exposes a virtual-memory limit, a cgroup v1 hierarchy, or
 unreadable or shared cgroup counters, the operator can start a separate
@@ -47,7 +48,8 @@ The runner inspects controls and leaves site policies in place.
 ## Checkout and dependencies
 
 Use an approved Linux environment with R 4.1 or later and a working R
-package compiler, the R packages in `DESCRIPTION`, Python 3.9 or later,
+package compiler, the R packages in `DESCRIPTION` including DBI and RSQLite,
+Python 3.9 or later,
 Git, tcsh, GNU time at `/usr/bin/time`, and GNU coreutils. Use the same R
 environment for the candidate and comparison baseline. For real-data
 reacceptance, the wrapper pins R 4.5.3 and the installed Core SHA.
@@ -85,6 +87,18 @@ prints the applicable scope and any refusal. Substitute `run site-limit`
 for a separate site-mode job, with its own new output. Run the workflow
 on a compute node. The script does not submit another job.
 [AGE job operation](https://gc.hgc.jp/uge/uge-essential/)
+
+## Compare Peptide class scopes
+
+The default `NEO_WGS_FIXTURE=legacy-both` keeps the historical Class I 8–12
+and Class II 15-mer generation scope. Class II Origins can therefore be
+generated without a Class II predictor. Explicitly setting
+`NEO_WGS_FIXTURE=class-i` selects a separate Class I 8–12 control. This
+scope also applies to peptides from Source extensions. Use a fresh output
+directory and add `NEO_WGS_FIXTURE` to the variables passed via `qsub -v`.
+The finalizer checks the saved scope. This control writes
+`class-i-acceptance.json` or `class-i-site-limit.json`. The legacy-scope
+fixture is required for the patient-run gate.
 
 ## Verify the finished synthetic job
 

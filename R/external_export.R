@@ -106,13 +106,32 @@ external_array_payload_bytes <- function(rows)
 # stream. Small artifacts retain jsonlite's exact small-envelope formatting.
 external_peptide_fragment <- function(project) {
   relative <- "intermediate/peptide_candidates.rds"
+  intermediate <- file.path(project$path, "intermediate")
   if (!file.exists(file.path(project$path, relative)) ||
-      !dir.exists(file.path(project$path, "intermediate", "peptide-parts-v1"))) return(NULL)
+      (!dir.exists(file.path(intermediate, "peptide-parts-v1")) &&
+       !length(list.files(intermediate, pattern = "^peptide-store-.*[.]sqlite$")))) return(NULL)
   checkpoint <- Filter(function(cp) identical(cp$step_id, "peptide_candidates"),
     read_manifest(project$path)$checkpoints)
   if (length(checkpoint) != 1L || checkpoint[[1L]]$status != "COMPLETED")
     stop("Peptide candidate checkpoint integrity failure")
   store <- peptide_open_artifact(project$path, relative, checkpoint[[1L]]$output_records)
+  if (inherits(store, "neo_peptide_store")) {
+    count <- store$index$counts[["peptides"]]
+    if (count <= 16L) return(NULL)
+    size <- 0
+    peptide_store_visit(store, "peptides", function(rows) {
+      size <<- size + external_array_payload_bytes(external_plain_peptides(rows))
+      size > 64 * 1024^2
+    })
+    if (size <= 64 * 1024^2) return(NULL)
+    return(function(emit, encode, leaf_bytes) json_write_array_batches(function(accept) {
+      observed <- peptide_store_visit(store, "peptides", function(rows) {
+        accept(external_plain_peptides(rows))
+        FALSE
+      })
+      if (!identical(as.double(observed), count)) stop("Invalid SQLite peptide part sequence")
+    }, emit, encode, leaf_bytes))
+  }
   field <- store$fields$peptides
   if (!isTRUE(field$split) || field$length <= 16L) return(NULL)
   read_part <- function(path) external_measure(project, "export_peptide_part_read", store$read_part(path))

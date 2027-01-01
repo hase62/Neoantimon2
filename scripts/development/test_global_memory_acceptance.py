@@ -2,13 +2,53 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from measure_wgs_memory import one_cpu
-from shirokane_wgs_accounting import read_accounting
-from verify_global_memory_acceptance import compare_limits, inventory, oom_unchanged, publish, sha256, verify_job
+from measure_wgs_memory import cgroup_location, one_cpu, proc_cgroup
+from shirokane_wgs_accounting import main as age_precheck, read_accounting
+from verify_global_memory_acceptance import (compare_limits, inventory, oom_unchanged, publish,
+                                              sha256, verify_fixture_scope, verify_job)
 
 
 class AcceptanceGate(unittest.TestCase):
+    def test_unified_membership_cannot_fall_back_to_root(self):
+        with patch.object(Path, "read_text", return_value="4:memory:/age/345\n"):
+            self.assertIsNone(proc_cgroup("self"))
+            with self.assertRaisesRegex(ValueError, "No unified cgroup v2"):
+                cgroup_location()
+        with patch.object(Path, "read_text", return_value="4:memory:/age/345\n0::/age/345\n"):
+            with patch.object(Path, "is_file", return_value=False):
+                with self.assertRaisesRegex(ValueError, "not visible"):
+                    cgroup_location()
+            with patch.object(Path, "is_file", return_value=True):
+                self.assertEqual(cgroup_location(), Path("/sys/fs/cgroup/age/345"))
+            with patch.object(Path, "is_file", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    cgroup_location()
+
+    def test_strict_requires_positive_evidence_even_with_empty_refusal(self):
+        for failure in ("", "shared cgroup", None):
+            result = {"cgroup": None, "strict_refusal": failure}
+            with patch("shirokane_wgs_accounting.inspect_job", return_value=result), patch("builtins.print"):
+                with patch("sys.argv", ["probe", "full", "42"]), patch("sys.stderr"):
+                    with self.assertRaises(SystemExit) as refused:
+                        age_precheck()
+                    self.assertEqual(refused.exception.code, 2)
+                with patch("sys.argv", ["probe", "site-limit", "42"]):
+                    age_precheck()
+
+
+    def test_fixture_class_profiles_are_independent(self):
+        lengths = dict(class_i_lengths=[8, 9, 10, 11, 12], class_ii_lengths=[15])
+        legacy = dict(lengths, mode="LEGACY_BOTH_CLASSES", classes=["I", "II"])
+        class_i = dict(lengths, mode="EXPLICIT_CLASSES", classes=["I"], class_ii_lengths=[])
+        verify_fixture_scope("legacy-both", lengths, legacy)
+        verify_fixture_scope("class-i", dict(lengths, classes=["I"]), class_i)
+        with self.assertRaisesRegex(ValueError, "declared profile"):
+            verify_fixture_scope("legacy-both", dict(lengths, classes=["I"]), class_i)
+        with self.assertRaisesRegex(ValueError, "Saved preflight"):
+            verify_fixture_scope("class-i", dict(lengths, classes=["I"]), legacy)
+
     def test_leaf_measurement_rejects_missing_or_invalid_counters(self):
         budget = 32 * 1024**3
         leaf = {"memory.max": str(budget), "memory.swap.max": "0", "memory.swap.current": "0",

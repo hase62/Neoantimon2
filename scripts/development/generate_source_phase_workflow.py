@@ -32,6 +32,8 @@ def main():
     parser.add_argument("--germline-per-locus", type=int, default=0)
     parser.add_argument("--fusions", type=int, default=0)
     parser.add_argument("--class-ii", action="store_true")
+    parser.add_argument("--class-i-only", action="store_true",
+                        help="set explicit Class I generation scope for the supplemental fixture")
     parser.add_argument("--indel-every", type=int, default=0,
                         help="replace every Nth simulated somatic SNV with a frameshift insertion")
     parser.add_argument("--wt-control-every", type=int, default=0,
@@ -39,6 +41,8 @@ def main():
     parser.add_argument("--sequence-templates", type=int, default=0,
                         help="cycle this many synthetic coding templates across distinct loci")
     args = parser.parse_args()
+    if args.class_ii and args.class_i_only:
+        parser.error("--class-ii and --class-i-only cannot be combined")
     if min(args.loci, args.indel_every, args.wt_control_every, args.sequence_templates) < 0 or min(args.isoforms, args.phase_block_size, args.normal_b_phase_block_size) < 1:
         parser.error("loci must be nonnegative and isoforms and phase block size must be positive")
     if not 0 <= args.germline_per_locus <= 24 or not 0 <= args.fusions <= max(0, args.loci - 1):
@@ -168,6 +172,8 @@ def main():
         for resource in config["core"]["resources"].values():
             resource["path"] = str(reference / Path(resource["path"]).name)
         config["core"]["peptides"]["class_i_lengths"] = list(range(8, 13))
+        if args.class_i_only:
+            config["core"]["peptides"]["classes"] = ["I"]
         config["core"]["somatic_vcf_filter"] = {"mode": "pass_only"}
         config["report"] = {"format": "tsv-gzip"}
         (root / f"{name}.json").write_text(json.dumps(config, indent=2) + "\n")
