@@ -110,7 +110,7 @@ def verify_storage_artifacts(values, manifest, project):
         path = project / paths[0]
         require(path.is_file() and not path.is_symlink(), "Missing or unsafe Peptide database")
         try:
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            with sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True) as db:
                 found = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                    ("candidate_origin_links",)).fetchone()
         except sqlite3.Error as error:

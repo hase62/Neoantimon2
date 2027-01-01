@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 import sqlite3
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -49,6 +50,7 @@ class AcceptanceGate(unittest.TestCase):
                                         {"step_id": "peptide_candidates", "status": "COMPLETED",
                                          "output_records": peptide_records}]}
             verify_storage_artifacts(values, manifest, project)
+            verify_storage_artifacts(values, manifest, Path(os.path.relpath(project, Path.cwd())))
             with self.assertRaisesRegex(ValueError, "does not match"):
                 verify_storage_artifacts(storage_environment({}), manifest, project)
             missing = {"checkpoints": [{**manifest["checkpoints"][0], "output_records": source_records[:-1]},
