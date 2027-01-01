@@ -188,6 +188,9 @@ partition <- function(i, relative, directory, records, translation_equivalent) {
   {
 
     index <- readRDS(file.path(paths[[i]], "intermediate", relative))
+    if (relative == "source_event_extension.rds" &&
+        inherits(index, "neo_source_staged_checkpoint"))
+      stop("Source staged checkpoint files are not registered")
     fields <- names(index)
     if (!is.list(index) || anyDuplicated(fields) ||
         (is.null(fields) && !is.null(attributes(index)))) {
@@ -222,14 +225,125 @@ partition <- function(i, relative, directory, records, translation_equivalent) {
   })
   list(whole = FALSE, length = length(fields), attributes = attrs, fields = field_index)
 }
+compare_source_streamed <- function(scratch) {
+  sections <- c("metadata", "hypotheses", "origins", "peptides", "candidates", "self")
+  write_side <- function(i) {
+    index <- readRDS(file.path(paths[[i]], "intermediate/source_event_extension.rds"))
+    staged <- inherits(index, "neo_source_staged_checkpoint")
+    if (staged) {
+      project <- list(path = paths[[i]], inputs = manifest[[i]]$input_records,
+        config = manifest[[i]]$config)
+      checkpoint <- Filter(function(x) identical(x$step_id, "source_event_extension"),
+        manifest[[i]]$checkpoints)[[1L]]
+      store <- ns$source_read_stage(project, checkpoint, FALSE, return_staged = TRUE)
+      metadata <- store$metadata
+      field_names <- c(names(metadata), "origins", "peptides", "candidates", "self_matches")
+    } else {
+      field_names <- names(index)
+      metadata <- index[setdiff(names(index), c("origins", "peptides", "candidates", "self_matches"))]
+    }
+    directory <- file.path(scratch, paste0("source-", i))
+    dir.create(directory)
+    files <- stats::setNames(file.path(directory, sections), sections)
+    connections <- lapply(files, file, open = "wb")
+    on.exit(for (con in connections) try(close(con), silent = TRUE), add = TRUE)
+    emit <- function(section, value) serialize(value, connections[[section]], version = 3L)
+    counts <- stats::setNames(rep(0, length(sections) + 1L), c(sections, "links"))
+    hypotheses <- metadata$hypotheses
+    metadata$hypotheses <- NULL
+    emit("metadata", list(fields = field_names, metadata = metadata))
+    counts[["metadata"]] <- length(field_names)
+    if (inherits(hypotheses, "neo_source_hypothesis_store") && !staged) {
+      records <- verify_stage(i, "source_event_extension")
+      if (sum(vapply(records, function(x) identical(x$path, ns$source_hypothesis_file()), TRUE)) != 1L)
+        stop("Source hypothesis store is unregistered on side ", i)
+      hypotheses <- ns$source_hypothesis_open(hypotheses, list(path = paths[[i]]))
+    }
+    ns$source_hypothesis_visit(hypotheses, function(rows) {
+      for (row in rows) emit("hypotheses", row)
+      counts[["hypotheses"]] <<- counts[["hypotheses"]] + length(rows)
+      FALSE
+    })
+    if (staged) {
+      ns$source_record_visit(store$origins, function(origins, peptides, ordinal) {
+        for (row in origins) emit("origins", row)
+        for (row in peptides) emit("peptides", row)
+        counts[["origins"]] <<- counts[["origins"]] + length(origins)
+        counts[["peptides"]] <<- counts[["peptides"]] + length(peptides)
+      })
+    } else {
+      for (row in index$origins) emit("origins", row)
+      for (row in index$peptides) emit("peptides", row)
+      counts[["origins"]] <- length(index$origins)
+      counts[["peptides"]] <- length(index$peptides)
+    }
+    candidate <- function(row, visit) {
+      ids <- row$origin_ids
+      if (!is.list(ids) || !is.null(attributes(ids))) stop("Invalid Source Origin links")
+      row$origin_ids <- list()
+      emit("candidates", row)
+      emit("candidates", as.double(row$n_origins))
+      emitted <- 0
+      visit(function(page) {
+        if (!is.character(page) || anyNA(page)) stop("Invalid Source Origin link page")
+        for (id in page) emit("candidates", id)
+        emitted <<- emitted + length(page)
+      })
+      if (emitted != row$n_origins) stop("Source candidate link count mismatch")
+      counts[["candidates"]] <<- counts[["candidates"]] + 1
+      counts[["links"]] <<- counts[["links"]] + emitted
+    }
+    if (staged) ns$source_candidate_with(store$candidates, function(db) {
+      ns$source_candidate_visit(db, function(rows, ordinals) for (j in seq_along(rows)) {
+        row <- rows[[j]]; ordinal <- ordinals[[j]]
+        candidate(row, function(visit) ns$source_candidate_visit_links(db, ordinal,
+          row$n_origins, visit, candidate_id = row$candidate_id))
+      })
+    }) else for (row in index$candidates) {
+      ids <- row$origin_ids
+      candidate(row, function(visit) if (length(ids)) for (start in seq.int(1L, length(ids), by = 256L))
+        visit(unlist(ids[seq.int(start, min(start + 255L, length(ids)))], use.names = FALSE)))
+    }
+    if (staged) ns$source_self_with(store$self, function(db) {
+      query <- DBI::dbSendQuery(db, "SELECT seq, payload FROM self ORDER BY seq")
+      on.exit(DBI::dbClearResult(query))
+      repeat {
+        page <- DBI::dbFetch(query, n = 256L)
+        if (!nrow(page)) break
+        for (j in seq_len(nrow(page))) {
+          emit("self", page$seq[[j]])
+          emit("self", unserialize(page$payload[[j]]))
+        }
+        counts[["self"]] <<- counts[["self"]] + nrow(page)
+      }
+    }) else for (key in names(index$self_matches)) {
+      emit("self", key); emit("self", index$self_matches[[key]])
+      counts[["self"]] <- counts[["self"]] + 1
+    }
+    for (con in connections) close(con)
+    list(counts = counts, hashes = vapply(files, ns$external_sha, ""))
+  }
+  left <- write_side(1L)
+  right <- write_side(2L)
+  if (!identical(left$counts, right$counts)) stop("Different Source record or link counts")
+  mismatch <- names(left$hashes)[left$hashes != right$hashes]
+  if (length(mismatch)) stop("Different typed Source records: ", paste(mismatch, collapse = ", "))
+  list(method = "ORDERED_SOURCE_SERIALIZED", records = left$counts[["metadata"]])
+}
+
 compare_rds <- function(relative, scratch, translation_equivalent) {
   physical <- file.path(paths, "intermediate", relative)
   step <- switch(relative, peptide_candidates.rds = "peptide_candidates",
     source_event_extension.rds = "source_event_extension", unname(context_steps[relative]))
   records <- if (!is.na(step)) lapply(1:2, verify_stage, step) else list(NULL, NULL)
+  staged_records <- function(side) any(vapply(side, function(x)
+    grepl("^intermediate/source-store-[A-Za-z0-9._-]+/inventory[.]rds$", x$path), TRUE))
+  if (identical(relative, "source_event_extension.rds") && any(vapply(records, staged_records, TRUE)))
+    return(compare_source_streamed(scratch))
   if (identical(records[[1L]], records[[2L]]) &&
       identical(ns$external_sha(physical[[1L]]), ns$external_sha(physical[[2L]])) &&
-      !(relative == "peptide_candidates.rds" && translation_equivalent))
+      !(relative == "peptide_candidates.rds" && translation_equivalent) &&
+      !identical(relative, "source_event_extension.rds"))
     return(list(method = "CHECKSUM", records = NULL))
   dirs <- file.path(scratch, c("left", "right"))
   on.exit(unlink(dirs, recursive = TRUE))
