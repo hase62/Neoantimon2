@@ -483,7 +483,9 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
         germline_audit = if (background) germline_stage_read(project) else list(),
         prior_self = prior_self)
       published <- source_staged_publish(result, destination)
-      opened <- source_staged_open(project, destination, published$inventory_sha256)
+      opened <- run_progress_stage(project, "source_validation",
+        source_staged_open(project, destination, published$inventory_sha256),
+        detail = function(x) list(candidates = x$candidates$count, origins = x$origins$count))
       relative <- file.path("intermediate", basename(destination))
       descriptor <- structure(list(schema_version = source_extension_version(),
         directory = relative, inventory_sha256 = published$inventory_sha256),

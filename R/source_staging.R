@@ -1,6 +1,11 @@
-# Internal integration exercise, not a checkpoint or a completed Source
-# extension. Runtime publication is intentionally disabled until all consumers
-# can visit the stores without materializing the full graph.
+# The staged checkpoint path is experimental; some downstream consumers still
+# materialize the full Source graph.
+source_staging_mode <- function() {
+  mode <- Sys.getenv("NEO_SOURCE_STORAGE", unset = "auto")
+  if (!mode %in% c("auto", "sqlite-v1")) stop("Invalid NEO_SOURCE_STORAGE")
+  mode
+}
+
 source_extension_stage_internal <- function(project, directory, bundle = reference_bundle(project,
   retain_indexes = TRUE), bnd = NULL, germline_rows = list(), germline_audit = list(),
   prior_self = NULL) {

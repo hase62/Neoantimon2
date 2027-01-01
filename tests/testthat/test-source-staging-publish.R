@@ -65,12 +65,19 @@ test_that("empty Source staging retains the legacy empty result", {
 
 test_that("experimental Source checkpoint reopens and detects damage", {
   ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(NEO_WORKFLOW_PROGRESS = "1")
   input <- source_fixture_input("star-fusion-cases.tsv", "star_fusion")
   p <- source_fixture_project(list(input), hla = list("patient-1" = "HLA-A*02:01"))
   p <- ns$initialize_run(p)
   expected <- ns$source_extension_construct(p)
   staged <- ns$source_stage_run(p, staged = TRUE, return_staged = TRUE)
   expect_s3_class(staged, "neo_source_staged_extension")
+  progress <- readLines(ns$run_progress_path(p), warn = FALSE)
+  rows <- lapply(progress, jsonlite::fromJSON, simplifyVector = FALSE)
+  completed <- Filter(function(x) identical(x$stage, "source_validation") &&
+    identical(x$status, "COMPLETED"), rows)
+  expect_length(completed, 1L)
+  expect_equal(completed[[1L]]$origins, staged$origins$count)
   expect_identical(ns$source_staged_materialize(staged), expected)
   expect_identical(ns$source_read(p), expected)
   reused <- ns$source_stage_run(p, staged = TRUE, return_staged = TRUE)
@@ -101,7 +108,7 @@ test_that("interrupted Source staging is not marked completed", {
 
 test_that("experimental Source checkpoint feeds indexed prediction without changing results", {
   ns <- asNamespace("Neoantimon2")
-  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3", NEO_SOURCE_STORAGE = "")
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3", NEO_SOURCE_STORAGE = "auto")
   base <- predictor_test_project()
   base$config$predictors[[1L]]$options <- list(snv_pairs = TRUE)
   core <- list(input_id = "predictor-fixture", input_role = "somatic_vcf",
@@ -120,5 +127,15 @@ test_that("experimental Source checkpoint feeds indexed prediction without chang
   expect_identical(vapply(new, `[[`, "", "step_id"), vapply(old, `[[`, "", "step_id"))
   expect_identical(neo_results(staged), neo_results(legacy))
   expect_identical(ns$source_read(staged), ns$source_read(legacy))
+})
+
+test_that("requested Source staging rejects unavailable prerequisites", {
+  ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(NEO_SOURCE_STORAGE = "invalid", NEO_PEPTIDE_STORAGE = "sqlite")
+  expect_error(ns$source_staging_mode(), "Invalid NEO_SOURCE_STORAGE")
+  Sys.setenv(NEO_SOURCE_STORAGE = "sqlite-v1")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  expect_error(neo_run(p), "requires indexed Peptide v3")
 })
 

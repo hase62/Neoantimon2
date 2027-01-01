@@ -94,9 +94,13 @@ default_runtime_adapter <- function(project, stream_candidates = FALSE) {
     }
     index_queries <- indexed && !isTRUE(project$config$patient_snp_self) && predictor_query_indexed(TRUE)
     prediction_input <- local({
-      staged_source <- index_queries && inherits(core_peptide$index, "neo_peptide_sqlite_v3") &&
-        length(source_inputs(project)) > 0L && !length(long_read_inputs(project)) &&
-        identical(Sys.getenv("NEO_SOURCE_STORAGE", unset = ""), "sqlite-v1")
+      source_mode <- source_staging_mode()
+      has_source <- length(source_inputs(project)) > 0L
+      source_ready <- index_queries && inherits(core_peptide$index, "neo_peptide_sqlite_v3") &&
+        !length(long_read_inputs(project))
+      if (has_source && identical(source_mode, "sqlite-v1") && !source_ready)
+        stop("NEO_SOURCE_STORAGE=sqlite-v1 requires indexed Peptide v3 and prediction, with patient SNP self-search off and no long-read input")
+      staged_source <- has_source && source_ready && identical(source_mode, "sqlite-v1")
       extension <- run_progress_stage(project, "source_extension",
         source_stage_run(project, snapshot$events, prior_self, reference(TRUE),
           staged = staged_source, return_staged = staged_source))
