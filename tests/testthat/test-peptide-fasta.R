@@ -6,12 +6,12 @@ test_that("FASTA production deduplicates candidates while preserving each full i
   expect_true(all(vapply(graph$origins, function(o) o$origin_type == "sequence" &&
     o$source_domain == "provided_peptide" && is.null(o$transcript_id) && is.null(o$wt_peptide_sequence) &&
     !length(o$source_event_ids), TRUE)))
-  peptides <- readRDS(peptide_stage_path(p))$peptides
+  peptides <- peptide_read(p, "peptides")$peptides
   expect_setequal(vapply(peptides,function(x)x$provenance$supplied_peptide$record_id,""),paste0("record",1:3))
   expect_true(all(vapply(peptides,function(x)grepl("supplied description",x$provenance$supplied_peptide$full_header),TRUE)))
   expect_true(all(vapply(peptides,function(x)nchar(x$provenance$supplied_peptide$input_sha256)==64L,TRUE)))
   expect_identical(neo_results(neo_project(path=p$path)),native)
-  expect_length(readRDS(peptide_stage_path(p))$predictor_inputs,2L)
+  expect_length(peptide_read(p, "predictor_inputs")$predictor_inputs,2L)
   expect_equal(nrow(neo_report_bundle(p)$tables$origin_event_links),0L)
   two <- review_fasta_project(sample_ids=c("s1","s2")); expect_equal(nrow(neo_results(two)),4L)
 })
@@ -33,7 +33,7 @@ test_that("FASTA parser accepts gzip, multiline and CRLF and diagnoses invalid s
 })
 
 test_that("out-of-policy full sequences remain traceable and input content invalidates old runs", {
-  p <- review_fasta_project(c("ACD","ACDEFGHIK"));artifact <- readRDS(peptide_stage_path(p))
+  p <- review_fasta_project(c("ACD","ACDEFGHIK"));artifact <- peptide_read(p, c("origins", "statuses"))
   expect_equal(nrow(neo_results(p)),1L);expect_length(artifact$origins,2L)
   expect_true(any(vapply(artifact$statuses,function(s)identical(s$reason,"LENGTH_OUTSIDE_CONFIGURED_CLASS_LENGTHS"),TRUE)))
   statuses <- neo_report_bundle(p)$tables$supplied_peptide_status
