@@ -720,6 +720,10 @@ python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
 
 The wrapper records GNU time, sampled per-process and descendant RSS,
 and cgroup memory counters including anonymous memory and charged file cache.
+On Linux it also samples unlinked temporary files still open by the process
+tree under the specified temporary directory. These sampled peaks can miss
+short-lived files; an incomplete descriptor inspection is reported explicitly
+and must not be interpreted as zero usage.
 Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`

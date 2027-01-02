@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 
@@ -244,6 +245,54 @@ def directory_bytes(root):
     return total
 
 
+def unlinked_open_temp_bytes(pids, root):
+    """Sample unlinked regular files still open by the workflow's processes.
+
+    Count each device/inode only once, even if multiple descendants hold it.
+    Only paths under the requested temp root are included. A vanished process
+    or descriptor is a normal sampling race; a permission/inspection failure
+    makes the sample incomplete rather than reporting an invented zero.
+    """
+    root = os.path.realpath(root)
+    seen = set()
+    allocated = logical = 0
+    complete = True
+    suffix = " (deleted)"
+    for pid in pids:
+        try:
+            descriptors = list(Path(f"/proc/{pid}/fd").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            complete = False
+            continue
+        for descriptor in descriptors:
+            try:
+                target = os.readlink(descriptor)
+                if not target.endswith(suffix):
+                    continue
+                original = os.path.realpath(target[:-len(suffix)])
+                if os.path.commonpath((root, original)) != root:
+                    continue
+                info = descriptor.stat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                identity = (info.st_dev, info.st_ino)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                allocated += info.st_blocks * 512
+                logical += info.st_size
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError):
+                complete = False
+    return {"allocated_bytes": allocated if complete else None,
+            "logical_bytes": logical if complete else None,
+            "unique_files": len(seen) if complete else None,
+            "complete": complete}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
@@ -282,6 +331,9 @@ def main():
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     started = time.monotonic()
     rss = work_peak = temp_peak = 0
+    open_temp_allocated_peak = open_temp_logical_peak = None
+    open_temp_combined_peak = None
+    open_temp_sampling_incomplete = False
     polls = 0
     next_disk = started
     with (args.evidence / "command.log").open("wb") as log, \
@@ -306,11 +358,23 @@ def main():
                     policy_error = str(error)
             rss = max(rss, current_rss)
             work_bytes = temp_bytes = None
+            open_temp = None
             if now >= next_disk:
                 work_bytes = directory_bytes(args.work)
                 temp_bytes = directory_bytes(args.temp)
                 work_peak = max(work_peak, work_bytes)
                 temp_peak = max(temp_peak, temp_bytes)
+                open_temp = unlinked_open_temp_bytes(processes, args.temp)
+                if open_temp["complete"]:
+                    allocated = open_temp["allocated_bytes"]
+                    logical = open_temp["logical_bytes"]
+                    open_temp_allocated_peak = max(open_temp_allocated_peak or 0, allocated)
+                    open_temp_logical_peak = max(open_temp_logical_peak or 0, logical)
+                    # A rename/unlink concurrent with the directory walk can
+                    # make this conservative combined sample overlap briefly.
+                    open_temp_combined_peak = max(open_temp_combined_peak or 0, temp_bytes + allocated)
+                else:
+                    open_temp_sampling_incomplete = True
                 next_disk = now + args.disk_sample_seconds
             try:
                 observed_memory = memory_sample(group)
@@ -322,7 +386,8 @@ def main():
                 "rss_by_pid": processes, "cgroup_bytes": observed_memory,
                 "verified_job_policy": policy, "verified_ancestor_policy": ancestor_policy,
                 "job_policy_error": policy_error,
-                "work_allocated_bytes": work_bytes, "temp_allocated_bytes": temp_bytes}) + "\n")
+                "work_allocated_bytes": work_bytes, "temp_allocated_bytes": temp_bytes,
+                "temp_unlinked_open": open_temp}) + "\n")
             polls += 1
             time.sleep(1)
     final_work = directory_bytes(args.work)
@@ -337,6 +402,10 @@ def main():
         "descendant_rss_peak_bytes_sampled": rss,
         "work_allocated_peak_bytes_sampled": max(work_peak, final_work),
         "temp_allocated_peak_bytes_sampled": max(temp_peak, directory_bytes(args.temp)),
+        "temp_unlinked_open_allocated_peak_bytes_sampled": open_temp_allocated_peak,
+        "temp_unlinked_open_logical_peak_bytes_sampled": open_temp_logical_peak,
+        "temp_visible_plus_unlinked_allocated_peak_bytes_sampled": open_temp_combined_peak,
+        "temp_unlinked_open_sampling_incomplete": open_temp_sampling_incomplete,
         "work_allocated_final_bytes": final_work,
         "cgroup_before": before,
         "hierarchy_before": boundaries,
