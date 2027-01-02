@@ -21,6 +21,7 @@ from verify_global_memory_acceptance import (compare_limits, inventory, oom_unch
 class AcceptanceGate(unittest.TestCase):
     def test_storage_settings_bind_requested_mode_to_checked_artifacts(self):
         values = storage_environment({"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1"})
+        v4 = storage_environment({"NEO_PEPTIDE_STORAGE": "sqlite-v4", "NEO_SOURCE_STORAGE": "sqlite-v1"})
         verify_storage_environment(values, {"NEO_PEPTIDE_STORAGE": "sqlite-v3", "NEO_SOURCE_STORAGE": "sqlite-v1"})
         with self.assertRaisesRegex(ValueError, "differ from synthetic"):
             verify_storage_environment(values, {})
@@ -89,6 +90,19 @@ class AcceptanceGate(unittest.TestCase):
                                          "output_records": peptide_records}]}
             verify_storage_artifacts(values, manifest, project)
             verify_storage_artifacts(values, manifest, Path(os.path.relpath(project, Path.cwd())))
+            with self.assertRaisesRegex(ValueError, "not v4"):
+                verify_storage_artifacts(v4, manifest, project)
+            with closing(sqlite3.connect(dbpath)) as db:
+                db.execute("CREATE TABLE origin_group_lookup(grp TEXT,id TEXT,PRIMARY KEY(grp,id)) WITHOUT ROWID")
+                db.commit()
+            manifest["checkpoints"][1]["output_records"][1] = record(dbpath)
+            verify_storage_artifacts(v4, manifest, project)
+            with self.assertRaisesRegex(ValueError, "v4, not v3"):
+                verify_storage_artifacts(values, manifest, project)
+            with closing(sqlite3.connect(dbpath)) as db:
+                db.execute("DROP TABLE origin_group_lookup")
+                db.commit()
+            manifest["checkpoints"][1]["output_records"][1] = record(dbpath)
             with self.assertRaisesRegex(ValueError, "does not match"):
                 verify_storage_artifacts(storage_environment({}), manifest, project)
             missing = {"checkpoints": [{**manifest["checkpoints"][0], "output_records": source_records[:-1]},

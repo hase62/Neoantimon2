@@ -101,7 +101,7 @@ The finalizer checks the saved scope. This control writes
 fixture is required for the patient-run gate.
 
 For a separate experimental trial of the indexed Source-to-Prediction path,
-set `NEO_PEPTIDE_STORAGE=sqlite-v3` and `NEO_SOURCE_STORAGE=sqlite-v1` inside
+set `NEO_PEPTIDE_STORAGE=sqlite-v3` (or the experimental `sqlite-v4`) and `NEO_SOURCE_STORAGE=sqlite-v1` inside
 the allocated job before invoking the runner, and record both values in the
 trial evidence. Use a fresh output directory. This path still materializes
 Source data in reporting and export; a small synthetic pass or a site-limit

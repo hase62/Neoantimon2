@@ -18,10 +18,15 @@ peptide_stage_fingerprints <- function(project) {
   if (germline_stage_enabled(project)) inputs$germline_import <- germline_stage_output(project)
   if (length(peptide_fasta_inputs(project))) inputs$peptide_fasta <-
     sorted_records(identity_records(peptide_fasta_inputs(project)))
+  config <- list(implementation = "peptide-candidate-v3-window-phase", policy = peptide_policy(project$config$peptides),
+    contract = phase_window_contract()$peptide_version, phase_policy = peptide_phase_version(), hla = project$hla)
+  # Older modes retain their existing fingerprints. A v4 request must not
+  # silently reuse a previously completed v2/v3 physical checkpoint.
+  if (identical(Sys.getenv("NEO_PEPTIDE_STORAGE", "auto"), "sqlite-v4"))
+    config$storage_format <- "sqlite-v4"
   checkpoint_fingerprints(
   inputs = inputs,
-  config = list(implementation = "peptide-candidate-v3-window-phase", policy = peptide_policy(project$config$peptides),
-    contract = phase_window_contract()$peptide_version, phase_policy = peptide_phase_version(), hla = project$hla),
+  config = config,
   dependencies = list(reference = sorted_records(identity_records(project$resources)),
     self_proteome_content = peptide_reference_checksum(project)))
 }
@@ -46,8 +51,8 @@ peptide_stage_run <- function(project, contexts, events, retain = TRUE) {
     profile <- context_peptide_profile(contexts)
     literal_u <- profile$has_sec && profile$literal_u
     mode <- Sys.getenv("NEO_PEPTIDE_STORAGE", "auto")
-    if (!mode %in% c("auto", "sqlite", "sqlite-v3", "legacy")) stop("Invalid NEO_PEPTIDE_STORAGE")
-    sqlite <- mode %in% c("sqlite", "sqlite-v3") || (mode == "auto" && (inherits(contexts, "neo_context_store") ||
+    if (!mode %in% c("auto", "sqlite", "sqlite-v3", "sqlite-v4", "legacy")) stop("Invalid NEO_PEPTIDE_STORAGE")
+    sqlite <- mode %in% c("sqlite", "sqlite-v3", "sqlite-v4") || (mode == "auto" && (inherits(contexts, "neo_context_store") ||
       context_store_count(contexts) >= 1024L || profile$long_protein))
     budget <- wgs_memory_budget()
     if (sqlite) {
@@ -55,7 +60,8 @@ peptide_stage_run <- function(project, contexts, events, retain = TRUE) {
         identity_records(resources), if (literal_u) "LITERAL_U" else "UNDECLARED",
         germline_stage_read(project), list(translation_artifact = translation_stage_output(project),
           self_proteome_checksum = peptide_reference_checksum(project)), budget,
-        linked_candidates = identical(mode, "sqlite-v3"))
+        linked_candidates = mode %in% c("sqlite-v3", "sqlite-v4"),
+        group_lookup = identical(mode, "sqlite-v4"))
       checkpoint_update(project, "peptide_candidates", "COMPLETED", fp, output_records = outputs)
       return(if (retain) peptide_read(project) else peptide_runtime_store(project))
     }

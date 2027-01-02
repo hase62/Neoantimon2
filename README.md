@@ -160,8 +160,10 @@ Contexts in order and writes Origins, their occurrences and Candidate records
 to an indexed checkpoint. Candidate grouping uses a temporary ordered
 projection to avoid repeatedly reading complete Origin records; the complete
 records and their provenance remain in the checkpoint. The pipeline validates and writes
-the indexed Origins to the runtime snapshot in pages. In standard somatic
-CLI runs, export and report read verified Origins by ID or in pages from the
+the indexed Origins to the runtime snapshot in pages.
+The experimental `NEO_PEPTIDE_STORAGE=sqlite-v4` mode builds its group lookup
+from those compact keys; `sqlite-v3` remains available for compatibility.
+In standard somatic CLI runs, export and report read verified Origins by ID or in pages from the
 same checkpoint. Large CLI reports also write projected candidate, peptide
 and link rows in batches. For large indexed somatic reports, the CLI joins
 Origin and Event records through a scratch index and assembles Native

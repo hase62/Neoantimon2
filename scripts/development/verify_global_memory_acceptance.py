@@ -29,7 +29,7 @@ EXPORT_FILES = {
 STORAGE_MODES = {
     "NEO_CONTEXT_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
     "NEO_PHASE_ASSERTION_STORAGE": ("auto", {"auto", "sqlite", "memory"}),
-    "NEO_PEPTIDE_STORAGE": ("auto", {"auto", "sqlite", "sqlite-v3", "legacy"}),
+    "NEO_PEPTIDE_STORAGE": ("auto", {"auto", "sqlite", "sqlite-v3", "sqlite-v4", "legacy"}),
     "NEO_SOURCE_STORAGE": ("auto", {"auto", "sqlite-v1"}),
     "NEO_PREDICTION_PLAN_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
     "NEO_PREDICTION_QUERY_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
@@ -58,8 +58,8 @@ def validate_storage_settings(values):
             (re.fullmatch(r"[0-9]+", budget) is not None and int(budget) >= 256)),
             "Invalid NEO_WGS_MEMORY_MIB")
     if values["NEO_SOURCE_STORAGE"] == "sqlite-v1":
-        require(values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3",
-                "Staged Source requires Peptide v3")
+        require(values["NEO_PEPTIDE_STORAGE"] in {"sqlite-v3", "sqlite-v4"},
+                "Staged Source requires Peptide v3 or v4")
         require(values["NEO_PREDICTION_QUERY_STORAGE"] != "legacy",
                 "Staged Source requires indexed Prediction queries")
         require(values["NEO_PREDICTION_STORAGE"] != "legacy",
@@ -112,7 +112,7 @@ def verify_storage_artifacts(values, manifest, project):
                 {directory + "/" + name for name in ("inventory.rds", "hypotheses.sqlite", "origins.sqlite",
                                                          "self.sqlite", "candidates.sqlite")},
                 "Incomplete Source checkpoint inventory")
-    if values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3":
+    if values["NEO_PEPTIDE_STORAGE"] in {"sqlite-v3", "sqlite-v4"}:
         peptide = checkpoints.get("peptide_candidates", {})
         require(any(x["path"] == "intermediate/peptide_candidates.rds"
                     for x in peptide.get("output_records", [])), "Missing Peptide descriptor")
@@ -125,9 +125,15 @@ def verify_storage_artifacts(values, manifest, project):
             with closing(sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
                 found = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                    ("candidate_origin_links",)).fetchone()
+                group_lookup = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                          ("origin_group_lookup",)).fetchone()
         except sqlite3.Error as error:
             raise ValueError("Cannot inspect Peptide database") from error
         require(found is not None, "Peptide checkpoint is not v3")
+        if values["NEO_PEPTIDE_STORAGE"] == "sqlite-v4":
+            require(group_lookup is not None, "Peptide checkpoint is not v4")
+        else:
+            require(group_lookup is None, "Peptide checkpoint is v4, not v3")
 
 
 def load(path):

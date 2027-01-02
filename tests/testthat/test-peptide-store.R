@@ -24,6 +24,10 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   germline <- Neoantimon2:::germline_stage_read(project)
   metadata <- list(translation_artifact = Neoantimon2:::translation_stage_output(project),
     self_proteome_checksum = Neoantimon2:::peptide_reference_checksum(project))
+  fp <- function(mode) withr::with_envvar(c(NEO_PEPTIDE_STORAGE = mode),
+    Neoantimon2:::peptide_stage_fingerprints(project))
+  expect_identical(fp("sqlite"), fp("sqlite-v3"))
+  expect_false(identical(fp("sqlite-v3"), fp("sqlite-v4")))
   expected <- c(Neoantimon2:::peptide_construct(project, contexts, events,
     resource[[1L]]$resolved_path, identity, germline_audit = germline), metadata)
 
@@ -70,6 +74,35 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   linked_store <- Neoantimon2:::peptide_open_artifact(linked_target, path, linked_outputs)
   expect_s3_class(linked_store$index, "neo_peptide_sqlite_v3")
   expect_identical(Neoantimon2:::peptide_store_read(linked_store), expected)
+  v4_target <- tempfile("peptide-sqlite-v4-")
+  on.exit(unlink(v4_target, recursive = TRUE), add = TRUE)
+  dir.create(file.path(v4_target, "intermediate"), recursive = TRUE)
+  v4_target <- normalizePath(v4_target, mustWork = TRUE)
+  v4_project <- project
+  v4_project$path <- v4_target
+  v4_outputs <- Neoantimon2:::peptide_store_build(v4_project, contexts, events,
+    resource[[1L]]$resolved_path, identity, "UNDECLARED", germline, metadata,
+    list(record_batch = 1L, byte_batch = 65536), linked_candidates = TRUE, group_lookup = TRUE)
+  v4_store <- Neoantimon2:::peptide_open_artifact(v4_target, path, v4_outputs)
+  expect_s3_class(v4_store$index, "neo_peptide_sqlite_v4")
+  expect_s3_class(v4_store$index, "neo_peptide_sqlite_v3")
+  expect_identical(Neoantimon2:::peptide_store_read(v4_store), expected)
+  v4_db <- DBI::dbConnect(RSQLite::SQLite(), v4_store$path)
+  expect_true(DBI::dbExistsTable(v4_db, "origin_group_lookup"))
+  expect_equal(DBI::dbGetQuery(v4_db, "SELECT COUNT(*) AS n FROM origin_group_lookup")$n[[1L]],
+    length(expected$origins))
+  group <- expected$origins[[1L]]$sample_peptide_id
+  observed_group <- list()
+  Neoantimon2:::peptide_store_origins(v4_store, v4_db, function(rows)
+    observed_group <<- c(observed_group, rows), group = group)
+  expect_identical(observed_group, Filter(function(x) identical(x$sample_peptide_id, group), expected$origins))
+  DBI::dbExecute(v4_db, paste("CREATE TEMP TABLE grouping_projection",
+    "(grp TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(grp,id)) WITHOUT ROWID"))
+  DBI::dbExecute(v4_db, "INSERT INTO grouping_projection SELECT grp,id FROM origin_group_lookup")
+  expect_true(Neoantimon2:::peptide_validate_group_lookup(v4_db))
+  DBI::dbExecute(v4_db, "DELETE FROM origin_group_lookup WHERE (grp,id)=(SELECT grp,id FROM origin_group_lookup LIMIT 1)")
+  expect_error(Neoantimon2:::peptide_validate_group_lookup(v4_db), "inventory mismatch")
+  DBI::dbDisconnect(v4_db)
   linked_pages <- list()
   Neoantimon2:::peptide_candidate_pages(linked_store)(function(rows)
     linked_pages <<- c(linked_pages, rows))

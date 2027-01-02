@@ -570,6 +570,16 @@ after validating complete Origins, avoiding repeated complete-Origin reads for
 multiple HLA Candidates. These scratch indexes need additional temporary disk
 space; a single very large record or Candidate can still require substantial
 memory. `NEO_WGS_MEMORY_MIB` is a planning budget, not an enforced limit.
+The experimental `NEO_PEPTIDE_STORAGE=sqlite-v4` mode replaces v3's
+`(group, Origin)` index over the large Origin table with a versioned lookup
+table built from ordered compact keys. It checks both key sets before
+publication, retains all Origin and Peptide records and binds the database to
+the checkpoint checksum. v4 has a distinct checkpoint fingerprint; v2 and v3
+checkpoints remain readable and `sqlite-v3` retains its prior format. Earlier
+v3-aware readers can still read the v4 records, but group-filtered access in
+those readers may be slower because the v3-specific index is absent. Select
+the mode in a fresh output directory and do not treat component tests as a
+full-WGS performance guarantee.
 The Peptide writer divides a conservative cache allowance between its main
 and temporary SQLite databases based on that budget and observed headroom.
 When workflow progress is enabled, grouping records started and completed

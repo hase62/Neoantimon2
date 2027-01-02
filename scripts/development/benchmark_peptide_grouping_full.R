@@ -1,13 +1,13 @@
 #!/usr/bin/env Rscript
 # Component benchmark of the actual grouping stages, on a disposable clone of
 # benchmark_peptide_grouping_io.R's NEOI-marked synthetic fixture only.
-# Usage: baseline|compact DATABASE SYNTHETIC_PROJECT_RDS SEED_STORE BASELINE_R WORK_DIR
+# Usage: baseline|compact|compact-v4 DATABASE SYNTHETIC_PROJECT_RDS SEED_STORE BASELINE_R WORK_DIR
 # The fixture repeats one ligand in artificial distinct groups. To prevent
 # synthetic Candidate ID collisions, this script appends the group to IDs;
 # therefore its Candidate records are not scientific results or valid projects.
 args <- commandArgs(TRUE)
-if (length(args) != 6L || !args[[1L]] %in% c("baseline", "compact"))
-  stop("Expected baseline|compact DATABASE SYNTHETIC_PROJECT_RDS SEED_STORE BASELINE_R WORK_DIR")
+if (length(args) != 6L || !args[[1L]] %in% c("baseline", "compact", "compact-v4"))
+  stop("Expected baseline|compact|compact-v4 DATABASE SYNTHETIC_PROJECT_RDS SEED_STORE BASELINE_R WORK_DIR")
 library(Neoantimon2)
 ns <- asNamespace("Neoantimon2")
 db <- DBI::dbConnect(RSQLite::SQLite(), normalizePath(args[[2L]], mustWork = TRUE))
@@ -72,6 +72,14 @@ if (args[[1L]] == "baseline") {
   context <- new.env(parent = ns); context$stage <- stages[[1L]]
   group <- eval(quote(function(project, db, resolved, policy, contract, batch,
     byte_limit, linked_candidates, pending, cache, max_origin_bytes) eval(stage, envir = environment())), context)
+} else if (args[[1L]] == "compact-v4") {
+  started_keys <- proc.time()
+  maximum_keys <- DBI::dbGetQuery(db, paste("SELECT COALESCE(MAX(length(CAST(grp AS BLOB)) +",
+    "length(CAST(id AS BLOB))),0) AS n FROM grouping_projection"))$n[[1L]]
+  cat("fixture_key_max", maximum_keys, "setup_wall", (proc.time() - started_keys)[["elapsed"]], "\n")
+  # The real writer already records this bound during Origin ingestion.
+  group <- function(...) ns$peptide_store_group_candidates(..., group_lookup = TRUE,
+    max_lookup_key_bytes = maximum_keys)
 } else group <- ns$peptide_store_group_candidates
 original <- ns$peptide_candidate
 fake_id <- function(...) {
