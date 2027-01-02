@@ -109,7 +109,11 @@ run is not the strict full-scale receipt required for the patient-run gate.
 The runner records the storage and worker settings, and the finalizer checks
 the registered Source and Peptide checkpoint files and checksums. A later
 real-data gate requires the same storage and worker settings as the verified
-synthetic receipt. Unsupported experimental prerequisites fail rather than
+synthetic receipt. The recorded settings also include
+`NEO_PHASE_ASSERTION_STORAGE` and `NEO_WGS_MEMORY_MIB`; the latter is a
+planning budget, not an enforced limit. Set the same values for synthetic and
+later real-data acceptance. Receipts lacking these settings cannot establish
+that equivalence and must be regenerated. Unsupported experimental prerequisites fail rather than
 silently switching back to the default Source path.
 
 ## Verify the finished synthetic job

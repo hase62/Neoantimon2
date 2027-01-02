@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -27,6 +28,7 @@ EXPORT_FILES = {
 
 STORAGE_MODES = {
     "NEO_CONTEXT_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
+    "NEO_PHASE_ASSERTION_STORAGE": ("auto", {"auto", "sqlite", "memory"}),
     "NEO_PEPTIDE_STORAGE": ("auto", {"auto", "sqlite", "sqlite-v3", "legacy"}),
     "NEO_SOURCE_STORAGE": ("auto", {"auto", "sqlite-v1"}),
     "NEO_PREDICTION_PLAN_STORAGE": ("auto", {"auto", "sqlite", "legacy"}),
@@ -38,6 +40,7 @@ STORAGE_MODES = {
 
 def storage_environment(environ):
     values = {name: environ.get(name, default) for name, (default, _) in STORAGE_MODES.items()}
+    values["NEO_WGS_MEMORY_MIB"] = environ.get("NEO_WGS_MEMORY_MIB", "")
     if not values["NEO_WGS_RUN_PROCESSES"]:
         values["NEO_WGS_RUN_PROCESSES"] = "split"
     validate_storage_settings(values)
@@ -45,11 +48,15 @@ def storage_environment(environ):
 
 
 def validate_storage_settings(values):
-    require(isinstance(values, dict) and set(values) == set(STORAGE_MODES),
+    require(isinstance(values, dict) and set(values) == set(STORAGE_MODES) | {"NEO_WGS_MEMORY_MIB"},
             "Missing or unexpected storage settings")
     for name, (_, allowed) in STORAGE_MODES.items():
         require(isinstance(values[name], str) and values[name] in allowed,
                 f"Invalid {name}")
+    budget = values["NEO_WGS_MEMORY_MIB"]
+    require(isinstance(budget, str) and (budget == "" or
+            (re.fullmatch(r"[0-9]+", budget) is not None and int(budget) >= 256)),
+            "Invalid NEO_WGS_MEMORY_MIB")
     if values["NEO_SOURCE_STORAGE"] == "sqlite-v1":
         require(values["NEO_PEPTIDE_STORAGE"] == "sqlite-v3",
                 "Staged Source requires Peptide v3")
@@ -115,7 +122,7 @@ def verify_storage_artifacts(values, manifest, project):
         path = project / paths[0]
         require(path.is_file() and not path.is_symlink(), "Missing or unsafe Peptide database")
         try:
-            with sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True) as db:
+            with closing(sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
                 found = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                    ("candidate_origin_links",)).fetchone()
         except sqlite3.Error as error:

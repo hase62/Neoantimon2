@@ -5,6 +5,7 @@ import sqlite3
 import os
 import json
 import io
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +47,23 @@ class AcceptanceGate(unittest.TestCase):
             storage_environment({"NEO_SOURCE_STORAGE": "typo"})
         with self.assertRaisesRegex(ValueError, "Missing or unexpected"):
             validate_storage_settings({})
+        planned = storage_environment({"NEO_PHASE_ASSERTION_STORAGE": "sqlite",
+                                       "NEO_WGS_MEMORY_MIB": "24576"})
+        verify_storage_environment(planned, {"NEO_PHASE_ASSERTION_STORAGE": "sqlite",
+                                             "NEO_WGS_MEMORY_MIB": "24576"})
+        for changed in ({"NEO_PHASE_ASSERTION_STORAGE": "memory", "NEO_WGS_MEMORY_MIB": "24576"},
+                        {"NEO_PHASE_ASSERTION_STORAGE": "sqlite", "NEO_WGS_MEMORY_MIB": "12288"},
+                        {"NEO_PHASE_ASSERTION_STORAGE": "sqlite"}):
+            with self.assertRaisesRegex(ValueError, "differ from synthetic"):
+                verify_storage_environment(planned, changed)
+        for changed in ({"NEO_PHASE_ASSERTION_STORAGE": "typo"},
+                        {"NEO_WGS_MEMORY_MIB": "255"}, {"NEO_WGS_MEMORY_MIB": "not-a-number"}):
+            with self.assertRaisesRegex(ValueError, "Invalid NEO_"):
+                storage_environment(changed)
+        legacy = dict(planned)
+        legacy.pop("NEO_PHASE_ASSERTION_STORAGE")
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected"):
+            validate_storage_settings(legacy)
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
             source = project / "intermediate/source-store-fixture"
@@ -55,8 +73,9 @@ class AcceptanceGate(unittest.TestCase):
             for name in ("inventory.rds", "hypotheses.sqlite", "origins.sqlite", "self.sqlite", "candidates.sqlite"):
                 (source / name).write_bytes(name.encode())
             dbpath = project / "intermediate/peptide-store-fixture.sqlite"
-            with sqlite3.connect(dbpath) as db:
+            with closing(sqlite3.connect(dbpath)) as db:
                 db.execute("CREATE TABLE candidate_origin_links(id TEXT)")
+                db.commit()
             def record(path):
                 return {"path": str(path.relative_to(project)), "checksum":
                         {"algorithm": "sha256", "scope": "file", "value": sha256(path)}}
