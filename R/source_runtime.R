@@ -596,7 +596,48 @@ source_read_stage <- function(project, checkpoint, materialize_hypotheses, valid
   x
 }
 
-source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE, peptide_db = NULL) {
+# The report can query the same Source events for many Candidates. Build only
+# a bounded positional index, preserving the original record order and all
+# duplicate observations. If the estimate exceeds the plan, keep the existing
+# scan rather than allocating an unbounded additional object.
+source_metadata_index <- function(extension, budget = wgs_memory_budget()) {
+  fields <- c("observations", "canonical_events")
+  counts <- vapply(fields, function(field) length(extension[[field]]), 0)
+  limit <- min(16 * 1024^2, budget$byte_batch / 4)
+  headroom <- budget$cgroup_resident_headroom_mib
+  if (length(headroom) == 1L && is.finite(headroom))
+    limit <- min(limit, max(0, headroom) * 1024^2 / 8)
+  if (sum(counts) * 256 > limit) return(FALSE)
+  keys_by_field <- lapply(fields, function(field) {
+    rows <- extension[[field]]
+    valid <- vapply(rows, function(x) is.character(x$source_event_id) &&
+      length(x$source_event_id) == 1L, TRUE)
+    if (!all(valid)) return(NULL)
+    vapply(rows, `[[`, "", "source_event_id")
+  })
+  if (any(vapply(keys_by_field, is.null, TRUE))) return(FALSE)
+  key_bytes <- sum(vapply(keys_by_field, function(keys)
+    sum(nchar(keys, type = "bytes"), na.rm = TRUE), 0))
+  if (key_bytes + sum(counts) * 256 > limit) return(FALSE)
+  indices <- lapply(keys_by_field, function(keys) {
+    # Prefix missing values separately: NA is distinct from the string "NA".
+    encoded <- ifelse(is.na(keys), "n", paste0("v", enc2utf8(keys)))
+    external_group_index(encoded)
+  })
+  stats::setNames(indices, fields)
+}
+
+source_metadata_matching <- function(rows, ids, index = NULL) {
+  if (is.null(index)) return(Filter(function(x) x$source_event_id %in% ids, rows))
+  if (!length(ids) || !length(rows)) return(rows[FALSE])
+  encoded <- ifelse(is.na(ids), "n", paste0("v", enc2utf8(ids)))
+  positions <- unlist(lapply(unique(encoded), function(key) external_index_get(index, key)),
+    use.names = FALSE)
+  rows[sort(unique(positions), method = "radix")]
+}
+
+source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE, peptide_db = NULL,
+                                   metadata_index = FALSE) {
   origin_ids <- unlist(candidate$origin_ids)
   if (inherits(extension$peptides, "neo_source_peptide_view")) {
     summary <- source_peptide_metadata(extension$peptides, origin_ids, peptide_db)
@@ -607,9 +648,10 @@ source_result_metadata <- function(extension, candidate, include_hypotheses = TR
       unique(vapply(records, `[[`, "", field))), fields)
   }
   ids <- summary$source_event_id
-  events <- Filter(function(x) x$source_event_id %in% ids, extension$observations)
-  canonical <- Filter(function(x) x$source_event_id %in% ids,
-    extension$canonical_events)
+  events <- source_metadata_matching(extension$observations, ids,
+    if (is.list(metadata_index)) metadata_index$observations else NULL)
+  canonical <- source_metadata_matching(extension$canonical_events, ids,
+    if (is.list(metadata_index)) metadata_index$canonical_events else NULL)
   structures <- if (include_hypotheses) Filter(function(x) x$source_event_id %in% ids,
     extension$hypotheses)
   fusion <- Filter(function(x) x$structure$source_type == "fusion", canonical)
@@ -669,7 +711,9 @@ source_results_append <- function(out, project, filters, runs = somatic_predicti
   source_results_merge(out, extension, all_source)
 }
 
-source_results_merge <- function(out, extension, all_source) {
+source_results_merge <- function(out, extension, all_source, metadata_index = NULL) {
+  if (is.null(metadata_index)) metadata_index <- if (length(all_source) > 1L)
+    source_metadata_index(extension) else FALSE
   peptide_db <- if (length(all_source) && inherits(extension$peptides, "neo_source_peptide_view"))
     DBI::dbConnect(RSQLite::SQLite(), extension$peptides$store$path, flags = RSQLite::SQLITE_RO) else NULL
   if (!is.null(peptide_db)) on.exit(DBI::dbDisconnect(peptide_db), add = TRUE)
@@ -687,12 +731,14 @@ source_results_merge <- function(out, extension, all_source) {
     if (is.null(hit)) return(NULL)
     merged$origin_ids[[i]] <<- as.list(sort(unique(c(unlist(out$origin_ids[[i]]),
       unlist(hit$origin_ids))), method = "radix"))
-    meta <- source_result_metadata(extension, hit, include_hypotheses = FALSE, peptide_db = peptide_db)
+    meta <- source_result_metadata(extension, hit, include_hypotheses = FALSE,
+      peptide_db = peptide_db, metadata_index = metadata_index)
     # A coincident somatic origin keeps the Core's grade and grade reason.
     meta$grade_reason <- if ("grade_reason" %in% names(out)) out$grade_reason[[i]] else NA_character_
     meta
   }), lapply(rows,
-    function(row) source_result_metadata(extension, row, include_hypotheses = FALSE, peptide_db = peptide_db)))
+    function(row) source_result_metadata(extension, row, include_hypotheses = FALSE,
+      peptide_db = peptide_db, metadata_index = metadata_index)))
   for (field in c("source_type", "source_event_id", "transcript_structure_id",
     "orf_hypothesis_id", "fusion_partners", "fusion_breakpoints",
     "splice_event_type", "splice_donor", "splice_acceptor",

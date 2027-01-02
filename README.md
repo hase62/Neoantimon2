@@ -168,6 +168,8 @@ Origin and Event records through a scratch index and assembles Native
 Candidate details one output page at a time. The
 [WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
 describes storage compatibility and the remaining whole-result operations.
+Source reporting may build a budget-limited event-position index to avoid
+repeatedly scanning the same Source observations for each Candidate.
 An explicitly selected experimental path stores Source and Candidate links in
 indexed checkpoints through prediction. Reporting and export can still
 materialize Source records and large Candidate groups. A complete WGS run

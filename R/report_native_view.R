@@ -37,6 +37,7 @@ report_native_view <- function(project, snapshot, source, raw, runs) {
   core <- snapshot$neoantigen_results
   indexed <- inherits(core, "neo_peptide_store")
   extra <- source_candidates_with_prediction(project, source, runs)
+  source_metadata <- if (length(extra) > 1L) source_metadata_index(source) else FALSE
   ids <- function(rows) vapply(rows, `[[`, "", "candidate_id")
   core_index <- if (!indexed) external_group_index(ids(core))
   extra_index <- external_group_index(ids(extra))
@@ -79,7 +80,8 @@ report_native_view <- function(project, snapshot, source, raw, runs) {
     }
     frame <- results_core_frame(core_rows, contract, display)
     if (!is.null(source))
-      frame <- source_results_merge(frame, source, extra[positions(extra_index, keys)])
+      frame <- source_results_merge(frame, source, extra[positions(extra_index, keys)],
+        metadata_index = source_metadata)
     if (anyDuplicated(frame$candidate_id) || !setequal(keys, frame$candidate_id))
       stop("Native report Candidate inventory mismatch")
     list(merged = rows, native = report_rows(frame[match(keys, frame$candidate_id), , drop = FALSE]))

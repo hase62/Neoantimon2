@@ -533,6 +533,12 @@ space for the serialized Events and the query inventory in addition to
 space for the export. The worker removes both indexes when done.
 Report keeps an Origin projection for the joins and reads the complete
 Origin records in batches when writing its table.
+For Source metadata, report can also reuse a temporary in-memory positional
+index over Source observations and canonical events across output pages.
+It retains original record order and duplicates. The index uses an estimated
+budget capped at 16 MiB and available cgroup resident headroom; when the
+estimate exceeds that allowance or records cannot be indexed safely, report
+uses the original scan. The allowance is not a hard process memory limit.
 
 Reconstruction and translation publish small Context arrays as ordinary RDS.
 Larger outputs spill as they are generated to a versioned SQLite checkpoint
