@@ -71,4 +71,13 @@ test_that("one-way lookup verification requires matching unique binary keys", {
     expect_error(n$peptide_validate_group_lookup(db, 1), "key schema mismatch")
     DBI::dbDisconnect(db)
   }
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection",
+    "(grp TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(grp,id)) WITHOUT ROWID"))
+  DBI::dbExecute(db, paste("CREATE TABLE origin_group_lookup",
+    "(grp TEXT NOT NULL,id TEXT COLLATE NOCASE NOT NULL,PRIMARY KEY(grp,id)) WITHOUT ROWID"))
+  DBI::dbExecute(db, "INSERT INTO grouping_projection VALUES ('a','b')")
+  DBI::dbExecute(db, "INSERT INTO origin_group_lookup VALUES ('a','b')")
+  expect_error(n$peptide_validate_group_lookup(db, 1), "key schema mismatch")
 })
