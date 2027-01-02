@@ -81,13 +81,32 @@ report_link_store <- function(directory) {
     }
     invisible(NULL)
   }
-  mapping_presence <- function(ids) {
-    if (!mapping_count || !length(ids)) return(character())
+  # Most Origins have only a few mappings. Fetch a small complete page in one
+  # query; if a group or its contents are large, retain only its keys and use
+  # mapping_visit() to stream each Origin without expanding the whole group.
+  mapping_prefetch <- function(ids) {
+    if (!mapping_count || !length(ids)) return(list(present = character(), rows = list()))
     ids <- unique(ids)
     if (length(ids) > 128L || anyNA(ids)) stop("Invalid report mapping presence page")
     marks <- paste(rep("?", length(ids)), collapse = ",")
-    DBI::dbGetQuery(db, paste0("SELECT DISTINCT origin_id FROM mappings WHERE origin_id IN (",
-      marks, ")"), params = as.list(ids))$origin_id
+    condition <- paste0(" origin_id IN (", marks, ")")
+    summary <- DBI::dbGetQuery(db, paste0("SELECT origin_id, count(*) AS n, ",
+      "sum(length(CAST(origin_id AS BLOB)) + length(CAST(domain AS BLOB)) + length(CAST(event_id AS BLOB)) + ",
+      "length(CAST(source_field AS BLOB))) AS bytes FROM mappings WHERE", condition,
+      " GROUP BY origin_id"), params = as.list(ids))
+    if (!nrow(summary)) return(list(present = character(), rows = list()))
+    if (anyNA(summary$bytes)) stop("Invalid report mapping inventory")
+    if (sum(summary$n) > 256L || sum(summary$bytes) > min(budget, 1024^2))
+      return(list(present = summary$origin_id, rows = NULL))
+    page <- DBI::dbGetQuery(db, paste0("SELECT origin_id, domain, event_id, source_field ",
+      "FROM mappings WHERE", condition, " ORDER BY rowid"), params = as.list(ids))
+    if (nrow(page) != sum(summary$n) ||
+        sum(nchar(page$origin_id, type = "bytes") + nchar(page$domain, type = "bytes") + nchar(page$event_id, type = "bytes") +
+          nchar(page$source_field, type = "bytes")) != sum(summary$bytes))
+      stop("Invalid report mapping page")
+    rows <- lapply(seq_len(nrow(page)), function(i) list(origin_id = page$origin_id[[i]],
+      domain = page$domain[[i]], id = page$event_id[[i]], field = page$source_field[[i]]))
+    list(present = summary$origin_id, rows = split(rows, page$origin_id))
   }
   pending <- vector("list", 256L)
   used <- 0L
@@ -180,6 +199,6 @@ report_link_store <- function(directory) {
   ready <- TRUE
   list(append = append, seal = seal, visit = visit, replay = replay, index = index,
     mapping_append = mapping_append, mapping_seal = mapping_seal,
-    mapping_visit = mapping_visit, mapping_presence = mapping_presence,
+    mapping_visit = mapping_visit, mapping_prefetch = mapping_prefetch,
     source_refs = source_refs, close = close)
 }

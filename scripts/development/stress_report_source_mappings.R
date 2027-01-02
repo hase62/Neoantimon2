@@ -24,9 +24,12 @@ if (mode == 'memory') {
  store$mapping_seal()
  for (first in seq.int(1L,count,by=128L)) {
   ids<-sprintf('origin-%09d',seq.int(first,min(count,first+127L)))
-  found<-store$mapping_presence(ids)
-  if(!setequal(ids,found))stop('Origin mapping membership mismatch')
-  for(id in ids) store$mapping_visit(id,function(row)serialize(row,con,version=3L))
+  page<-store$mapping_prefetch(ids)
+  if(!setequal(ids,page$present))stop('Origin mapping membership mismatch')
+  for(id in ids) {
+   if (is.null(page$rows)) store$mapping_visit(id,function(row)serialize(row,con,version=3L))
+   else for (row in page$rows[[id]]) serialize(row,con,version=3L)
+  }
  }
  store$close();unlink(folder,recursive=TRUE)
 }

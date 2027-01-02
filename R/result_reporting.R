@@ -203,11 +203,14 @@ report_catalog <- function(graph, link_store = NULL) {
   unlinked <- logical(length(graph$origins))
   core <- list()
   mapped_origins <- character()
+  mapping_rows <- NULL
   link_page_budget <- if (!is.null(link_store)) min(8 * 1024^2, wgs_memory_budget()$byte_batch)
   for (i in seq_along(graph$origins)) {
     if (!is.null(link_store) && (i - 1L) %% 128L == 0L) {
       page <- graph$origins[seq.int(i, min(i + 127L, length(graph$origins)))]
-      mapped_origins <- link_store$mapping_presence(vapply(page, `[[`, "", "origin_id"))
+      prefetched <- link_store$mapping_prefetch(vapply(page, `[[`, "", "origin_id"))
+      mapped_origins <- prefetched$present
+      mapping_rows <- prefetched$rows
     }
     if (indexed && (i - 1L) %% 128L == 0L) {
       page <- graph$origins[seq.int(i, min(i + 127L, length(graph$origins)))]
@@ -247,7 +250,15 @@ report_catalog <- function(graph, link_store = NULL) {
       put(m$domain, m$id, m$field)
     }
     if (is.null(link_store)) for (m in mapping_index[[o$origin_id]]) add_mapping(m)
-    else if (o$origin_id %in% mapped_origins) link_store$mapping_visit(o$origin_id, add_mapping)
+    else if (o$origin_id %in% mapped_origins) {
+      if (is.null(mapping_rows)) link_store$mapping_visit(o$origin_id, add_mapping)
+      else {
+        group <- mapping_rows[[o$origin_id]]
+        if (!length(group)) stop("Missing report mapping page")
+        for (m in group) add_mapping(m)
+      }
+      if (!mapped) stop("Missing report mapping page")
+    }
     if (!mapped && !is.null(o$source_antigen_key) && !identical(o$source_domain, "provided_peptide")) {
       # Exact registered identity only. Never infer a namespace from an ID prefix.
       at <- structure_by_id[[o$source_antigen_key]]
