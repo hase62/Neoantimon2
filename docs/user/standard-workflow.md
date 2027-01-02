@@ -619,8 +619,13 @@ An indexed streamed report keeps Source and long-read peptide-to-Origin
 mappings in a temporary disk index instead of building an additional complete
 in-memory mapping. Event references for one Origin are shared while links are
 assembled and written in size-aware pages. A report row still contains its
-complete source set, and Source records and other report indexes may still be
-materialized. Allow space in the report's temporary directory for the index.
+complete source set. For indexed streamed reports, verified staged Source
+Origins and peptide metadata are read in pages, rather than materializing the
+complete Source Origin and self-match collections a second time. Source
+Candidate records, Origin IDs, some report indexes, and individual large
+records can still require substantial memory. Full-object APIs and older
+checkpoint readers retain their existing behavior. Allow space in the report's
+temporary directory for the index.
 
 The public R API can materialize all prediction records on request. Large
 indexed somatic CLI reports assemble Native Candidate views and VAF

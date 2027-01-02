@@ -186,13 +186,18 @@ report_catalog <- function(graph, link_store = NULL) {
   mappings <- if (is.null(link_store)) list() else NULL
   for (family in c("source", "long_read")) {
     field <- if (family == "source") "source_event_id" else "long_read_source_event_id"
-    for (p in external_annotation_records(graph, family, "peptides"))
+    add_peptide <- function(p)
       if (!is.null(p$origin_id) && !is.null(p[[field]])) {
         mapping <- list(origin_id = p$origin_id, domain = family, id = p[[field]],
           field = paste(family, "peptides", field, sep = "."))
-        if (is.null(link_store)) mappings[[length(mappings) + 1L]] <- mapping
+        if (is.null(link_store)) mappings[[length(mappings) + 1L]] <<- mapping
         else link_store$mapping_append(mapping)
       }
+    peptides <- graph$annotations[[family]]$peptides
+    if (inherits(peptides, "neo_source_peptide_view")) {
+      if (family != "source" || is.null(link_store)) stop("Invalid streamed Source mapping")
+      source_peptide_visit(peptides, function(rows) for (p in rows) add_peptide(p))
+    } else for (p in external_annotation_records(graph, family, "peptides")) add_peptide(p)
   }
   if (is.null(link_store)) mapping_index <- report_index(mappings, "origin_id")
   else link_store$mapping_seal()
@@ -1164,7 +1169,7 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   }
   indexed_native <- is.null(native) && !return_tables && report_native_view_allowed(project, snapshot)
   source <- source_read(project, materialize_hypotheses = return_tables ||
-    longitudinal_aggregate(project))
+    longitudinal_aggregate(project), report_projection = indexed_native)
   if (indexed_native) {
     native <- report_measure("report_read_native", report_native_view(project, snapshot, source, raw, runs))
     on.exit(native$close(), add = TRUE)
@@ -1302,6 +1307,9 @@ report_bundle <- function(project, dir = NULL, analyses = list(), candidate_id =
   report_measure("report_verify_hashes", {
     report_check_storage(manifest, format)
     for(t in manifest$tables)if(!identical(external_sha(file.path(tmp,t$file)),t$sha256))stop("Reporting integrity failure")
+    source_store <- graph$origin_view$source
+    if (!is.null(source_store) && !identical(external_sha(source_store$path), source_store$checksum))
+      stop("Source Origin store changed during reporting")
   })
   if(!file.rename(tmp,target))stop("Cannot store report atomically")
   result <- list(path = target, tables = if (return_tables) out$tables else NULL, manifest = manifest)

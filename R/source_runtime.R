@@ -538,14 +538,14 @@ source_stage_run <- function(project, phase_rows = list(), prior_self = NULL,
   })
 }
 
-source_read <- function(project, materialize_hypotheses = TRUE) {
+source_read <- function(project, materialize_hypotheses = TRUE, report_projection = FALSE) {
   if (!length(source_inputs(project))) return(NULL)
   cp <- Filter(function(x) x$step_id == "source_event_extension",
     read_manifest(project$path)$checkpoints)
   if (length(cp) != 1L || cp[[1L]]$status != "COMPLETED")
     stop("Source extension checkpoint missing")
   verify_checkpoint_outputs(cp[[1L]], project$path)
-  source_read_stage(project, cp[[1L]], materialize_hypotheses)
+  source_read_stage(project, cp[[1L]], materialize_hypotheses, report_projection = report_projection)
 }
 
 # Verify the persisted Source checkpoint without constructing the public
@@ -565,7 +565,7 @@ source_verify_checkpoint <- function(project) {
 }
 
 source_read_stage <- function(project, checkpoint, materialize_hypotheses, validate = TRUE,
-                              return_staged = FALSE, preloaded = NULL) {
+                              return_staged = FALSE, preloaded = NULL, report_projection = FALSE) {
   x <- if (is.null(preloaded)) readRDS(source_stage_path(project)) else preloaded
   if (inherits(x, "neo_source_staged_checkpoint")) {
     if (!identical(x$schema_version, source_extension_version()) ||
@@ -579,7 +579,8 @@ source_read_stage <- function(project, checkpoint, materialize_hypotheses, valid
       stop("Source extension checkpoint inventory mismatch")
     verify_checkpoint_outputs(checkpoint, project$path)
     opened <- source_staged_open(project, file.path(project$path, x$directory), x$inventory_sha256)
-    return(if (return_staged) opened else source_staged_materialize(opened, materialize_hypotheses))
+    return(if (return_staged) opened else source_staged_materialize(opened, materialize_hypotheses,
+      report_projection = report_projection))
   }
   if (return_staged) stop("Source checkpoint does not contain staged stores")
   if (!identical(x$schema_version, source_extension_version()))
@@ -597,8 +598,15 @@ source_read_stage <- function(project, checkpoint, materialize_hypotheses, valid
 
 source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE) {
   origin_ids <- unlist(candidate$origin_ids)
-  records <- Filter(function(x) x$origin_id %in% origin_ids, extension$peptides)
-  ids <- unique(vapply(records, `[[`, "", "source_event_id"))
+  if (inherits(extension$peptides, "neo_source_peptide_view")) {
+    summary <- source_peptide_metadata(extension$peptides, origin_ids)
+  } else {
+    records <- Filter(function(x) x$origin_id %in% origin_ids, extension$peptides)
+    fields <- c("source_event_id", "source_type", "transcript_structure_id", "orf_hypothesis_id")
+    summary <- stats::setNames(lapply(fields, function(field)
+      unique(vapply(records, `[[`, "", field))), fields)
+  }
+  ids <- summary$source_event_id
   events <- Filter(function(x) x$source_event_id %in% ids, extension$observations)
   canonical <- Filter(function(x) x$source_event_id %in% ids,
     extension$canonical_events)
@@ -608,12 +616,10 @@ source_result_metadata <- function(extension, candidate, include_hypotheses = TR
   splice <- Filter(function(x) x$structure$source_type %in% c("exon_skip",
     "alternative_donor", "alternative_acceptor", "retained_intron", "novel_junction"), canonical)
   bp <- function(x) paste(x$contig, x$position, x$strand, sep = ":")
-  list(source_type = paste(sort(unique(vapply(records, `[[`, "", "source_type"))),
+  list(source_type = paste(sort(summary$source_type),
     collapse = ";"), source_event_id = paste(sort(ids), collapse = ";"),
-    transcript_structure_id = paste(sort(unique(vapply(records, `[[`, "",
-      "transcript_structure_id"))), collapse = ";"),
-    orf_hypothesis_id = paste(sort(unique(vapply(records, `[[`, "",
-      "orf_hypothesis_id"))), collapse = ";"),
+    transcript_structure_id = paste(sort(summary$transcript_structure_id), collapse = ";"),
+    orf_hypothesis_id = paste(sort(summary$orf_hypothesis_id), collapse = ";"),
     fusion_partners = paste(vapply(fusion, function(x) paste(vapply(
       x$structure$genes, `[[`, "", "name"), collapse = "--"), ""),
       collapse = ";"),

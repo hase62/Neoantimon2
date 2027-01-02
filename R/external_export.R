@@ -221,6 +221,12 @@ external_candidate_fragment <- function(candidates, project_batch) {
 
 external_snapshot_graph <- function(project, snapshot, source, lr, priority, peptide,
                                     report_extensions = FALSE) {
+  source_store <- attr(source, "neo_source_origin_store")
+  if (!is.null(source_store)) {
+    if (!report_extensions || !inherits(snapshot$peptide_origins, "neo_peptide_store"))
+      stop("Indexed Source Origins require an indexed report graph")
+    attr(source, "neo_source_origin_store") <- NULL
+  }
   core <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
   extended <- !is.null(source) || !is.null(lr)
   annotations <- list(core_peptides = peptide, source = source, long_read = lr)
@@ -233,7 +239,7 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
   added_origins <- c(source$origins, lr$origins)
   origins <- if (!indexed) c(snapshot$peptide_origins, added_origins)
   view <- if (indexed) external_measure(project, "export_origin_index",
-    merged_runtime_origins(snapshot$peptide_origins, added_origins))
+    merged_runtime_origins(snapshot$peptide_origins, added_origins, source_store))
   candidate_store <- inherits(core, "neo_peptide_store")
   added_candidates <- c(source$candidates, lr$candidates)
   graph <- external_measure(project, "export_graph_links", external_merge_graph(
@@ -280,9 +286,13 @@ external_snapshot_graph <- function(project, snapshot, source, lr, priority, pep
     hypothesis_store <- annotations$source$hypotheses
     streamed <- inherits(hypothesis_store, "neo_source_hypothesis_store")
     if (streamed) annotations$source["hypotheses"] <- list(list())
+    peptide_view <- annotations$source$peptides
+    streamed_peptides <- inherits(peptide_view, "neo_source_peptide_view")
+    if (streamed_peptides) annotations$source["peptides"] <- list(list())
     graph$annotations[c("source", "long_read")] <- external_measure(project,
       "export_extension_annotations_normalize", external_plain(annotations[c("source", "long_read")]))
     if (streamed) graph$annotations$source$hypotheses <- hypothesis_store
+    if (streamed_peptides) graph$annotations$source$peptides <- peptide_view
   }
   graph
 }

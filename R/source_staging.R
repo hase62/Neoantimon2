@@ -132,19 +132,26 @@ source_staged_open <- function(project, directory, inventory_sha256) {
 
 # Compatibility helper for callers explicitly requesting the complete result.
 # This deliberately allocates the full result and is not the bounded CLI path.
-source_staged_materialize <- function(staged, materialize_hypotheses = TRUE) {
+source_staged_materialize <- function(staged, materialize_hypotheses = TRUE,
+                                      report_projection = FALSE) {
   if (!inherits(staged, "neo_source_staged_extension")) stop("Invalid Source staging")
   count <- staged$origins$count
-  origins <- peptides <- vector("list", count)
-  seen <- 0
-  source_record_visit(staged$origins, function(o, p, ordinal) {
-    positions <- seen + seq_along(o)
-    origins[positions] <<- o
-    peptides[positions] <<- p
-    seen <<- seen + length(o)
-  })
-  if (seen != count) stop("Source Origin materialization count mismatch")
-  self <- source_self_with(staged$self, function(db) {
+  origins <- if (report_projection) list() else vector("list", count)
+  if (report_projection) peptides <- structure(list(store = staged$origins),
+    class = "neo_source_peptide_view") else {
+    peptides <- vector("list", count)
+    seen <- 0
+    source_record_visit(staged$origins, function(o, p, ordinal) {
+      positions <- seen + seq_along(o)
+      origins[positions] <<- o
+      peptides[positions] <<- p
+      seen <<- seen + length(o)
+    })
+    if (seen != count) stop("Source Origin materialization count mismatch")
+  }
+  # The streamed report consumes candidate fields, not the per-sequence self
+  # inventory. source_staged_open() already validates every self payload.
+  self <- if (report_projection) list() else source_self_with(staged$self, function(db) {
     result <- vector("list", staged$self$count)
     keys <- character(staged$self$count)
     query <- DBI::dbSendQuery(db, "SELECT seq, payload FROM self ORDER BY seq")
@@ -163,6 +170,8 @@ source_staged_materialize <- function(staged, materialize_hypotheses = TRUE) {
   })
   metadata <- staged$metadata
   if (materialize_hypotheses) metadata$hypotheses <- source_hypothesis_collect(metadata$hypotheses)
-  c(metadata, list(origins = origins, peptides = peptides,
+  result <- c(metadata, list(origins = origins, peptides = peptides,
     candidates = source_candidate_materialize(staged$candidates), self_matches = self))
+  if (report_projection) attr(result, "neo_source_origin_store") <- staged$origins
+  result
 }

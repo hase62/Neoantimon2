@@ -230,6 +230,21 @@ test_that("the CLI can defer verified Origins and rejects disagreement with its 
   conflict <- full$peptide_origins[[1L]]
   conflict$gene_symbol <- "CONFLICT"
   expect_error(ns$merged_runtime_origins(deferred$peptide_origins, list(conflict)), "ANNOTATION_CONFLICT")
+  source_store <- function(row) {
+    path <- tempfile(fileext = ".sqlite")
+    writer <- ns$source_record_writer(path)
+    writer$add(row, list(origin_id = row$origin_id))
+    ns$source_record_open(writer$finish(), pending = path)
+  }
+  shared <- source_store(full$peptide_origins[[1L]])
+  on.exit(unlink(shared$path), add = TRUE)
+  both <- ns$merged_runtime_origins(deferred$peptide_origins, list(), shared)
+  expect_identical(both$ids, ids)
+  expect_identical(ns$with_merged_runtime_origins(both, function(get, visit) get(both$ids)),
+    full$peptide_origins)
+  bad <- source_store(conflict)
+  on.exit(unlink(bad$path), add = TRUE)
+  expect_error(ns$merged_runtime_origins(deferred$peptide_origins, list(), bad), "ANNOTATION_CONFLICT")
   extension <- list(origins = list(added), candidates = full$neoantigen_results[1L])
   legacy_graph <- ns$external_snapshot_graph(p, full, extension, NULL, NULL, NULL)
   indexed_graph <- ns$external_snapshot_graph(p, deferred, extension, NULL, NULL, NULL)

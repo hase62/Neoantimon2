@@ -127,6 +127,34 @@ test_that("experimental Source checkpoint feeds indexed prediction without chang
   expect_identical(vapply(new, `[[`, "", "step_id"), vapply(old, `[[`, "", "step_id"))
   expect_identical(neo_results(staged), neo_results(legacy))
   expect_identical(ns$source_read(staged), ns$source_read(legacy))
+  full_source <- ns$source_read(staged, materialize_hypotheses = FALSE)
+  indexed_source <- ns$source_read(staged, materialize_hypotheses = FALSE, report_projection = TRUE)
+  expect_length(indexed_source$origins, 0L)
+  expect_length(indexed_source$self_matches, 0L)
+  expect_s3_class(indexed_source$peptides, "neo_source_peptide_view")
+  peptide_rows <- list()
+  ns$source_peptide_visit(indexed_source$peptides, function(rows) peptide_rows <<- c(peptide_rows, rows))
+  expect_identical(peptide_rows, full_source$peptides)
+  expect_identical(indexed_source$candidates, full_source$candidates)
+  for (candidate in full_source$candidates)
+    expect_identical(ns$source_result_metadata(indexed_source, candidate, include_hypotheses = FALSE),
+      ns$source_result_metadata(full_source, candidate, include_hypotheses = FALSE))
+  if (length(full_source$candidates)) {
+    candidate <- full_source$candidates[[1L]]
+    candidate$origin_ids <- c(rev(candidate$origin_ids), list("not-a-Source-Origin"))
+    expect_identical(ns$source_result_metadata(indexed_source, candidate, include_hypotheses = FALSE),
+      ns$source_result_metadata(full_source, candidate, include_hypotheses = FALSE))
+  }
+  expect_s3_class(attr(indexed_source, "neo_source_origin_store"), "neo_source_record_store")
+  snapshot <- ns$read_runtime_snapshot(staged, indexed = TRUE, stream_candidates = TRUE)
+  expect_s3_class(snapshot$peptide_origins, "neo_peptide_store")
+  full_view <- ns$merged_runtime_origins(snapshot$peptide_origins, full_source$origins)
+  indexed_view <- ns$merged_runtime_origins(snapshot$peptide_origins, list(),
+    attr(indexed_source, "neo_source_origin_store"))
+  expect_identical(indexed_view$ids, full_view$ids)
+  expect_identical(ns$with_merged_runtime_origins(indexed_view, function(get, visit) get(indexed_view$ids)),
+    ns$with_merged_runtime_origins(full_view, function(get, visit) get(full_view$ids)))
+  expect_identical(ns$report_origin_projection(indexed_view), ns$report_origin_projection(full_view))
   local_mocked_bindings(source_staged_materialize = function(...) stop("Source fully materialized"),
     .package = "Neoantimon2")
   expect_silent(ns$read_runtime_snapshot(staged, indexed = TRUE, stream_candidates = TRUE))
@@ -171,6 +199,70 @@ test_that("Source self validation detects damaged payloads and sequence inventor
   DBI::dbDisconnect(db)
   store$checksum <- ns$external_sha(duplicate)
   expect_error(ns$source_self_validate(store), "sequence inventory mismatch")
+})
+
+test_that("streamed report rejects Source Origin changes before publication", {
+  ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite-v3", NEO_SOURCE_STORAGE = "sqlite-v1")
+  base <- predictor_test_project()
+  core <- list(input_id = "predictor-fixture", input_role = "somatic_vcf",
+    sample_id = "sample-1", path = base$inputs[[1L]]$resolved_path)
+  p <- neo_project(samples = base$samples, config = base$config,
+    hla = list("patient-1" = "HLA-A*02:01"),
+    inputs = list(core, source_fixture_input("star-fusion-cases.tsv", "star_fusion")))
+  p <- neo_run(p)
+  snapshot <- ns$read_runtime_snapshot(p, indexed = TRUE, stream_candidates = TRUE)
+  source <- ns$source_read(p, materialize_hypotheses = FALSE, report_projection = TRUE)
+  path <- attr(source, "neo_source_origin_store")$path
+  original <- ns$report_write_table
+  changed <- FALSE
+  local_mocked_bindings(report_write_table = function(...) {
+    result <- original(...)
+    if (!changed) {
+      cat("x", file = path, append = TRUE)
+      changed <<- TRUE
+    }
+    result
+  }, report_native_view_allowed = function(...) TRUE, .package = "Neoantimon2")
+  target <- tempfile("source-report-corruption-")
+  expect_error(ns$report_bundle(p, dir = target, snapshot = snapshot, return_tables = FALSE),
+    "Source Origin store changed during reporting")
+  expect_true(changed)
+  expect_false(file.exists(target))
+})
+
+test_that("Source metadata projection preserves large reordered Origin sets", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  root <- withr::local_tempdir()
+  staged <- ns$source_extension_stage_internal(p, file.path(root, "source"))
+  first <- NULL
+  ns$source_record_visit(staged$origins, function(origins, peptides, ordinal) {
+    if (is.null(first)) first <<- list(origin = origins[[1L]], peptide = peptides[[1L]])
+  })
+  expect_false(is.null(first))
+  path <- file.path(root, "synthetic-origins.sqlite")
+  writer <- ns$source_record_writer(path)
+  ids <- sprintf("synthetic-origin-%04d", seq_len(301L))
+  peptides <- vector("list", length(ids))
+  for (i in seq_along(ids)) {
+    origin <- first$origin; peptide <- first$peptide
+    origin$origin_id <- peptide$origin_id <- ids[[i]]
+    origin$source_antigen_key <- peptide$source_event_id <- sprintf("source-%04d", i %% 73L)
+    origin$haplotype_id <- peptide$transcript_structure_id <- sprintf("structure-%04d", i %% 37L)
+    origin$sequence_context_id <- peptide$orf_hypothesis_id <- sprintf("orf-%04d", i %% 53L)
+    peptide$source_type <- c("fusion", "exon_skip")[[1L + i %% 2L]]
+    writer$add(origin, peptide)
+    peptides[[i]] <- peptide
+  }
+  store <- ns$source_record_open(writer$finish(), pending = path)
+  full <- list(peptides = peptides, observations = list(), canonical_events = list(), hypotheses = list())
+  projected <- full
+  projected$peptides <- structure(list(store = store), class = "neo_source_peptide_view")
+  candidate <- list(origin_ids = as.list(c(rev(ids), ids[[1L]], "missing")))
+  expect_identical(ns$source_result_metadata(projected, candidate, FALSE),
+    ns$source_result_metadata(full, candidate, FALSE))
 })
 
 test_that("requested Source staging rejects unavailable prerequisites", {

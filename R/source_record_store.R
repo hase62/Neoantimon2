@@ -109,6 +109,80 @@ source_record_decode <- function(page, emitted) {
   list(origins = origins, peptides = peptides)
 }
 
+# The paired peptide was already checked when the Source checkpoint opened.
+# Report Origin pages need not decode and retain it a second time.
+source_origin_decode <- function(page, emitted) {
+  origins <- lapply(as.list(page$origin), function(blob) unserialize(memDecompress(blob, "gzip")))
+  if (!identical(vapply(origins, `[[`, "", "origin_id"), page$id) ||
+      !identical(vapply(origins, `[[`, "", "sample_peptide_id"), page$grp) ||
+      any(page$ordinal < 1 | page$ordinal > emitted)) stop("Source Origin index mismatch")
+  origins
+}
+
+source_peptide_decode <- function(page, emitted) {
+  rows <- lapply(as.list(page$peptide), function(blob) unserialize(memDecompress(blob, "gzip")))
+  if (!identical(vapply(rows, `[[`, "", "origin_id"), page$id) ||
+      any(page$ordinal < 1 | page$ordinal > emitted)) stop("Source peptide index mismatch")
+  rows
+}
+
+source_peptide_visit <- function(view, visit) {
+  if (!inherits(view, "neo_source_peptide_view") || !is.function(visit))
+    stop("Invalid Source peptide view")
+  store <- view$store
+  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+  on.exit(DBI::dbDisconnect(db))
+  cursor <- 0
+  count <- 0
+  batch <- external_export_page_size(store$max_record_bytes)
+  repeat {
+    page <- DBI::dbGetQuery(db, paste("SELECT id, ordinal, peptide FROM origins",
+      "WHERE ordinal > ? ORDER BY ordinal LIMIT ?"), params = list(cursor, batch))
+    if (!nrow(page)) break
+    visit(source_peptide_decode(page, store$emitted))
+    count <- count + nrow(page)
+    cursor <- page$ordinal[[nrow(page)]]
+  }
+  if (count != store$count) stop("Source peptide inventory mismatch")
+  invisible(count)
+}
+
+# Only the fields used by Source metadata are retained. Core-only Origin IDs
+# are intentionally ignored, as in filtering the complete Source peptide list.
+source_peptide_metadata <- function(view, ids) {
+  if (!inherits(view, "neo_source_peptide_view")) stop("Invalid Source peptide view")
+  ids <- unique(as.character(ids))
+  fields <- c("source_event_id", "source_type", "transcript_structure_id", "orf_hypothesis_id")
+  if (!length(ids)) return(stats::setNames(rep(list(character()), length(fields)), fields))
+  store <- view$store
+  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+  on.exit(DBI::dbDisconnect(db))
+  seen <- stats::setNames(lapply(fields, function(x) new.env(hash = TRUE, parent = emptyenv())), fields)
+  values <- stats::setNames(rep(list(list()), length(fields)), fields)
+  batch <- external_export_page_size(store$max_record_bytes)
+  for (start in seq.int(1L, length(ids), by = batch)) {
+    part <- ids[seq.int(start, min(start + batch - 1L, length(ids)))]
+    marks <- paste(rep("?", length(part)), collapse = ",")
+    page <- DBI::dbGetQuery(db, paste0("SELECT id, ordinal, peptide FROM origins WHERE id IN (", marks, ")"),
+      params = as.list(part))
+    if (nrow(page)) {
+      rows <- source_peptide_decode(page, store$emitted)
+      for (field in fields) {
+        page_values <- unique(vapply(rows, `[[`, "", field))
+        fresh <- vapply(page_values, function(value) {
+          key <- if (is.na(value)) "n" else paste0("v", enc2utf8(value))
+          if (exists(key, envir = seen[[field]], inherits = FALSE)) return(FALSE)
+          assign(key, TRUE, envir = seen[[field]])
+          TRUE
+        }, TRUE)
+        if (any(fresh)) values[[field]][[length(values[[field]]) + 1L]] <- page_values[fresh]
+      }
+    }
+  }
+  stats::setNames(lapply(fields, function(field)
+    unlist(values[[field]], use.names = FALSE)), fields)
+}
+
 source_record_visit <- function(store, visit, by_group = FALSE, group = NULL) {
   if (!inherits(store, "neo_source_record_store") || is.null(store$path))
     stop("Source record store is not open")
