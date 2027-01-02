@@ -26,7 +26,8 @@ DBI::dbExecute(db, "ATTACH DATABASE ? AS source", params = list(uri))
 if (DBI::dbGetQuery(db, "PRAGMA source.application_id")[[1L]][[1L]] != 1313165129)
   stop("Synthetic fixture marker required")
 DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_pending",
-  "(id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL)"))
+  "(id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL,",
+  "payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0))"))
 cursor <- NULL
 copied <- max_projection <- max_keys <- 0
 started <- proc.time()
@@ -37,7 +38,8 @@ repeat {
   if (!nrow(page)) break
   upper <- list(page$grp[[nrow(page)]], page$id[[nrow(page)]])
   inserted <- ns$peptide_store_transaction(db, DBI::dbExecute(db, paste(
-    "INSERT INTO grouping_pending SELECT id,grp,seq,projection FROM source.grouping_projection WHERE",
+    "INSERT INTO grouping_pending SELECT id,grp,seq,projection,",
+    "length(projection) + coalesce(length(CAST(seq AS BLOB)),0) FROM source.grouping_projection WHERE",
     if (length(cursor)) "(grp,id)>(?,?) AND" else "", "(grp,id)<=(?,?) ORDER BY grp,id"),
     params = c(cursor, upper)))
   if (inserted != nrow(page)) stop("Synthetic source inventory mismatch")

@@ -675,38 +675,56 @@ peptide_finalize_grouping_projection <- function(db, project, byte_limit,
     DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection",
       "(grp TEXT NOT NULL, id TEXT NOT NULL UNIQUE, seq TEXT, projection BLOB NOT NULL,",
       "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
-    DBI::dbExecute(db, "CREATE INDEX temp.grouping_pending_order ON grouping_pending (grp,id)")
-    # Bound each insert transaction by the largest observed projection and
-    # key as well as by record count. A single oversized record is indivisible.
-    per_row <- max(1, max_projection_bytes + 2 * max_projection_key_bytes + 512)
-    projection_batch <- as.integer(max(1, min(4096, floor(byte_limit / per_row))))
+    DBI::dbExecute(db, paste("CREATE INDEX temp.grouping_pending_order",
+      "ON grouping_pending (grp,id,payload_bytes)"))
+    # Fetch only keys and recorded lengths through a covering index. Batch by
+    # each row's estimated size, including sequence bytes, rather than letting
+    # one large projection force every small row into its own transaction.
+    per_key <- max(1, 2 * max_projection_key_bytes + 512)
+    projection_batch <- as.integer(max(1, min(4096, floor(byte_limit / per_key))))
     tick_projection <- run_progress_tick(project, "peptide_grouping_projection_finalize")
     cursor <- NULL
-    copied <- batches <- 0
+    copied <- batches <- oversized <- max_batch_records <- max_batch_bytes <- 0
     repeat {
-      page <- DBI::dbGetQuery(db, paste("SELECT grp,id FROM grouping_pending",
+      page <- DBI::dbGetQuery(db, paste("SELECT grp,id,payload_bytes FROM grouping_pending",
         if (length(cursor)) "WHERE (grp,id)>(?,?)" else "",
         "ORDER BY grp,id LIMIT ?"), params = c(cursor, list(projection_batch)))
       if (!nrow(page)) break
-      upper <- list(page$grp[[nrow(page)]], page$id[[nrow(page)]])
-      expected <- nrow(page)
-      inserted <- peptide_store_transaction(db, DBI::dbExecute(db, paste(
-        "INSERT INTO grouping_projection SELECT grp,id,seq,projection FROM grouping_pending WHERE",
-        if (length(cursor)) "(grp,id)>(?,?) AND" else "", "(grp,id)<=(?,?) ORDER BY grp,id"),
-        params = c(cursor, upper)))
-      if (inserted != expected) stop("Peptide projection batch inventory mismatch")
+      estimated <- as.double(page$payload_bytes) +
+        2 * (nchar(page$grp, type = "bytes") + nchar(page$id, type = "bytes")) + 512
+      if (any(!is.finite(estimated)) || any(estimated < 0)) stop("Invalid Peptide projection size")
+      within <- which(cumsum(estimated) <= byte_limit)
+      expected <- if (length(within)) max(within) else 1L
+      batch_bytes <- sum(estimated[seq_len(expected)])
+      if (batch_bytes > byte_limit) oversized <- oversized + 1
+      max_batch_bytes <- max(max_batch_bytes, batch_bytes)
+      max_batch_records <- max(max_batch_records, expected)
+      upper <- list(page$grp[[expected]], page$id[[expected]])
+      inserted <- peptide_store_transaction(db, {
+        actual <- DBI::dbExecute(db, paste(
+          "INSERT INTO grouping_projection SELECT grp,id,seq,projection FROM grouping_pending WHERE",
+          if (length(cursor)) "(grp,id)>(?,?) AND" else "",
+          "(grp,id)<=(?,?) AND payload_bytes=length(projection) +",
+          "coalesce(length(CAST(seq AS BLOB)),0) ORDER BY grp,id"), params = c(cursor, upper))
+        if (actual != expected) stop("Peptide projection batch inventory or size mismatch")
+        actual
+      })
       copied <- copied + inserted
       batches <- batches + 1
       cursor <- upper
       tick_projection(128L, list(projection_records = copied, projection_batches = batches,
-        projection_batch_records = projection_batch))
+        projection_batch_records = projection_batch, projection_max_batch_records = max_batch_records,
+        projection_max_batch_estimated_bytes = max_batch_bytes,
+        projection_oversized_records = oversized))
     }
     total <- DBI::dbGetQuery(db, "SELECT count(*) AS n FROM grouping_pending")$n[[1L]]
     if (copied != total) stop("Peptide projection inventory mismatch")
     DBI::dbExecute(db, "DROP TABLE grouping_pending")
     list(projection_records = copied, projection_batches = batches,
       projection_batch_records = projection_batch, max_projection_bytes = max_projection_bytes,
-      max_projection_key_bytes = max_projection_key_bytes)
+      max_projection_key_bytes = max_projection_key_bytes, projection_byte_limit = byte_limit,
+      projection_max_batch_records = max_batch_records, projection_max_batch_estimated_bytes = max_batch_bytes,
+      projection_oversized_records = oversized)
   }, detail = function(result) result)
 }
 
@@ -726,7 +744,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     paste0("PRAGMA temp.cache_size=-", cache[["temp"]]),
     "CREATE TABLE origins (id TEXT PRIMARY KEY, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB)",
     "CREATE TABLE incoming (id TEXT, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB, provenance BLOB, projection BLOB)",
-    "CREATE TEMP TABLE grouping_pending (id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL)",
+    "CREATE TEMP TABLE grouping_pending (id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL, payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0))",
     "CREATE TABLE incoming_reconstructions (id TEXT, ordinal INTEGER, reconstruction TEXT)",
     "CREATE TABLE occurrences (id TEXT, ordinal INTEGER, payload BLOB, PRIMARY KEY (id, ordinal)) WITHOUT ROWID",
     "CREATE TABLE occurrence_reconstructions (id TEXT, reconstruction TEXT, PRIMARY KEY (id, reconstruction)) WITHOUT ROWID",
@@ -763,7 +781,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
         "SELECT id, grp, seq, ordinal, origin, peptide FROM incoming ORDER BY ordinal"))
       projection_started <- if (ingest_profile) proc.time()[["elapsed"]] else NULL
       DBI::dbExecute(db, paste("INSERT OR IGNORE INTO grouping_pending",
-        "SELECT id, grp, seq, projection FROM incoming ORDER BY ordinal"))
+        "SELECT id, grp, seq, projection, length(projection) +",
+        "coalesce(length(CAST(seq AS BLOB)), 0) FROM incoming ORDER BY ordinal"))
       if (ingest_profile) projection_insert_sec <<- projection_insert_sec +
         proc.time()[["elapsed"]] - projection_started
       DBI::dbExecute(db, paste("INSERT INTO occurrences SELECT i.id, i.ordinal, i.provenance",

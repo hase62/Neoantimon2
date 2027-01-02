@@ -14,11 +14,25 @@ if (!fixture_projection) DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_pr
 DBI::dbExecute(db, paste("CREATE TEMP TABLE snapshot_origin_relations",
   "(grp TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (grp,id)) WITHOUT ROWID"))
 DBI::dbExecute(db, "CREATE TEMP TABLE candidate_group_counts (grp TEXT PRIMARY KEY,n INTEGER NOT NULL) WITHOUT ROWID")
+DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_pending",
+  "(id TEXT PRIMARY KEY,grp TEXT NOT NULL,seq TEXT,projection BLOB NOT NULL,",
+  "payload_bytes INTEGER NOT NULL)"))
+DBI::dbExecute(db, "CREATE INDEX temp.grouping_pending_order ON grouping_pending (grp,id,payload_bytes)")
+DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection_explain",
+  "(grp TEXT NOT NULL,id TEXT NOT NULL UNIQUE,seq TEXT,projection BLOB NOT NULL,",
+  "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
 plans <- list(
   legacy_group_page = list(paste("SELECT grp,id,seq,origin FROM origins",
     "WHERE (grp,id)>(?,?) ORDER BY grp,id LIMIT ?"), list("", "", 256L)),
   compact_group_page = list(paste("SELECT grp,id,seq,projection FROM grouping_projection",
     "WHERE (grp,id)>(?,?) ORDER BY grp,id LIMIT ?"), list("", "", 256L)),
+  projection_finalize_page = list(paste("SELECT grp,id,payload_bytes FROM grouping_pending",
+    "WHERE (grp,id)>(?,?) ORDER BY grp,id LIMIT ?"), list("", "", 256L)),
+  # The target is an equivalent empty TEMP table so the input fixture remains read-only.
+  projection_finalize_insert = list(paste("INSERT INTO grouping_projection_explain",
+    "SELECT grp,id,seq,projection FROM grouping_pending WHERE (grp,id)>(?,?) AND",
+    "(grp,id)<=(?,?) AND payload_bytes=length(projection) +",
+    "coalesce(length(CAST(seq AS BLOB)),0) ORDER BY grp,id"), list("", "", "z", "z")),
   representative = list("SELECT id,origin FROM origins WHERE id IN (?,?,?)", list("", "", "")),
   legacy_link_validation = list(paste("SELECT l.grp,l.id,l.phase_flag,o.grp,o.origin",
     "FROM candidate_origin_links l LEFT JOIN origins o ON o.id=l.id",

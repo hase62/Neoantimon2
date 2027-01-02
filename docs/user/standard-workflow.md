@@ -546,8 +546,9 @@ checkpoint reuse still requires matching fingerprints and verified files.
 
 Indexed Peptide generation first appends a small typed grouping projection to
 a temporary SQLite table keyed by Origin ID. After ingestion it orders the
-first-occurrence records by sample-peptide and Origin ID in bounded
-transactions; this avoids repeatedly rewriting randomly positioned projection
+first-occurrence records by sample-peptide and Origin ID in transactions
+bounded by estimated individual record and sequence sizes; one oversized
+record remains indivisible. This avoids repeatedly rewriting randomly positioned projection
 pages while large Origin records are being saved. SQLite builds the temporary
 ordering index as one operation; progress may not update until it finishes, and
 it can need additional temporary disk space. Candidate assembly reads each

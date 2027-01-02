@@ -252,9 +252,8 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   expect_length(projected, 1L)
   expect_equal(projected[[1L]]$projection_records, fanout_size)
   expect_gt(projected[[1L]]$projection_batches, 1)
-  expect_lte(projected[[1L]]$projection_batch_records *
-    (projected[[1L]]$max_projection_bytes + 2 * projected[[1L]]$max_projection_key_bytes + 512),
-    2^20 / 4)
+  expect_equal(projected[[1L]]$projection_oversized_records, 0)
+  expect_lte(projected[[1L]]$projection_max_batch_estimated_bytes, 2^20 / 4)
   old_fanout <- Neoantimon2:::peptide_store_read(fanout_v2$store)
   new_fanout <- Neoantimon2:::peptide_store_read(fanout_v3$store)
   independent_fanout <- Neoantimon2:::peptide_construct(project, contexts, events,
