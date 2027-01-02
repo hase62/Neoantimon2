@@ -15,12 +15,15 @@ DBI::dbExecute(db, paste("CREATE TEMP TABLE snapshot_origin_relations",
   "(grp TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (grp,id)) WITHOUT ROWID"))
 DBI::dbExecute(db, "CREATE TEMP TABLE candidate_group_counts (grp TEXT PRIMARY KEY,n INTEGER NOT NULL) WITHOUT ROWID")
 DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_pending",
-  "(id TEXT PRIMARY KEY,grp TEXT NOT NULL,seq TEXT,projection BLOB NOT NULL,",
+  "(id TEXT NOT NULL,grp TEXT NOT NULL,seq TEXT,projection BLOB NOT NULL,",
   "payload_bytes INTEGER NOT NULL)"))
 DBI::dbExecute(db, "CREATE INDEX temp.grouping_pending_order ON grouping_pending (grp,id,payload_bytes)")
 DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection_explain",
-  "(grp TEXT NOT NULL,id TEXT NOT NULL UNIQUE,seq TEXT,projection BLOB NOT NULL,",
+  "(grp TEXT NOT NULL,id TEXT NOT NULL,seq TEXT,projection BLOB NOT NULL,",
   "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
+DBI::dbExecute(db, paste("CREATE TEMP TABLE projection_incoming_explain",
+  "(id TEXT,grp TEXT,seq TEXT,ordinal INTEGER,projection BLOB)"))
+DBI::dbExecute(db, "CREATE TEMP TABLE projection_origin_explain (id TEXT PRIMARY KEY,ordinal INTEGER)")
 plans <- list(
   legacy_group_page = list(paste("SELECT grp,id,seq,origin FROM origins",
     "WHERE (grp,id)>(?,?) ORDER BY grp,id LIMIT ?"), list("", "", 256L)),
@@ -33,6 +36,10 @@ plans <- list(
     "SELECT grp,id,seq,projection FROM grouping_pending WHERE (grp,id)>(?,?) AND",
     "(grp,id)<=(?,?) AND payload_bytes=length(projection) +",
     "coalesce(length(CAST(seq AS BLOB)),0) ORDER BY grp,id"), list("", "", "z", "z")),
+  projection_ingest_accepted = list(paste("INSERT INTO grouping_pending",
+    "SELECT i.id,i.grp,i.seq,i.projection,length(i.projection) +",
+    "coalesce(length(CAST(i.seq AS BLOB)),0) FROM projection_incoming_explain i",
+    "JOIN projection_origin_explain o ON o.id=i.id AND o.ordinal=i.ordinal ORDER BY i.ordinal"), list()),
   representative = list("SELECT id,origin FROM origins WHERE id IN (?,?,?)", list("", "", "")),
   legacy_link_validation = list(paste("SELECT l.grp,l.id,l.phase_flag,o.grp,o.origin",
     "FROM candidate_origin_links l LEFT JOIN origins o ON o.id=l.id",

@@ -229,6 +229,17 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
         duplicate$peptide_phase_status <- "phase_dependent"
         append_pair(duplicate, peptide)
       }
+      if (i == 65L) {
+        duplicate <- fixture_origin
+        duplicate$origin_id <- "origin:synthetic-000001"
+        duplicate$sample_peptide_id <- "synthetic-cross-batch-wrong-group"
+        duplicate$gene_symbol <- "CROSS_BATCH_DUPLICATE_MUST_NOT_WIN"
+        duplicate$peptide_phase_status <- "phase_dependent"
+        duplicate_peptide <- fixture_peptide
+        duplicate_peptide$peptide_id <- duplicate$origin_id
+        duplicate_peptide$provenance_occurrences[[1L]]$reconstruction_id <- "reconstruction:cross-batch"
+        append_pair(duplicate, duplicate_peptide)
+      }
     }
   }, .package = "Neoantimon2")
   make_stress <- function(linked) {
@@ -261,6 +272,8 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   expect_identical(new_fanout$candidates, independent_fanout$candidates)
   expect_false(any(vapply(new_fanout$candidates, function(x)
     identical(x$sample_peptide_id, "synthetic-duplicate-wrong-group"), TRUE)))
+  expect_false(any(vapply(new_fanout$candidates, function(x)
+    identical(x$sample_peptide_id, "synthetic-cross-batch-wrong-group"), TRUE)))
   expect_identical(new_fanout, old_fanout)
   expect_true(any(vapply(new_fanout$candidates, function(x) length(x$origin_ids) == fanout_size, TRUE)))
   expect_true(any(vapply(new_fanout$peptides, function(x) length(x$provenance_occurrences) > 1L, TRUE)))

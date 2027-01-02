@@ -89,3 +89,32 @@ test_that("incorrect projection sizes roll back the current batch", {
   expect_equal(DBI::dbGetQuery(db, "SELECT count(*) AS n FROM grouping_projection")$n[[1L]], 0)
   expect_equal(DBI::dbGetQuery(db, "SELECT count(*) AS n FROM grouping_pending")$n[[1L]], 2)
 })
+
+test_that("duplicate IDs in different groups are rejected before publication", {
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_pending",
+    "(id TEXT NOT NULL, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL,",
+    "payload_bytes INTEGER NOT NULL)"))
+  blob <- serialize(list(status = "fixture"), NULL)
+  for (group in c("g-1", "g-2")) DBI::dbExecute(db,
+    "INSERT INTO grouping_pending VALUES (?,?,?,?,?)",
+    params = list("same-id", group, "AAAA", list(blob), length(blob) + 4L))
+  expect_error(Neoantimon2:::peptide_finalize_grouping_projection(db, list(path = NULL),
+    byte_limit = 4096, max_projection_bytes = length(blob), max_projection_key_bytes = 20),
+    "UNIQUE constraint failed")
+  expect_equal(DBI::dbGetQuery(db, "SELECT count(*) AS n FROM grouping_pending")$n[[1L]], 2)
+})
+
+test_that("missing pending projections fail before group construction", {
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  DBI::dbExecute(db, "CREATE TABLE origins (id TEXT PRIMARY KEY)")
+  DBI::dbExecute(db, "CREATE TEMP TABLE grouping_pending (id TEXT NOT NULL)")
+  DBI::dbExecute(db, "INSERT INTO origins VALUES ('one'),('two')")
+  DBI::dbExecute(db, "INSERT INTO grouping_pending VALUES ('one')")
+  expect_error(Neoantimon2:::peptide_validate_projection_source_inventory(db),
+    "projection source inventory mismatch")
+  DBI::dbExecute(db, "INSERT INTO grouping_pending VALUES ('two')")
+  expect_invisible(Neoantimon2:::peptide_validate_projection_source_inventory(db))
+})
