@@ -21,13 +21,45 @@ peptide_store_rows <- function(db, table, key, visit, batch, columns = "*",
 peptide_store_blobs <- function(rows) I(lapply(rows, serialize, connection = NULL))
 peptide_store_decode <- function(column) lapply(as.list(column), unserialize)
 
+# Grouping needs only these fields for every Origin.  The complete Origin is
+# still stored and validated; the first complete row is used to build each
+# Candidate.  R serialization preserves NULL, NA and nested condition types.
+peptide_group_projection <- function(origin) list(
+  phase_status = if (is.null(origin$peptide_phase_status)) "not_applicable" else origin$peptide_phase_status,
+  gene_symbol = origin$gene_symbol, phase_conditions = origin$phase_conditions)
+
+peptide_group_flag <- function(states) {
+  flags <- integer(length(states))
+  flags[peptide_phase_resolved(states)] <- 1L
+  flags[states %in% c("phase_dependent", "undetermined")] <- 2L
+  flags
+}
+
+# Bound the combined writer caches; the memory budget is a plan, not an OS
+# limit.  Reserve most headroom for R, predictor workers and file cache.
+peptide_writer_cache_kib <- function(budget, rss_kib = .Call(neo_process_memory)[[1L]]) {
+  plan <- budget$planning_mib
+  if (is.null(plan) || length(plan) != 1L || !is.finite(plan) || plan <= 0)
+    return(c(main = 32768L, temp = 8192L))
+  remaining <- if (length(rss_kib) == 1L && is.finite(rss_kib)) plan - rss_kib / 1024 else plan
+  headroom <- budget$cgroup_resident_headroom_mib
+  if (length(headroom) == 1L && is.finite(headroom)) remaining <- min(remaining, headroom)
+  total <- max(8, min(256, floor(plan / 128), floor(max(0, remaining) / 8)))
+  main <- as.integer(floor(total / 2) * 1024)
+  c(main = main, temp = as.integer(total * 1024 - main))
+}
+
 # SQLite may automatically roll a transaction back after a full-disk error.
 # A second rollback must not replace the original diagnostic.
-peptide_store_transaction <- function(db, code) {
+peptide_store_transaction <- function(db, code, on_timing = NULL) {
+  started <- if (is.function(on_timing)) proc.time() else NULL
   DBI::dbBegin(db)
+  if (!is.null(started)) on_timing("begin", proc.time() - started)
   tryCatch({
     value <- force(code)
+    started <- if (is.function(on_timing)) proc.time() else NULL
     DBI::dbCommit(db)
+    if (!is.null(started)) on_timing("commit", proc.time() - started)
     value
   }, error = function(e) {
     try(DBI::dbRollback(db), silent = TRUE)
@@ -135,6 +167,27 @@ peptide_store_origins <- function(store, db, visit, group = NULL) {
   invisible(count)
 }
 
+# Validation does not require Origin ID order. Reading the rowid table in
+# physical order avoids revisiting overflow pages in a random ID sequence.
+peptide_store_origins_physical <- function(store, db, visit) {
+  cursor <- 0
+  count <- 0
+  repeat {
+    page <- DBI::dbGetQuery(db, paste("SELECT rowid AS row_no, id, grp, origin FROM origins",
+      "WHERE rowid > ? ORDER BY rowid LIMIT ?"), params = list(cursor, store$index$batch))
+    if (!nrow(page)) break
+    rows <- peptide_store_decode(page$origin)
+    if (!identical(vapply(rows, `[[`, "", "origin_id"), page$id) ||
+        !identical(vapply(rows, `[[`, "", "sample_peptide_id"), page$grp))
+      stop("Peptide Origin index identity mismatch")
+    visit(rows)
+    count <- count + nrow(page)
+    cursor <- page$row_no[[nrow(page)]]
+  }
+  if (count != store$index$counts[["origins"]]) stop("Peptide Origin inventory mismatch")
+  invisible(count)
+}
+
 peptide_candidate_pages <- function(store, batch = min(256L, store$index$batch)) {
   force(store)
   force(batch)
@@ -211,49 +264,91 @@ peptide_linked_candidate_provider <- function(store, code) {
 # Validate the typed relation before publishing the v3 checkpoint, without
 # expanding any Candidate's entire Origin group. Its source is the original
 # first-occurrence Origin row, just as for the legacy grouping algorithm.
-peptide_validate_candidate_links <- function(db, tick = NULL) {
+peptide_validate_candidate_links <- function(db, tick = NULL, compact = FALSE) {
   DBI::dbExecute(db, "CREATE TEMP TABLE IF NOT EXISTS validated_candidate_groups (grp TEXT PRIMARY KEY) WITHOUT ROWID")
   DBI::dbExecute(db, "DELETE FROM validated_candidate_groups")
+  if (compact) {
+    # Validate every complete Origin once in physical table order, while
+    # independently checking its compact projection.  Link-order validation
+    # below must not turn the large BLOB table into random reads.
+    last <- 0
+    verified <- 0
+    repeat {
+      page <- DBI::dbGetQuery(db, paste("SELECT o.rowid AS row_no, o.id, o.grp, o.origin, p.id AS projected_id, p.projection",
+        "FROM origins o LEFT JOIN grouping_projection p ON p.grp=o.grp AND p.id=o.id",
+        "WHERE o.rowid > ? ORDER BY o.rowid LIMIT 256"), params = list(last))
+      if (!nrow(page)) break
+      records <- peptide_store_decode(page$origin)
+      if (!identical(vapply(records, `[[`, "", "origin_id"), page$id) ||
+          !identical(vapply(records, `[[`, "", "sample_peptide_id"), page$grp) ||
+          anyNA(page$projected_id))
+        stop("Peptide Origin projection identity mismatch")
+      projected <- peptide_store_decode(page$projection)
+      if (!identical(lapply(records, peptide_group_projection), projected))
+        stop("Peptide Origin projection content mismatch")
+      verified <- verified + nrow(page)
+      if (!is.null(tick)) tick(verified, list(validation_part = "physical_origins",
+        origin_records_verified = verified))
+      last <- page$row_no[[nrow(page)]]
+    }
+    total <- DBI::dbGetQuery(db, "SELECT COUNT(*) AS n FROM grouping_projection")$n[[1L]]
+    if (!identical(as.double(verified), as.double(total))) stop("Peptide Origin projection inventory mismatch")
+  }
   cursor <- NULL
   inspected <- 0
   repeat {
     page <- DBI::dbGetQuery(db, paste("SELECT l.grp, l.id, l.phase_flag, o.grp AS origin_grp,",
-      "o.origin FROM candidate_origin_links l LEFT JOIN origins o ON o.id = l.id",
+      if (compact) "o.projection AS origin FROM candidate_origin_links l LEFT JOIN grouping_projection o ON o.grp=l.grp AND o.id=l.id" else
+        "o.origin FROM candidate_origin_links l LEFT JOIN origins o ON o.id = l.id",
       if (length(cursor)) "WHERE (l.grp, l.id) > (?, ?)" else "",
       "ORDER BY l.grp, l.id LIMIT 256"), params = cursor)
     if (!nrow(page)) break
     if (anyNA(page$origin_grp) || !identical(page$grp, page$origin_grp))
       stop("Peptide Candidate link points to the wrong Origin group")
     records <- peptide_store_decode(page$origin)
-    if (!identical(vapply(records, `[[`, "", "origin_id"), page$id) ||
-        !identical(vapply(records, `[[`, "", "sample_peptide_id"), page$grp))
+    if (!compact && (!identical(vapply(records, `[[`, "", "origin_id"), page$id) ||
+        !identical(vapply(records, `[[`, "", "sample_peptide_id"), page$grp)))
       stop("Peptide Candidate link identity mismatch")
-    states <- vapply(records, function(o) if (is.null(o$peptide_phase_status))
-      "not_applicable" else o$peptide_phase_status, "")
-    flags <- integer(length(states))
-    flags[peptide_phase_resolved(states)] <- 1L
-    flags[states %in% c("phase_dependent", "undetermined")] <- 2L
+    states <- if (compact) vapply(records, `[[`, "", "phase_status") else
+      vapply(records, function(o) if (is.null(o$peptide_phase_status))
+        "not_applicable" else o$peptide_phase_status, "")
+    flags <- peptide_group_flag(states)
     if (!identical(flags, page$phase_flag)) stop("Peptide Candidate link phase mismatch")
     inspected <- inspected + nrow(page)
-    if (!is.null(tick)) tick(inspected, list(origin_links = inspected))
+    if (!is.null(tick)) tick(inspected, list(validation_part = "candidate_links", origin_links = inspected))
     cursor <- list(page$grp[[nrow(page)]], page$id[[nrow(page)]])
   }
+  DBI::dbExecute(db, "CREATE TEMP TABLE IF NOT EXISTS candidate_group_counts (grp TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID")
+  DBI::dbExecute(db, "DELETE FROM candidate_group_counts")
+  DBI::dbExecute(db, paste("INSERT INTO candidate_group_counts",
+    "SELECT grp, COUNT(*) FROM candidate_origin_links GROUP BY grp"))
   peptide_store_rows(db, "candidates", "id", function(page) {
     records <- peptide_store_decode(page$payload)
     if (!identical(vapply(records, `[[`, "", "candidate_id"), page$id))
       stop("Peptide Candidate index identity mismatch")
-    for (candidate in records) {
+    groups <- vapply(records, function(candidate) {
       group <- attr(candidate, "neo_peptide_link_group", exact = TRUE)
       if (is.null(group) || !identical(group, candidate$sample_peptide_id) ||
           length(candidate$origin_ids) || length(candidate$phase_supporting_origin_ids) ||
           length(candidate$phase_conditional_origin_ids)) stop("Invalid linked Peptide Candidate")
-      count <- DBI::dbGetQuery(db, "SELECT count(*) AS n FROM candidate_origin_links WHERE grp = ?",
-        params = list(group))$n[[1L]]
+      group
+    }, "")
+    ids <- unique(groups)
+    marks <- paste(rep("?", length(ids)), collapse = ",")
+    totals <- DBI::dbGetQuery(db, paste0("SELECT grp,n FROM candidate_group_counts WHERE grp IN (", marks, ")"),
+      params = as.list(ids))
+    counts <- stats::setNames(totals$n, totals$grp)
+    for (candidate in records) {
+      group <- attr(candidate, "neo_peptide_link_group", exact = TRUE)
+      count <- counts[group]
+      if (!length(count) || is.na(count)) count <- 0
       if (!is.numeric(candidate$n_origins) || length(candidate$n_origins) != 1L ||
           !is.finite(candidate$n_origins) || candidate$n_origins != count)
         stop("Candidate Origin inventory mismatch")
-      DBI::dbExecute(db, "INSERT OR IGNORE INTO validated_candidate_groups VALUES (?)", params = list(group))
     }
+    group_insert <- DBI::dbSendStatement(db, "INSERT OR IGNORE INTO validated_candidate_groups VALUES (?)")
+    tryCatch(DBI::dbBind(group_insert, list(ids)),
+      finally = try(DBI::dbClearResult(group_insert), silent = TRUE))
     FALSE
   }, 128L, "id, payload")
   orphan <- DBI::dbGetQuery(db, paste("SELECT l.grp FROM candidate_origin_links l",
@@ -331,6 +426,247 @@ peptide_store_evidence <- function(db, ids) {
   stats::setNames(rows, page$id)
 }
 
+# The same grouping implementation is callable independently by the synthetic
+# I/O benchmark. It mutates only the private writer connection supplied here.
+peptide_store_group_candidates <- function(project, db, resolved, policy, contract, batch,
+                                           byte_limit, linked_candidates, pending, cache,
+                                           max_origin_bytes) {
+  run_progress_stage(project, "peptide_candidate_and_request_grouping", {
+    # The compact temporary table is physically ordered by (group, Origin).
+    # The large Origin BLOB is fetched once per group, for its representative.
+    pending_links <- list()
+    pending_link_count <- 0L
+    pending_link_bytes <- 0
+    link_batch <- min(4096L, max(batch, as.integer(floor(byte_limit / 512))))
+    link_transactions <- 0
+    profile <- run_progress_enabled()
+    timings <- c(page_sql_sec = 0, projection_decode_sec = 0, representative_sql_sec = 0,
+      representative_decode_sec = 0, self_lookup_sec = 0, phase_aggregate_sec = 0,
+      candidate_build_sec = 0, candidate_write_sec = 0,
+      link_write_sec = 0, index_build_sec = 0, transaction_begin_sec = 0, transaction_commit_sec = 0)
+    cpu_timings <- timings
+    measured <- function(name, code) {
+      if (!profile) return(force(code))
+      start <- proc.time()
+      on.exit({
+        delta <- proc.time() - start
+        timings[[name]] <<- timings[[name]] + delta[["elapsed"]]
+        cpu_timings[[name]] <<- cpu_timings[[name]] + sum(delta[c("user.self", "sys.self")])
+      }, add = TRUE)
+      force(code)
+    }
+    transaction_timing <- if (!profile) NULL else function(operation, delta) {
+      name <- paste0("transaction_", operation, "_sec")
+      timings[[name]] <<- timings[[name]] + delta[["elapsed"]]
+      cpu_timings[[name]] <<- cpu_timings[[name]] + sum(delta[c("user.self", "sys.self")])
+    }
+    flush_links <- function() {
+      if (!pending_link_count) return(invisible(NULL))
+      values <- do.call(rbind, pending_links)
+      measured("link_write_sec", peptide_store_transaction(db,
+        peptide_store_append(db, "candidate_origin_links", values), on_timing = transaction_timing))
+      link_transactions <<- link_transactions + 1
+      pending_links <<- list()
+      pending_link_count <<- 0L
+      pending_link_bytes <<- 0
+    }
+    pending_candidates <- list()
+    pending_candidate_bytes <- 0
+    candidate_transactions <- 0
+    flush_candidates <- function() {
+      if (length(pending_candidates)) {
+        measured("candidate_write_sec", peptide_store_transaction(db, peptide_store_append(db, "candidates", data.frame(
+          id = vapply(pending_candidates, `[[`, "", "candidate_id"),
+          payload = peptide_store_blobs(pending_candidates))), on_timing = transaction_timing))
+        candidate_transactions <<- candidate_transactions + 1
+        pending_candidates <<- list()
+        pending_candidate_bytes <<- 0
+      }
+    }
+    tick <- run_progress_tick(project, "peptide_candidate_and_request_grouping")
+    groups_started <- groups_completed <- origins_processed <- candidate_count <- links_written <- 0
+    query_count <- 0
+    group_batch <- max(1L, min(batch, as.integer(floor(byte_limit / max(1, max_origin_bytes)))))
+    started_at <- last_at <- proc.time()[["elapsed"]]
+    last_groups <- last_origins <- 0
+    io_now <- function() {
+      if (!identical(Sys.info()[["sysname"]], "Linux")) return(NULL)
+      lines <- tryCatch(readLines("/proc/self/io", warn = FALSE), error = function(e) character())
+      values <- stats::setNames(suppressWarnings(as.numeric(sub("^[^:]+:[[:space:]]*", "", lines))),
+        sub(":.*", "", lines))
+      keys <- c("read_bytes", "write_bytes", "rchar", "wchar")
+      if (!all(keys %in% names(values))) return(NULL)
+      values[keys]
+    }
+    start_io <- io_now()
+    groups_total <- DBI::dbGetQuery(db,
+      "SELECT count(*) AS n FROM (SELECT grp FROM grouping_projection GROUP BY grp)")$n[[1L]]
+    query_count <- query_count + 1
+    temp_size <- function() {
+      pages <- DBI::dbGetQuery(db, "PRAGMA temp.page_count")[[1L]][[1L]]
+      page_size <- DBI::dbGetQuery(db, "PRAGMA temp.page_size")[[1L]][[1L]]
+      as.double(pages) * as.double(page_size)
+    }
+    completed_group <- function() { groups_completed <<- groups_completed + 1; invisible(NULL) }
+    grouping_progress <- function() {
+      if (!run_progress_enabled()) return(invisible(NULL))
+      now <- proc.time()[["elapsed"]]
+      window <- now - last_at
+      if (window < 45) return(invisible(NULL))
+      total <- now - started_at
+      rate <- if (window > 0) (groups_completed - last_groups) / window else NA_real_
+      origin_rate <- if (window > 0) (origins_processed - last_origins) / window else NA_real_
+      io <- io_now()
+      detail <- list(groups_total = groups_total, groups_started = groups_started,
+        groups_completed = groups_completed, origins_processed = origins_processed,
+        candidates_generated = candidate_count, links_generated = links_written,
+        grouping_select_queries = query_count, grouping_batch_records = group_batch, link_batch_records = link_batch,
+        max_origin_bytes = max_origin_bytes, link_transactions = link_transactions,
+        candidate_transactions = candidate_transactions,
+        groups_per_sec = if (total > 0) groups_completed / total else NULL,
+        recent_groups_per_sec = if (is.finite(rate)) rate else NULL,
+        recent_origins_per_sec = if (is.finite(origin_rate)) origin_rate else NULL,
+        eta_sec_estimate = if (is.finite(rate) && rate > 0) (groups_total - groups_completed) / rate else NULL,
+        grouping_read_bytes = if (!is.null(io) && !is.null(start_io)) unname(io[["read_bytes"]] - start_io[["read_bytes"]]) else NULL,
+        grouping_write_bytes = if (!is.null(io) && !is.null(start_io)) unname(io[["write_bytes"]] - start_io[["write_bytes"]]) else NULL,
+        grouping_rchar_bytes = if (!is.null(io) && !is.null(start_io)) unname(io[["rchar"]] - start_io[["rchar"]]) else NULL,
+        grouping_wchar_bytes = if (!is.null(io) && !is.null(start_io)) unname(io[["wchar"]] - start_io[["wchar"]]) else NULL,
+        database_bytes = unname(file.info(pending)$size), sqlite_temp_logical_bytes = temp_size(),
+        measured_wall_sec = as.list(timings),
+        measured_cpu_sec = as.list(cpu_timings))
+      # A huge single group can span many pages; the tick must not depend on
+      # completing 128 groups before reporting processed Origin counts.
+      tick(128L, detail)
+      last_at <<- now; last_groups <<- groups_completed; last_origins <<- origins_processed
+      invisible(NULL)
+    }
+    group <- NULL
+    finish_group <- function(group) {
+      if (!length(group$presenters)) return(invisible(NULL))
+      ids <- if (linked_candidates) character() else unlist(group$ids, use.names = FALSE)
+      # The database already yields distinct Origin IDs in radix byte order.
+      # Keep a byte of phase membership per Origin instead of another ID
+      # or status vector, and project the two subsets only at serialization.
+      flags <- if (linked_candidates) raw() else unlist(group$flags, use.names = FALSE)
+      phase <- measured("phase_aggregate_sec", peptide_phase_summary(group$states, as.list(ids[flags == as.raw(1L)]),
+        as.list(ids[flags == as.raw(2L)]),
+        group$conditions))
+      prepared <- peptide_candidate_group(list(group$first), group$self, contract)
+      prepared$origin_ids <- as.list(ids)
+      prepared$gene_symbols <- as.list(sort(group$genes, method = "radix"))
+      for (presenter in group$presenters) {
+        candidate <- measured("candidate_build_sec",
+          peptide_candidate(list(group$first), presenter, project, group$self, contract, prepared))
+        candidate[names(phase)] <- phase
+        if (linked_candidates) {
+          candidate$n_origins <- as.integer(group$count)
+          attr(candidate, "neo_peptide_link_group") <- group$key
+        }
+        pending_candidates[[length(pending_candidates) + 1L]] <<- candidate
+        pending_candidate_bytes <<- pending_candidate_bytes + as.double(utils::object.size(candidate))
+        candidate_count <<- candidate_count + 1
+        # Preserve large legacy Candidate records without queueing several.
+        if (length(pending_candidates) >= batch || pending_candidate_bytes >= byte_limit ||
+            length(ids) >= batch) flush_candidates()
+      }
+    }
+    cursor <- NULL
+    repeat {
+      page <- measured("page_sql_sec", DBI::dbGetQuery(db, paste("SELECT grp, id, seq, projection FROM grouping_projection",
+        if (length(cursor)) "WHERE (grp, id) > (?, ?)" else "",
+        "ORDER BY grp, id LIMIT ?"), params = c(cursor, list(group_batch))))
+      query_count <- query_count + 1
+      n <- nrow(page)
+      if (!n) break
+      cursor <- list(page$grp[[n]], page$id[[n]])
+      keys <- unique(page$grp)
+      positions <- split(seq_len(n), factor(page$grp, levels = keys))
+      new_group <- if (is.null(group)) rep(TRUE, n) else page$grp != group$key
+      exact <- measured("self_lookup_sec", peptide_store_get(db, "self_matches",
+        unique(page$seq[new_group & !is.na(page$seq)])))
+      if (any(new_group & !is.na(page$seq))) query_count <- query_count + 1
+      first_at <- match(keys, page$grp)
+      needed <- if (is.null(group)) first_at else first_at[page$grp[first_at] != group$key]
+      representatives <- list()
+      if (length(needed)) {
+        ids <- page$id[needed]
+        marks <- paste(rep("?", length(ids)), collapse = ",")
+        reps <- measured("representative_sql_sec", DBI::dbGetQuery(db,
+          paste0("SELECT id,origin FROM origins WHERE id IN (", marks, ")"), params = as.list(ids)))
+        query_count <- query_count + 1
+        if (nrow(reps) != length(ids) || anyDuplicated(reps$id) || !setequal(reps$id, ids))
+          stop("Peptide representative Origin missing")
+        if (any(lengths(as.list(reps$origin)) > max_origin_bytes))
+          stop("Peptide representative Origin exceeds recorded size")
+        representatives <- stats::setNames(as.list(reps$origin), reps$id)
+      }
+      payloads <- as.list(page$projection)
+      for (key in keys) {
+        part <- positions[[key]]
+        if (is.null(group) || !identical(group$key, key)) {
+          if (!is.null(group)) { finish_group(group); completed_group() }
+          id <- page$id[[part[[1L]]]]
+          first <- measured("representative_decode_sec", unserialize(representatives[[id]]))
+          representatives[[id]] <- NULL
+          ct <- peptide_binding(project, first$sample_id)
+          presenters <- Filter(function(p) first$peptide_length %in% peptide_class_lengths(policy, p$hla_class),
+            resolved[[ct$presenter_subject_id]])
+          group <- list(key = key, first = first, presenters = presenters,
+            self = exact[[first$ligand_sequence]], ids = list(), flags = list(),
+            states = character(), genes = character(), conditions = list(), count = 0)
+          groups_started <- groups_started + 1
+        }
+        origins_processed <- origins_processed + length(part)
+        if (!length(group$presenters)) next
+        rows <- measured("projection_decode_sec", lapply(payloads[part], unserialize))
+        states <- vapply(rows, `[[`, "", "phase_status")
+        measured("phase_aggregate_sec", { group$states <- union(group$states, states) })
+        flags <- as.raw(peptide_group_flag(states))
+        if (linked_candidates) {
+          pending_links[[length(pending_links) + 1L]] <- data.frame(grp = key,
+            id = page$id[part], phase_flag = as.integer(flags))
+          pending_link_count <- pending_link_count + length(part)
+          pending_link_bytes <- pending_link_bytes + sum(nchar(page$id[part], type = "bytes")) +
+            length(part) * (nchar(key, type = "bytes") + 8) + 2048
+          links_written <- links_written + length(part)
+          if (pending_link_count >= link_batch || pending_link_bytes >= byte_limit) flush_links()
+          group$count <- group$count + length(part)
+        } else {
+          group$ids[[length(group$ids) + 1L]] <- page$id[part]
+          group$flags[[length(group$flags) + 1L]] <- flags
+        }
+        measured("phase_aggregate_sec", {
+          group$genes <- unique(c(group$genes, as.character(unlist(lapply(rows, `[[`, "gene_symbol")))))
+          conditions <- unique(unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE, use.names = FALSE))
+          if (length(conditions)) group$conditions <- unname(unique(c(group$conditions, conditions)))
+        })
+      }
+      grouping_progress()
+    }
+    if (!is.null(group)) { finish_group(group); completed_group() }
+    if (groups_completed != groups_total) stop("Peptide group inventory mismatch")
+    flush_links()
+    flush_candidates()
+    # Keep the published index required by legacy group accessors.
+    measured("index_build_sec", DBI::dbExecute(db, "CREATE INDEX origin_groups ON origins (grp, id)"))
+    end_io <- io_now()
+    list(groups_total = groups_total, groups_started = groups_started,
+      groups_completed = groups_completed, origins_processed = origins_processed,
+      candidates_generated = candidate_count, links_generated = links_written,
+      grouping_select_queries = query_count, grouping_batch_records = group_batch, link_batch_records = link_batch,
+      max_origin_bytes = max_origin_bytes, link_transactions = link_transactions,
+      candidate_transactions = candidate_transactions,
+      grouping_read_bytes = if (!is.null(end_io) && !is.null(start_io)) unname(end_io[["read_bytes"]] - start_io[["read_bytes"]]) else NULL,
+      grouping_write_bytes = if (!is.null(end_io) && !is.null(start_io)) unname(end_io[["write_bytes"]] - start_io[["write_bytes"]]) else NULL,
+      grouping_rchar_bytes = if (!is.null(end_io) && !is.null(start_io)) unname(end_io[["rchar"]] - start_io[["rchar"]]) else NULL,
+      grouping_wchar_bytes = if (!is.null(end_io) && !is.null(start_io)) unname(end_io[["wchar"]] - start_io[["wchar"]]) else NULL,
+      database_bytes = unname(file.info(pending)$size), sqlite_temp_logical_bytes = temp_size(),
+      sqlite_main_cache_kib = cache[["main"]],
+      sqlite_temp_cache_kib = cache[["temp"]], measured_wall_sec = if (profile) as.list(timings) else NULL,
+      measured_cpu_sec = if (profile) as.list(cpu_timings) else NULL)
+  }, detail = function(result) result)
+}
+
 peptide_store_build <- function(project, contexts, events, self_path, self_identity,
                                 sec_encoding, germline_audit, metadata, budget,
                                 linked_candidates = FALSE) {
@@ -342,9 +678,12 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   # The database is private to this writer until it is closed and hashed.
   # Rolling back transactions in-process does not require a disk journal.
   DBI::dbGetQuery(db, "PRAGMA journal_mode=MEMORY")
-  statements <- c("PRAGMA temp_store=FILE", "PRAGMA cache_size=-32768",
+  cache <- peptide_writer_cache_kib(budget)
+  statements <- c("PRAGMA temp_store=FILE", paste0("PRAGMA cache_size=-", cache[["main"]]),
+    paste0("PRAGMA temp.cache_size=-", cache[["temp"]]),
     "CREATE TABLE origins (id TEXT PRIMARY KEY, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB)",
-    "CREATE TABLE incoming (id TEXT, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB, provenance BLOB)",
+    "CREATE TABLE incoming (id TEXT, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB, provenance BLOB, projection BLOB)",
+    "CREATE TEMP TABLE grouping_projection (grp TEXT NOT NULL, id TEXT NOT NULL UNIQUE, seq TEXT, projection BLOB NOT NULL, PRIMARY KEY (grp, id)) WITHOUT ROWID",
     "CREATE TABLE incoming_reconstructions (id TEXT, ordinal INTEGER, reconstruction TEXT)",
     "CREATE TABLE occurrences (id TEXT, ordinal INTEGER, payload BLOB, PRIMARY KEY (id, ordinal)) WITHOUT ROWID",
     "CREATE TABLE occurrence_reconstructions (id TEXT, reconstruction TEXT, PRIMARY KEY (id, reconstruction)) WITHOUT ROWID",
@@ -365,17 +704,24 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   status_buffer <- vector("list", batch)
   occupied <- statuses <- 0L
   bytes <- status_bytes <- ordinal <- batches <- max_batch_bytes <- 0
+  projection_bytes <- origin_bytes <- projection_insert_sec <- max_origin_bytes <- 0
+  ingest_profile <- run_progress_enabled()
   flush <- function() {
     if (!occupied) return(invisible(NULL))
     rows <- buffer[seq_len(occupied)]
     incoming <- data.frame(id = vapply(rows, `[[`, "", "id"), grp = vapply(rows, `[[`, "", "grp"),
       seq = vapply(rows, `[[`, "", "seq"), ordinal = ordinal - occupied + seq_len(occupied),
       origin = I(lapply(rows, `[[`, "origin")), peptide = I(lapply(rows, `[[`, "peptide")),
-      provenance = I(lapply(rows, `[[`, "provenance")))
+      provenance = I(lapply(rows, `[[`, "provenance")), projection = I(lapply(rows, `[[`, "projection")))
     peptide_store_transaction(db, {
       peptide_store_append(db, "incoming", incoming)
       DBI::dbExecute(db, paste("INSERT OR IGNORE INTO origins",
         "SELECT id, grp, seq, ordinal, origin, peptide FROM incoming ORDER BY ordinal"))
+      projection_started <- if (ingest_profile) proc.time()[["elapsed"]] else NULL
+      DBI::dbExecute(db, paste("INSERT OR IGNORE INTO grouping_projection",
+        "SELECT grp, id, seq, projection FROM incoming ORDER BY ordinal"))
+      if (ingest_profile) projection_insert_sec <<- projection_insert_sec +
+        proc.time()[["elapsed"]] - projection_started
       DBI::dbExecute(db, paste("INSERT INTO occurrences SELECT i.id, i.ordinal, i.provenance",
         "FROM incoming i JOIN origins o ON o.id=i.id WHERE i.ordinal<>o.ordinal"))
       DBI::dbExecute(db, "INSERT OR IGNORE INTO sequences SELECT seq FROM incoming WHERE seq IS NOT NULL")
@@ -410,8 +756,12 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
           seq = if (is.null(policy$classes) || o$peptide_length %in% active) o$ligand_sequence else NA_character_,
           origin = serialize(o, NULL), peptide = serialize(p, NULL),
           provenance = serialize(p$provenance_occurrences, NULL),
+          projection = serialize(peptide_group_projection(o), NULL),
           reconstructions = vapply(p$provenance_occurrences, `[[`, "", "reconstruction_id"))
-        bytes <<- bytes + sum(lengths(payload[c("origin", "peptide", "provenance")]))
+        bytes <<- bytes + sum(lengths(payload[c("origin", "peptide", "provenance", "projection")]))
+        projection_bytes <<- projection_bytes + length(payload$projection)
+        origin_bytes <<- origin_bytes + length(payload$origin)
+        max_origin_bytes <<- max(max_origin_bytes, length(payload$origin))
         ordinal <<- ordinal + 1; occupied <<- occupied + 1L
         buffer[[occupied]] <<- payload
         if (occupied == batch || bytes >= byte_limit) flush()
@@ -424,7 +774,10 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     flush()
     status_flush()
   }, detail = function(x) list(emitted = ordinal, batches = batches, batch_records = batch,
-    batch_bytes_limit = byte_limit, max_batch_payload_bytes = max_batch_bytes))
+    batch_bytes_limit = byte_limit, max_batch_payload_bytes = max_batch_bytes,
+    emitted_origin_bytes = origin_bytes, emitted_projection_bytes = projection_bytes,
+    max_origin_bytes = max_origin_bytes,
+    projection_insert_wall_sec = if (ingest_profile) projection_insert_sec else NULL))
   registry <- lapply(project$hla, peptide_presenters)
   resolved <- lapply(registry, function(x) {
     presenters <- Filter(function(p) p$status == "RESOLVED", x)
@@ -440,95 +793,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
       FALSE
     }, min(32768L, max(2048L, as.integer(budget$byte_batch / 1024))))
   })
-  run_progress_stage(project, "peptide_candidate_and_request_grouping", {
-    DBI::dbExecute(db, "CREATE INDEX origin_groups ON origins (grp, id)")
-    pending_candidates <- list()
-    flush_candidates <- function() {
-      if (length(pending_candidates)) {
-        peptide_store_transaction(db, peptide_store_append(db, "candidates", data.frame(
-          id = vapply(pending_candidates, `[[`, "", "candidate_id"),
-          payload = peptide_store_blobs(pending_candidates))))
-        pending_candidates <<- list()
-      }
-    }
-    tick <- run_progress_tick(project, "peptide_candidate_and_request_grouping")
-    groups_processed <- 0
-    group <- NULL
-    finish_group <- function(group) {
-      if (!length(group$presenters)) return(invisible(NULL))
-      ids <- if (linked_candidates) character() else unlist(group$ids, use.names = FALSE)
-      # The database already yields distinct Origin IDs in radix byte order.
-      # Keep a byte of phase membership per Origin instead of another ID
-      # or status vector, and project the two subsets only at serialization.
-      flags <- if (linked_candidates) raw() else unlist(group$flags, use.names = FALSE)
-      phase <- peptide_phase_summary(group$states, as.list(ids[flags == as.raw(1L)]),
-        as.list(ids[flags == as.raw(2L)]),
-        unique(unlist(group$conditions, recursive = FALSE, use.names = FALSE)))
-      prepared <- peptide_candidate_group(list(group$first), group$self, contract)
-      prepared$origin_ids <- as.list(ids)
-      prepared$gene_symbols <- as.list(sort(group$genes, method = "radix"))
-      for (presenter in group$presenters) {
-        candidate <- peptide_candidate(list(group$first), presenter, project, group$self, contract, prepared)
-        candidate[names(phase)] <- phase
-        if (linked_candidates) {
-          candidate$n_origins <- as.integer(group$count)
-          attr(candidate, "neo_peptide_link_group") <- group$key
-        }
-        pending_candidates[[length(pending_candidates) + 1L]] <<- candidate
-        # Preserve large legacy Candidate records without queueing several.
-        if (length(pending_candidates) >= batch || length(ids) >= batch) flush_candidates()
-      }
-    }
-    cursor <- NULL
-    repeat {
-      page <- DBI::dbGetQuery(db, paste("SELECT grp, id, seq, origin FROM origins",
-        if (length(cursor)) "WHERE (grp, id) > (?, ?)" else "",
-        "ORDER BY grp, id LIMIT ?"), params = c(cursor, list(batch)))
-      n <- nrow(page)
-      if (!n) break
-      cursor <- list(page$grp[[n]], page$id[[n]])
-      keys <- unique(page$grp)
-      positions <- split(seq_len(n), factor(page$grp, levels = keys))
-      exact <- peptide_store_get(db, "self_matches", unique(page$seq[!is.na(page$seq)]))
-      payloads <- as.list(page$origin)
-      for (key in keys) {
-        part <- positions[[key]]
-        if (is.null(group) || !identical(group$key, key)) {
-          if (!is.null(group)) finish_group(group)
-          first <- unserialize(payloads[[part[[1L]]]])
-          ct <- peptide_binding(project, first$sample_id)
-          presenters <- Filter(function(p) first$peptide_length %in% peptide_class_lengths(policy, p$hla_class),
-            resolved[[ct$presenter_subject_id]])
-          group <- list(key = key, first = first, presenters = presenters,
-            self = exact[[first$ligand_sequence]], ids = list(), flags = list(),
-            states = character(), genes = character(), conditions = list(), count = 0)
-          groups_processed <- groups_processed + 1
-          tick(groups_processed, list(sample_peptides = groups_processed))
-        }
-        if (!length(group$presenters)) next
-        rows <- lapply(payloads[part], unserialize)
-        states <- vapply(rows, function(o) if (is.null(o$peptide_phase_status))
-          "not_applicable" else o$peptide_phase_status, "")
-        group$states <- union(group$states, states)
-        flags <- raw(length(rows))
-        flags[peptide_phase_resolved(states)] <- as.raw(1L)
-        flags[states %in% c("phase_dependent", "undetermined")] <- as.raw(2L)
-        if (linked_candidates) {
-          peptide_store_transaction(db, peptide_store_append(db, "candidate_origin_links", data.frame(grp = key,
-            id = page$id[part], phase_flag = as.integer(flags))))
-          group$count <- group$count + length(part)
-        } else {
-          group$ids[[length(group$ids) + 1L]] <- page$id[part]
-          group$flags[[length(group$flags) + 1L]] <- flags
-        }
-        group$genes <- unique(c(group$genes, as.character(unlist(lapply(rows, `[[`, "gene_symbol")))))
-        conditions <- unique(unlist(lapply(rows, `[[`, "phase_conditions"), recursive = FALSE))
-        if (length(conditions)) group$conditions[[length(group$conditions) + 1L]] <- conditions
-      }
-    }
-    if (!is.null(group)) finish_group(group)
-    flush_candidates()
-  })
+  peptide_store_group_candidates(project, db, resolved, policy, contract, batch,
+    byte_limit, linked_candidates, pending, cache, max_origin_bytes)
   fields <- c("statuses", "peptides", "origins", "candidates", "self_matches", "predictor_inputs")
   counts <- stats::setNames(vapply(fields, function(field) {
     table <- peptide_store_field(field)$table
@@ -536,12 +802,14 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   }, 0), fields)
   if (linked_candidates) run_progress_stage(project, "peptide_candidate_link_validation", {
     tick <- run_progress_tick(project, "peptide_candidate_link_validation")
-    peptide_validate_candidate_links(db, tick)
+    peptide_validate_candidate_links(db, tick, compact = TRUE)
   })
-  stopifnot(identical(DBI::dbGetQuery(db, "PRAGMA quick_check")[[1L]], "ok"))
+  run_progress_stage(project, "peptide_store_quick_check",
+    stopifnot(identical(DBI::dbGetQuery(db, "PRAGMA quick_check")[[1L]], "ok")))
   DBI::dbDisconnect(db)
   relative <- file.path("intermediate", basename(pending))
-  record <- event_checkpoint_record(project, relative)
+  record <- run_progress_stage(project, "peptide_store_checksum", event_checkpoint_record(project, relative),
+    detail = list(file_bytes = unname(file.info(pending)$size)))
   metadata <- c(list(schema_version = contract$peptide_version, policy = policy,
     presenter_registry = registry, task_vocabulary = as.list(peptide_prediction_tasks()),
     prediction_evidence = peptide_prediction_evidence()), metadata)

@@ -26,7 +26,7 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
   candidates <- x$neoantigen_results
   indexed_candidates <- inherits(candidates, "neo_peptide_store")
   indexed_events <- inherits(x$events, "neo_export_event_store")
-  walk_origins <- if (indexed) function(visit) peptide_store_origins(origins, origin_db, visit)
+  walk_origins <- if (indexed) function(visit) peptide_store_origins_physical(origins, origin_db, visit)
     else function(visit) visit(origins)
   validate_record(m, contract$tables$run_manifest, contract, "run_manifest")
   for (t in setdiff(names(contract$tables), "run_manifest")) {
@@ -114,6 +114,19 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
   origin_fields <- vapply(origin_def$fields, `[[`, "", "name")
   if (indexed && !identical(unlist(origin_def$primary_key, use.names = FALSE), "origin_id"))
     fail("Unsupported primary key for indexed Origins")
+  # Full Origins are verified below. Candidate relations need only these
+  # fields, so keep a disk-backed, typed projection instead of rereading the
+  # complete BLOB for every HLA Candidate sharing the same peptide group.
+  relation_fields <- c("origin_id", "sample_peptide_id", "analysis_context", "sample_id",
+    "peptide_key", "origin_validity", "source_antigen_key")
+  if (indexed) {
+    DBI::dbExecute(origin_db, "PRAGMA temp_store=FILE")
+    relation_cache <- peptide_writer_cache_kib(wgs_memory_budget())[["temp"]]
+    DBI::dbExecute(origin_db, paste0("PRAGMA temp.cache_size=-", relation_cache))
+    DBI::dbExecute(origin_db, paste("CREATE TEMP TABLE snapshot_origin_relations",
+      "(grp TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL,",
+      "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
+  }
   validate_origin <- function(o, i) {
     if (indexed) validate_record(o, origin_def, contract, paste0("peptide_origins[", i, "]"), origin_fields)
     validate_binding(o)
@@ -149,6 +162,11 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
   position <- 0
   walk_origins(function(rows) {
     for (j in seq_along(rows)) validate_origin(rows[[j]], position + j)
+    if (indexed && length(rows)) peptide_store_transaction(origin_db,
+      peptide_store_append(origin_db, "snapshot_origin_relations", data.frame(
+        grp = vapply(rows, `[[`, "", "sample_peptide_id"),
+        id = vapply(rows, `[[`, "", "origin_id"),
+        payload = peptide_store_blobs(lapply(rows, `[`, relation_fields)))))
     position <<- position + length(rows)
   })
   candidate_def <- contract$tables$neoantigen_results
@@ -191,7 +209,14 @@ validate_snapshot_records <- function(x, contract, progress, origin_db = NULL) {
       }
     }
     if (indexed) {
-      peptide_store_origins(origins, origin_db, visit_group, r$sample_peptide_id)
+      peptide_store_rows(origin_db, "snapshot_origin_relations", "id", function(page) {
+        projected <- peptide_store_decode(page$payload)
+        if (!identical(vapply(projected, `[[`, "", "origin_id"), page$id) ||
+            any(vapply(projected, function(o) !identical(o$sample_peptide_id, r$sample_peptide_id), TRUE)))
+          fail("Origin relation projection identity mismatch")
+        visit_group(projected)
+        FALSE
+      }, origins$index$batch, "id, payload", "grp = ?", list(r$sample_peptide_id))
       find_origin <- function(id) {
         if (length(id) != 1L || !contains(id)) fail(paste("Unresolved/ambiguous foreign key", "origin_id", id))
         found <- peptide_store_get(origin_db, "origins", id)

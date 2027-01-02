@@ -136,6 +136,23 @@ test_that("experimental Source checkpoint feeds indexed prediction without chang
   ns$source_peptide_visit(indexed_source$peptides, function(rows) peptide_rows <<- c(peptide_rows, rows))
   expect_identical(peptide_rows, full_source$peptides)
   expect_identical(indexed_source$candidates, full_source$candidates)
+  if (length(indexed_source$candidates) >= 2L) {
+    empty <- neo_results(staged)[FALSE, , drop = FALSE]
+    expected_merge <- ns$source_results_merge(empty, full_source, full_source$candidates)
+    calls <- list()
+    original_metadata <- ns$source_peptide_metadata
+    observed_merge <- testthat::with_mocked_bindings(
+      ns$source_results_merge(empty, indexed_source, indexed_source$candidates),
+      source_peptide_metadata = function(view, ids, db = NULL) {
+        expect_true(!is.null(db) && DBI::dbIsValid(db))
+        calls[[length(calls) + 1L]] <<- db
+        original_metadata(view, ids, db)
+      }, .package = "Neoantimon2")
+    expect_identical(observed_merge, expected_merge)
+    expect_gte(length(calls), 2L)
+    expect_true(all(vapply(calls, identical, TRUE, calls[[1L]])))
+    expect_false(DBI::dbIsValid(calls[[1L]]))
+  }
   for (candidate in full_source$candidates)
     expect_identical(ns$source_result_metadata(indexed_source, candidate, include_hypotheses = FALSE),
       ns$source_result_metadata(full_source, candidate, include_hypotheses = FALSE))
@@ -263,6 +280,14 @@ test_that("Source metadata projection preserves large reordered Origin sets", {
   candidate <- list(origin_ids = as.list(c(rev(ids), ids[[1L]], "missing")))
   expect_identical(ns$source_result_metadata(projected, candidate, FALSE),
     ns$source_result_metadata(full, candidate, FALSE))
+  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+  expect_identical(ns$source_result_metadata(projected, candidate, FALSE, peptide_db = db),
+    ns$source_result_metadata(full, candidate, FALSE))
+  expect_identical(ns$source_result_metadata(projected, candidate, FALSE, peptide_db = db),
+    ns$source_result_metadata(projected, candidate, FALSE))
+  expect_true(DBI::dbIsValid(db))
+  DBI::dbDisconnect(db)
+  expect_error(ns$source_result_metadata(projected, candidate, FALSE, peptide_db = db), "closed")
 })
 
 test_that("requested Source staging rejects unavailable prerequisites", {

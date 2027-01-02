@@ -596,10 +596,10 @@ source_read_stage <- function(project, checkpoint, materialize_hypotheses, valid
   x
 }
 
-source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE) {
+source_result_metadata <- function(extension, candidate, include_hypotheses = TRUE, peptide_db = NULL) {
   origin_ids <- unlist(candidate$origin_ids)
   if (inherits(extension$peptides, "neo_source_peptide_view")) {
-    summary <- source_peptide_metadata(extension$peptides, origin_ids)
+    summary <- source_peptide_metadata(extension$peptides, origin_ids, peptide_db)
   } else {
     records <- Filter(function(x) x$origin_id %in% origin_ids, extension$peptides)
     fields <- c("source_event_id", "source_type", "transcript_structure_id", "orf_hypothesis_id")
@@ -670,6 +670,9 @@ source_results_append <- function(out, project, filters, runs = somatic_predicti
 }
 
 source_results_merge <- function(out, extension, all_source) {
+  peptide_db <- if (length(all_source) && inherits(extension$peptides, "neo_source_peptide_view"))
+    DBI::dbConnect(RSQLite::SQLite(), extension$peptides$store$path, flags = RSQLite::SQLITE_RO) else NULL
+  if (!is.null(peptide_db)) on.exit(DBI::dbDisconnect(peptide_db), add = TRUE)
   rows <- Filter(function(x) !x$candidate_id %in% out$candidate_id, all_source)
   added <- schema_table_frame(rows, "neoantigen_results", peptide_contract())
   for (name in setdiff(names(out), names(added)))
@@ -684,12 +687,12 @@ source_results_merge <- function(out, extension, all_source) {
     if (is.null(hit)) return(NULL)
     merged$origin_ids[[i]] <<- as.list(sort(unique(c(unlist(out$origin_ids[[i]]),
       unlist(hit$origin_ids))), method = "radix"))
-    meta <- source_result_metadata(extension, hit, include_hypotheses = FALSE)
+    meta <- source_result_metadata(extension, hit, include_hypotheses = FALSE, peptide_db = peptide_db)
     # A coincident somatic origin keeps the Core's grade and grade reason.
     meta$grade_reason <- if ("grade_reason" %in% names(out)) out$grade_reason[[i]] else NA_character_
     meta
   }), lapply(rows,
-    function(row) source_result_metadata(extension, row, include_hypotheses = FALSE)))
+    function(row) source_result_metadata(extension, row, include_hypotheses = FALSE, peptide_db = peptide_db)))
   for (field in c("source_type", "source_event_id", "transcript_structure_id",
     "orf_hypothesis_id", "fusion_partners", "fusion_breakpoints",
     "splice_event_type", "splice_donor", "splice_acceptor",

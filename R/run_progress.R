@@ -22,7 +22,7 @@ run_progress <- function(path, stage, status, started, detail = list()) {
     if (!is.null(linux_memory$VmHWM)) process$process_peak_rss_kib <- linux_memory$VmHWM
     process$process_vmsize_kib <- linux_memory$VmSize
     process$process_vmpeak_kib <- linux_memory$VmPeak
-    process$process_io <- linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "syscr", "syscw"))
+    process$process_io <- linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "rchar", "wchar", "syscr", "syscw"))
   }
   row <- c(list(schema_version = 2L, timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     stage = stage, status = status, elapsed_sec = unname(elapsed[["elapsed"]]),

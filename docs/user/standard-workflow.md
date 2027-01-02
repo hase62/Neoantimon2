@@ -544,6 +544,28 @@ still readable. For an independent storage comparison in a new project,
 use `NEO_CONTEXT_STORAGE=legacy` or `NEO_CONTEXT_STORAGE=sqlite`. Existing
 checkpoint reuse still requires matching fingerprints and verified files.
 
+Indexed Peptide generation records a small typed grouping projection in a
+temporary SQLite table ordered by sample-peptide and Origin ID. Candidate
+assembly reads each group's representative complete Origin and scans the
+remaining projections in order. Link writes are bounded and batched. Before
+publication, the writer validates every complete Origin in physical table
+order against its projection and checks each Candidate link and phase flag.
+The published Origin and Peptide records, ordering and legacy readers are
+unchanged. Result validation also builds a temporary relation projection
+after validating complete Origins, avoiding repeated complete-Origin reads for
+multiple HLA Candidates. These scratch indexes need additional temporary disk
+space; a single very large record or Candidate can still require substantial
+memory. `NEO_WGS_MEMORY_MIB` is a planning budget, not an enforced limit.
+The Peptide writer divides a conservative cache allowance between its main
+and temporary SQLite databases based on that budget and observed headroom.
+When workflow progress is enabled, grouping records started and completed
+groups, Origin/Candidate/link counts, bounded write transactions, SELECT
+counts, rates and an estimated remaining time. On Linux it also reports
+process I/O counter differences: `rchar`/`wchar` are logical transfer counts,
+whereas `read_bytes`/`write_bytes` are kernel-attributed counters and may not
+describe host storage behind a shared filesystem. SQLite temporary page size
+is a logical size; filesystem allocation and cache charges can differ.
+
 Large Native prediction runs write typed measurements, provider statuses,
 core mappings and mutant/WT comparisons to a checksum-bound SQLite
 checkpoint. Report and independent `reopen` read those records in pages. The

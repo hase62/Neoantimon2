@@ -1,3 +1,14 @@
+test_that("writer SQLite caches respect the planning budget and headroom", {
+  cache <- Neoantimon2:::peptide_writer_cache_kib
+  expect_identical(cache(list(), rss_kib = 0), c(main = 32768L, temp = 8192L))
+  expect_identical(cache(list(planning_mib = 8192), rss_kib = 1024^2),
+    c(main = 32768L, temp = 32768L))
+  expect_identical(cache(list(planning_mib = 8192, cgroup_resident_headroom_mib = 128),
+    rss_kib = 1024^2), c(main = 8192L, temp = 8192L))
+  expect_identical(cache(list(planning_mib = 256), rss_kib = 300 * 1024),
+    c(main = 4096L, temp = 4096L))
+})
+
 test_that("indexed peptide checkpoints preserve ordered records and duplicate provenance", {
   project <- peptide_test_run()
   snapshot <- Neoantimon2:::read_runtime_snapshot(project)
@@ -34,9 +45,28 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   linked_target <- normalizePath(linked_target, mustWork = TRUE)
   linked_project <- project
   linked_project$path <- linked_target
-  linked_outputs <- Neoantimon2:::peptide_store_build(linked_project, contexts, events,
-    resource[[1L]]$resolved_path, identity, "UNDECLARED", germline, metadata,
-    list(record_batch = 1L, byte_batch = 65536), linked_candidates = TRUE)
+  linked_outputs <- withr::with_envvar(c(NEO_WORKFLOW_PROGRESS = "1"),
+    Neoantimon2:::peptide_store_build(linked_project, contexts, events,
+      resource[[1L]]$resolved_path, identity, "UNDECLARED", germline, metadata,
+      list(record_batch = 1L, byte_batch = 65536), linked_candidates = TRUE))
+  progress <- lapply(readLines(file.path(linked_target, "intermediate",
+    paste0("progress-", Sys.getpid(), ".jsonl")), warn = FALSE), jsonlite::fromJSON)
+  grouping <- Filter(function(row) identical(row$stage, "peptide_candidate_and_request_grouping") &&
+    identical(row$status, "COMPLETED"), progress)
+  expect_length(grouping, 1L)
+  expect_equal(grouping[[1L]]$groups_started, grouping[[1L]]$groups_completed)
+  expect_equal(grouping[[1L]]$groups_completed, grouping[[1L]]$groups_total)
+  expect_equal(grouping[[1L]]$origins_processed, length(expected$origins))
+  expect_gt(grouping[[1L]]$grouping_select_queries, 0)
+  expect_true(all(c("page_sql_sec", "projection_decode_sec", "representative_sql_sec",
+    "self_lookup_sec", "phase_aggregate_sec", "candidate_build_sec", "link_write_sec",
+    "transaction_begin_sec", "transaction_commit_sec", "index_build_sec") %in%
+    names(grouping[[1L]]$measured_wall_sec)))
+  expect_true(all(c("transaction_begin_sec", "transaction_commit_sec") %in%
+    names(grouping[[1L]]$measured_cpu_sec)))
+  for (stage in c("peptide_store_quick_check", "peptide_store_checksum"))
+    expect_true(any(vapply(progress, function(row)
+      identical(row$stage, stage) && identical(row$status, "COMPLETED"), TRUE)))
   linked_store <- Neoantimon2:::peptide_open_artifact(linked_target, path, linked_outputs)
   expect_s3_class(linked_store$index, "neo_peptide_sqlite_v3")
   expect_identical(Neoantimon2:::peptide_store_read(linked_store), expected)
@@ -103,6 +133,19 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   expected_snapshot$neoantigen_results <- expected$candidates
   expect_identical(jsonlite::read_json(Neoantimon2:::runtime_snapshot_path(linked_project)),
     jsonlite::fromJSON(Neoantimon2:::json_pretty_legacy(expected_snapshot), simplifyVector = FALSE))
+  # Indexed Candidate/Origin relation projections must reject the same missing
+  # link as full-record validation, not merely preserve successful results.
+  bad_candidates <- expected$candidates
+  bad_candidates[[1L]]$origin_ids[[1L]] <- "synthetic-missing-origin"
+  bad_full <- expected_snapshot
+  bad_full$neoantigen_results <- bad_candidates
+  bad_indexed <- linked_snapshot
+  bad_indexed$neoantigen_results <- bad_candidates
+  validation_error <- function(x) tryCatch({
+    Neoantimon2:::validate_snapshot(x, Neoantimon2:::runtime_contract(x)); "unexpected success"
+  }, error = conditionMessage)
+  expect_match(validation_error(bad_full), "All origins must be preserved")
+  expect_identical(validation_error(bad_indexed), validation_error(bad_full))
   corrupt <- tempfile(fileext = ".sqlite")
   on.exit(unlink(corrupt), add = TRUE)
   expect_true(file.copy(linked_store$path, corrupt))
@@ -111,6 +154,47 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
     "WHERE (grp, id) = (SELECT grp, id FROM candidate_origin_links ORDER BY grp, id LIMIT 1)"))
   expect_error(Neoantimon2:::peptide_validate_candidate_links(corrupt_db), "phase mismatch")
   DBI::dbDisconnect(corrupt_db)
+  # The temporary grouping projection must agree with every full Origin,
+  # and link flags must agree with that verified projection.
+  compact_db <- DBI::dbConnect(RSQLite::SQLite(), linked_store$path)
+  DBI::dbExecute(compact_db, paste("CREATE TEMP TABLE grouping_projection",
+    "(grp TEXT NOT NULL, id TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL,",
+    "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
+  origin_rows <- DBI::dbGetQuery(compact_db, "SELECT id,grp,seq,origin FROM origins ORDER BY rowid")
+  projections <- lapply(as.list(origin_rows$origin), function(blob)
+    serialize(Neoantimon2:::peptide_group_projection(unserialize(blob)), NULL))
+  Neoantimon2:::peptide_store_append(compact_db, "grouping_projection", data.frame(
+    grp = origin_rows$grp, id = origin_rows$id, seq = origin_rows$seq, projection = I(projections)))
+  expect_silent(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE))
+  first <- DBI::dbGetQuery(compact_db, "SELECT grp,id,projection FROM grouping_projection ORDER BY grp,id LIMIT 1")
+  damaged <- unserialize(first$projection[[1L]])
+  damaged$phase_status <- if (identical(damaged$phase_status, "phase_dependent")) "resolved" else "phase_dependent"
+  DBI::dbExecute(compact_db, "UPDATE grouping_projection SET projection=? WHERE grp=? AND id=?",
+    params = list(list(serialize(damaged, NULL)), first$grp[[1L]], first$id[[1L]]))
+  expect_error(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE),
+    "projection content mismatch")
+  DBI::dbExecute(compact_db, "UPDATE grouping_projection SET projection=? WHERE grp=? AND id=?",
+    params = list(list(first$projection[[1L]]), first$grp[[1L]], first$id[[1L]]))
+  first_link <- DBI::dbGetQuery(compact_db,
+    "SELECT grp,id,phase_flag FROM candidate_origin_links ORDER BY grp,id LIMIT 1")
+  DBI::dbExecute(compact_db, paste("UPDATE candidate_origin_links SET phase_flag = (phase_flag + 1) % 3",
+    "WHERE (grp, id) = (SELECT grp, id FROM candidate_origin_links ORDER BY grp, id LIMIT 1)"))
+  expect_error(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE), "phase mismatch")
+  DBI::dbExecute(compact_db, "UPDATE candidate_origin_links SET phase_flag=? WHERE grp=? AND id=?",
+    params = list(first_link$phase_flag[[1L]], first_link$grp[[1L]], first_link$id[[1L]]))
+  first_candidate <- DBI::dbGetQuery(compact_db, "SELECT id,payload FROM candidates ORDER BY id LIMIT 1")
+  damaged_candidate <- unserialize(first_candidate$payload[[1L]])
+  damaged_candidate$n_origins <- damaged_candidate$n_origins + 1L
+  DBI::dbExecute(compact_db, "UPDATE candidates SET payload=? WHERE id=?",
+    params = list(list(serialize(damaged_candidate, NULL)), first_candidate$id[[1L]]))
+  expect_error(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE), "inventory mismatch")
+  DBI::dbExecute(compact_db, "DELETE FROM candidates")
+  expect_error(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE), "has no Candidate")
+  DBI::dbExecute(compact_db, "DELETE FROM grouping_projection WHERE grp=? AND id=?",
+    params = list(first$grp[[1L]], first$id[[1L]]))
+  expect_error(Neoantimon2:::peptide_validate_candidate_links(compact_db, compact = TRUE),
+    "projection identity mismatch")
+  DBI::dbDisconnect(compact_db)
   cat("damaged", file = linked_store$path, append = TRUE)
   expect_error(Neoantimon2:::peptide_open_artifact(linked_target, path, linked_outputs),
     "checksum|integrity")
@@ -132,10 +216,18 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
       origin$origin_id <- sprintf("origin:synthetic-%06d", i)
       peptide$peptide_id <- origin$origin_id
       origin$peptide_phase_status <- c("resolved", "undetermined", "not_applicable")[[1L + (i %% 3L)]]
+      origin$phase_conditions <- if (i %% 5L == 0L)
+        list(list(relation = "trans", event_ids = list("synthetic-a", "synthetic-b"),
+          fixture_value = if (i %% 10L == 0L) 1L else 1)) else if (i %% 7L == 0L)
+        list(list(relation = "cis", event_ids = list("synthetic-a"), fixture_value = NA_character_)) else list()
       append_pair(origin, peptide)
       if (i == 1L) {
         peptide$provenance_occurrences[[1L]]$reconstruction_id <- "reconstruction:extra"
-        append_pair(origin, peptide)
+        duplicate <- origin
+        duplicate$sample_peptide_id <- "synthetic-duplicate-wrong-group"
+        duplicate$gene_symbol <- "DUPLICATE_MUST_NOT_WIN"
+        duplicate$peptide_phase_status <- "phase_dependent"
+        append_pair(duplicate, peptide)
       }
     }
   }, .package = "Neoantimon2")
@@ -155,11 +247,22 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   on.exit(unlink(c(fanout_v2$root, fanout_v3$root), recursive = TRUE), add = TRUE)
   old_fanout <- Neoantimon2:::peptide_store_read(fanout_v2$store)
   new_fanout <- Neoantimon2:::peptide_store_read(fanout_v3$store)
+  independent_fanout <- Neoantimon2:::peptide_construct(project, contexts, events,
+    resource[[1L]]$resolved_path, identity, germline_audit = germline)
+  expect_identical(new_fanout$candidates, independent_fanout$candidates)
+  expect_false(any(vapply(new_fanout$candidates, function(x)
+    identical(x$sample_peptide_id, "synthetic-duplicate-wrong-group"), TRUE)))
   expect_identical(new_fanout, old_fanout)
   expect_true(any(vapply(new_fanout$candidates, function(x) length(x$origin_ids) == fanout_size, TRUE)))
   expect_true(any(vapply(new_fanout$peptides, function(x) length(x$provenance_occurrences) > 1L, TRUE)))
 
   store <- Neoantimon2:::peptide_open_artifact(target, path, outputs)
+  physical <- list()
+  Neoantimon2:::with_peptide_store(store, function(db)
+    Neoantimon2:::peptide_store_origins_physical(store, db, function(rows)
+      physical <<- c(physical, rows)))
+  physical <- physical[order(vapply(physical, `[[`, "", "origin_id"), method = "radix")]
+  expect_identical(physical, actual$origins)
   seen <- 0L
   Neoantimon2:::peptide_store_visit(store, "origins", function(batch) {
     seen <<- seen + length(batch)

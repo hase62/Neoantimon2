@@ -157,7 +157,9 @@ indexes Events and the query inventory in temporary SQLite files.
 Large reconstruction and translation stages write typed Contexts to indexed
 checkpoints as they are generated. Peptide generation reads translated
 Contexts in order and writes Origins, their occurrences and Candidate records
-to an indexed checkpoint. The pipeline validates and writes
+to an indexed checkpoint. Candidate grouping uses a temporary ordered
+projection to avoid repeatedly reading complete Origin records; the complete
+records and their provenance remain in the checkpoint. The pipeline validates and writes
 the indexed Origins to the runtime snapshot in pages. In standard somatic
 CLI runs, export and report read verified Origins by ID or in pages from the
 same checkpoint. Large CLI reports also write projected candidate, peptide

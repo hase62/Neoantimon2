@@ -149,14 +149,16 @@ source_peptide_visit <- function(view, visit) {
 
 # Only the fields used by Source metadata are retained. Core-only Origin IDs
 # are intentionally ignored, as in filtering the complete Source peptide list.
-source_peptide_metadata <- function(view, ids) {
+source_peptide_metadata <- function(view, ids, db = NULL) {
   if (!inherits(view, "neo_source_peptide_view")) stop("Invalid Source peptide view")
   ids <- unique(as.character(ids))
   fields <- c("source_event_id", "source_type", "transcript_structure_id", "orf_hypothesis_id")
   if (!length(ids)) return(stats::setNames(rep(list(character()), length(fields)), fields))
   store <- view$store
-  db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
-  on.exit(DBI::dbDisconnect(db))
+  if (is.null(db)) {
+    db <- DBI::dbConnect(RSQLite::SQLite(), store$path, flags = RSQLite::SQLITE_RO)
+    on.exit(DBI::dbDisconnect(db))
+  } else if (!DBI::dbIsValid(db)) stop("Source peptide database is closed")
   seen <- stats::setNames(lapply(fields, function(x) new.env(hash = TRUE, parent = emptyenv())), fields)
   values <- stats::setNames(rep(list(list()), length(fields)), fields)
   batch <- external_export_page_size(store$max_record_bytes)
