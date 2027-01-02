@@ -129,23 +129,28 @@ predictor_link_collect <- function(db, candidate) {
 predictor_link_validate <- function(db, expected_sets, expected_links) {
   if (!DBI::dbExistsTable(db, "link_sets") || !DBI::dbExistsTable(db, "evidence_links") ||
       !"linked" %in% DBI::dbListFields(db, "records")) stop("Prediction link inventory missing")
-  totals <- DBI::dbGetQuery(db, paste("SELECT",
+  # The evidence_links primary key orders each Candidate's ordinals. Scan
+  # that relation once and reuse its grouped counts and bounds instead of
+  # issuing separate COUNT/MIN/MAX subqueries for every Candidate.
+  totals <- DBI::dbGetQuery(db, paste(
+    "WITH link_summary AS (SELECT candidate, COUNT(*) AS n, MIN(ordinal) AS lo,",
+    "MAX(ordinal) AS hi, SUM(CASE WHEN origin = '' OR origin GLOB '*[^ -~]*'",
+      "THEN 1 ELSE 0 END) AS bad_values FROM evidence_links GROUP BY candidate) SELECT",
     "(SELECT COUNT(*) FROM link_sets) AS sets,",
-    "(SELECT COUNT(*) FROM evidence_links) AS links,",
-    "(SELECT COUNT(*) FROM evidence_links l LEFT JOIN link_sets s ON s.candidate = l.candidate",
-      "WHERE s.candidate IS NULL) AS orphan_links,",
-    "(SELECT COUNT(*) FROM evidence_links WHERE origin = '' OR origin GLOB '*[^ -~]*') AS bad_values,",
+    "(SELECT COALESCE(SUM(n),0) FROM link_summary) AS links,",
+    "(SELECT COALESCE(SUM(l.n),0) FROM link_summary l LEFT JOIN link_sets s",
+      "ON s.candidate = l.candidate WHERE s.candidate IS NULL) AS orphan_links,",
+    "(SELECT COALESCE(SUM(bad_values),0) FROM link_summary) AS bad_values,",
     "(SELECT COUNT(*) FROM records r LEFT JOIN link_sets s ON s.candidate = r.candidate",
       "WHERE r.linked NOT IN (0,1) OR (r.linked = 1 AND",
-      "(r.field != 'evidence' OR r.candidate IS NULL OR s.candidate IS NULL))) AS bad_records"))
+      "(r.field != 'evidence' OR r.candidate IS NULL OR s.candidate IS NULL))) AS bad_records,",
+    "(SELECT COUNT(*) FROM link_sets s LEFT JOIN link_summary l ON l.candidate = s.candidate",
+      "WHERE s.n < 0 OR s.n != COALESCE(l.n,0) OR",
+      "(s.n > 0 AND (1 != l.lo OR s.n != l.hi)) OR",
+      "NOT EXISTS (SELECT 1 FROM records r WHERE r.candidate = s.candidate AND r.linked = 1)) AS bad_sets"))
   if (totals$sets[[1L]] != expected_sets || totals$links[[1L]] != expected_links ||
       totals$orphan_links[[1L]] || totals$bad_values[[1L]] || totals$bad_records[[1L]])
     stop("Prediction link inventory mismatch")
-  bad <- DBI::dbGetQuery(db, paste("SELECT COUNT(*) AS n FROM link_sets s WHERE s.n < 0 OR",
-    "s.n != (SELECT COUNT(*) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
-    "(s.n > 0 AND (1 != (SELECT MIN(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate) OR",
-    "s.n != (SELECT MAX(ordinal) FROM evidence_links l WHERE l.candidate = s.candidate))) OR",
-    "NOT EXISTS (SELECT 1 FROM records r WHERE r.candidate = s.candidate AND r.linked = 1)"))
-  if (bad$n[[1L]]) stop("Prediction link set mismatch")
+  if (totals$bad_sets[[1L]]) stop("Prediction link set mismatch")
   invisible(TRUE)
 }

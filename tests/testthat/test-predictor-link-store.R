@@ -95,3 +95,33 @@ test_that("Prediction evidence accepts complete link pages without an Origin arr
   full <- skeleton; full$biological_peptide_ids <- as.list(ids)
   expect_identical(observed, list(full, full, empty))
 })
+
+test_that("grouped Prediction link validation rejects distinct corruptions", {
+  n <- asNamespace("Neoantimon2")
+  db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(db), add = TRUE)
+  n$predictor_link_store_init(db)
+  DBI::dbExecute(db, "CREATE TABLE records (field TEXT,candidate TEXT,linked INTEGER)")
+  DBI::dbExecute(db, "INSERT INTO link_sets VALUES ('a',3),('empty',0)")
+  DBI::dbExecute(db, "INSERT INTO records VALUES ('evidence','a',1),('evidence','empty',1)")
+  DBI::dbExecute(db, "INSERT INTO evidence_links VALUES ('a',1,'o1'),('a',2,'o2'),('a',3,'o3')")
+  expect_true(n$predictor_link_validate(db, 2, 3))
+  expect_error(n$predictor_link_validate(db, 2, 4), "inventory mismatch")
+  mutations <- list(
+    list("UPDATE evidence_links SET ordinal=5 WHERE candidate='a' AND ordinal=2", "link set mismatch"),
+    list("UPDATE evidence_links SET origin='' WHERE candidate='a' AND ordinal=1", "inventory mismatch"),
+    list("UPDATE evidence_links SET origin='遺伝子' WHERE candidate='a' AND ordinal=1", "inventory mismatch"),
+    list("UPDATE evidence_links SET candidate='orphan' WHERE candidate='a' AND ordinal=1", "inventory mismatch"),
+    list("UPDATE link_sets SET n=-1 WHERE candidate='a'", "link set mismatch"),
+    list("UPDATE link_sets SET n=2 WHERE candidate='a'", "link set mismatch"),
+    list("DELETE FROM records WHERE candidate='empty'", "link set mismatch"),
+    list("UPDATE records SET field='statuses' WHERE candidate='a'", "inventory mismatch"),
+    list("UPDATE records SET linked=2 WHERE candidate='a'", "inventory mismatch"))
+  for (mutation in mutations) {
+    DBI::dbBegin(db)
+    DBI::dbExecute(db, mutation[[1L]])
+    expect_error(n$predictor_link_validate(db, 2, 3), mutation[[2L]])
+    DBI::dbRollback(db)
+    expect_true(n$predictor_link_validate(db, 2, 3))
+  }
+})

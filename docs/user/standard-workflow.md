@@ -583,7 +583,11 @@ is a logical size; filesystem allocation and cache charges can differ.
 Large Native prediction runs write typed measurements, provider statuses,
 core mappings and mutant/WT comparisons to a checksum-bound SQLite
 checkpoint. Report and independent `reopen` read those records in pages. The
-raw predictor files, query ordering and logical prediction identity stay the
+Prediction link validator aggregates the ordered link table once when checking
+counts, ordinal bounds, invalid values and missing relations; the stored
+link records and their integrity checks are unchanged. The grouped check can
+use temporary SQLite space for the per-Candidate summaries.
+Raw predictor files, query ordering and logical prediction identity stay the
 same. Existing prediction RDS files are readable. For a storage comparison
 in a fresh project, set `NEO_PREDICTION_STORAGE=legacy` or `sqlite`.
 With indexed Origins, the CLI and prediction retry write the mutant/WT
