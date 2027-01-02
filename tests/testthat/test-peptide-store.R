@@ -243,8 +243,18 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
     list(root = root, store = Neoantimon2:::peptide_open_artifact(root, path, output))
   }
   fanout_v2 <- make_stress(FALSE)
-  fanout_v3 <- make_stress(TRUE)
+  fanout_v3 <- withr::with_envvar(c(NEO_WORKFLOW_PROGRESS = "1"), make_stress(TRUE))
   on.exit(unlink(c(fanout_v2$root, fanout_v3$root), recursive = TRUE), add = TRUE)
+  fanout_progress <- lapply(readLines(file.path(fanout_v3$root, "intermediate",
+    paste0("progress-", Sys.getpid(), ".jsonl")), warn = FALSE), jsonlite::fromJSON)
+  projected <- Filter(function(row) identical(row$stage, "peptide_grouping_projection_finalize") &&
+    identical(row$status, "COMPLETED"), fanout_progress)
+  expect_length(projected, 1L)
+  expect_equal(projected[[1L]]$projection_records, fanout_size)
+  expect_gt(projected[[1L]]$projection_batches, 1)
+  expect_lte(projected[[1L]]$projection_batch_records *
+    (projected[[1L]]$max_projection_bytes + 2 * projected[[1L]]$max_projection_key_bytes + 512),
+    2^20 / 4)
   old_fanout <- Neoantimon2:::peptide_store_read(fanout_v2$store)
   new_fanout <- Neoantimon2:::peptide_store_read(fanout_v3$store)
   independent_fanout <- Neoantimon2:::peptide_construct(project, contexts, events,
@@ -255,6 +265,20 @@ test_that("indexed peptide checkpoints preserve ordered records and duplicate pr
   expect_identical(new_fanout, old_fanout)
   expect_true(any(vapply(new_fanout$candidates, function(x) length(x$origin_ids) == fanout_size, TRUE)))
   expect_true(any(vapply(new_fanout$peptides, function(x) length(x$provenance_occurrences) > 1L, TRUE)))
+
+  failed_root <- tempfile("peptide-projection-failure-")
+  dir.create(file.path(failed_root, "intermediate"), recursive = TRUE)
+  on.exit(unlink(failed_root, recursive = TRUE), add = TRUE)
+  failed_project <- project
+  failed_project$path <- normalizePath(failed_root, mustWork = TRUE)
+  expect_error(testthat::with_mocked_bindings(
+    Neoantimon2:::peptide_store_build(failed_project, contexts, events, resource[[1L]]$resolved_path,
+      identity, "UNDECLARED", germline, metadata, list(record_batch = 64L, byte_batch = 2^20),
+      linked_candidates = TRUE),
+    peptide_finalize_grouping_projection = function(...) stop("injected projection failure"),
+    .package = "Neoantimon2"), "injected projection failure")
+  expect_false(file.exists(file.path(failed_root, path)))
+  expect_length(list.files(file.path(failed_root, "intermediate"), pattern = "^peptide-store-"), 0)
 
   store <- Neoantimon2:::peptide_open_artifact(target, path, outputs)
   physical <- list()

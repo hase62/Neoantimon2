@@ -544,9 +544,14 @@ still readable. For an independent storage comparison in a new project,
 use `NEO_CONTEXT_STORAGE=legacy` or `NEO_CONTEXT_STORAGE=sqlite`. Existing
 checkpoint reuse still requires matching fingerprints and verified files.
 
-Indexed Peptide generation records a small typed grouping projection in a
-temporary SQLite table ordered by sample-peptide and Origin ID. Candidate
-assembly reads each group's representative complete Origin and scans the
+Indexed Peptide generation first appends a small typed grouping projection to
+a temporary SQLite table keyed by Origin ID. After ingestion it orders the
+first-occurrence records by sample-peptide and Origin ID in bounded
+transactions; this avoids repeatedly rewriting randomly positioned projection
+pages while large Origin records are being saved. SQLite builds the temporary
+ordering index as one operation; progress may not update until it finishes, and
+it can need additional temporary disk space. Candidate assembly reads each
+group's representative complete Origin and scans the
 remaining projections in order. Link writes are bounded and batched. Before
 publication, the writer validates every complete Origin in physical table
 order against its projection and checks each Candidate link and phase flag.

@@ -667,6 +667,49 @@ peptide_store_group_candidates <- function(project, db, resolved, policy, contra
   }, detail = function(result) result)
 }
 
+# Construct the group-ordered projection in bounded transactions.  The
+# append-oriented pending table is private to the current writer.
+peptide_finalize_grouping_projection <- function(db, project, byte_limit,
+                                                  max_projection_bytes, max_projection_key_bytes) {
+  run_progress_stage(project, "peptide_grouping_projection_finalize", {
+    DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection",
+      "(grp TEXT NOT NULL, id TEXT NOT NULL UNIQUE, seq TEXT, projection BLOB NOT NULL,",
+      "PRIMARY KEY (grp,id)) WITHOUT ROWID"))
+    DBI::dbExecute(db, "CREATE INDEX temp.grouping_pending_order ON grouping_pending (grp,id)")
+    # Bound each insert transaction by the largest observed projection and
+    # key as well as by record count. A single oversized record is indivisible.
+    per_row <- max(1, max_projection_bytes + 2 * max_projection_key_bytes + 512)
+    projection_batch <- as.integer(max(1, min(4096, floor(byte_limit / per_row))))
+    tick_projection <- run_progress_tick(project, "peptide_grouping_projection_finalize")
+    cursor <- NULL
+    copied <- batches <- 0
+    repeat {
+      page <- DBI::dbGetQuery(db, paste("SELECT grp,id FROM grouping_pending",
+        if (length(cursor)) "WHERE (grp,id)>(?,?)" else "",
+        "ORDER BY grp,id LIMIT ?"), params = c(cursor, list(projection_batch)))
+      if (!nrow(page)) break
+      upper <- list(page$grp[[nrow(page)]], page$id[[nrow(page)]])
+      expected <- nrow(page)
+      inserted <- peptide_store_transaction(db, DBI::dbExecute(db, paste(
+        "INSERT INTO grouping_projection SELECT grp,id,seq,projection FROM grouping_pending WHERE",
+        if (length(cursor)) "(grp,id)>(?,?) AND" else "", "(grp,id)<=(?,?) ORDER BY grp,id"),
+        params = c(cursor, upper)))
+      if (inserted != expected) stop("Peptide projection batch inventory mismatch")
+      copied <- copied + inserted
+      batches <- batches + 1
+      cursor <- upper
+      tick_projection(128L, list(projection_records = copied, projection_batches = batches,
+        projection_batch_records = projection_batch))
+    }
+    total <- DBI::dbGetQuery(db, "SELECT count(*) AS n FROM grouping_pending")$n[[1L]]
+    if (copied != total) stop("Peptide projection inventory mismatch")
+    DBI::dbExecute(db, "DROP TABLE grouping_pending")
+    list(projection_records = copied, projection_batches = batches,
+      projection_batch_records = projection_batch, max_projection_bytes = max_projection_bytes,
+      max_projection_key_bytes = max_projection_key_bytes)
+  }, detail = function(result) result)
+}
+
 peptide_store_build <- function(project, contexts, events, self_path, self_identity,
                                 sec_encoding, germline_audit, metadata, budget,
                                 linked_candidates = FALSE) {
@@ -683,7 +726,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     paste0("PRAGMA temp.cache_size=-", cache[["temp"]]),
     "CREATE TABLE origins (id TEXT PRIMARY KEY, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB)",
     "CREATE TABLE incoming (id TEXT, grp TEXT, seq TEXT, ordinal INTEGER, origin BLOB, peptide BLOB, provenance BLOB, projection BLOB)",
-    "CREATE TEMP TABLE grouping_projection (grp TEXT NOT NULL, id TEXT NOT NULL UNIQUE, seq TEXT, projection BLOB NOT NULL, PRIMARY KEY (grp, id)) WITHOUT ROWID",
+    "CREATE TEMP TABLE grouping_pending (id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq TEXT, projection BLOB NOT NULL)",
     "CREATE TABLE incoming_reconstructions (id TEXT, ordinal INTEGER, reconstruction TEXT)",
     "CREATE TABLE occurrences (id TEXT, ordinal INTEGER, payload BLOB, PRIMARY KEY (id, ordinal)) WITHOUT ROWID",
     "CREATE TABLE occurrence_reconstructions (id TEXT, reconstruction TEXT, PRIMARY KEY (id, reconstruction)) WITHOUT ROWID",
@@ -705,6 +748,7 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
   occupied <- statuses <- 0L
   bytes <- status_bytes <- ordinal <- batches <- max_batch_bytes <- 0
   projection_bytes <- origin_bytes <- projection_insert_sec <- max_origin_bytes <- 0
+  max_projection_bytes <- max_projection_key_bytes <- 0
   ingest_profile <- run_progress_enabled()
   flush <- function() {
     if (!occupied) return(invisible(NULL))
@@ -718,8 +762,8 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
       DBI::dbExecute(db, paste("INSERT OR IGNORE INTO origins",
         "SELECT id, grp, seq, ordinal, origin, peptide FROM incoming ORDER BY ordinal"))
       projection_started <- if (ingest_profile) proc.time()[["elapsed"]] else NULL
-      DBI::dbExecute(db, paste("INSERT OR IGNORE INTO grouping_projection",
-        "SELECT grp, id, seq, projection FROM incoming ORDER BY ordinal"))
+      DBI::dbExecute(db, paste("INSERT OR IGNORE INTO grouping_pending",
+        "SELECT id, grp, seq, projection FROM incoming ORDER BY ordinal"))
       if (ingest_profile) projection_insert_sec <<- projection_insert_sec +
         proc.time()[["elapsed"]] - projection_started
       DBI::dbExecute(db, paste("INSERT INTO occurrences SELECT i.id, i.ordinal, i.provenance",
@@ -760,6 +804,9 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
           reconstructions = vapply(p$provenance_occurrences, `[[`, "", "reconstruction_id"))
         bytes <<- bytes + sum(lengths(payload[c("origin", "peptide", "provenance", "projection")]))
         projection_bytes <<- projection_bytes + length(payload$projection)
+        max_projection_bytes <<- max(max_projection_bytes, length(payload$projection))
+        max_projection_key_bytes <<- max(max_projection_key_bytes,
+          nchar(payload$id, type = "bytes") + nchar(payload$grp, type = "bytes"))
         origin_bytes <<- origin_bytes + length(payload$origin)
         max_origin_bytes <<- max(max_origin_bytes, length(payload$origin))
         ordinal <<- ordinal + 1; occupied <<- occupied + 1L
@@ -778,6 +825,13 @@ peptide_store_build <- function(project, contexts, events, self_path, self_ident
     emitted_origin_bytes = origin_bytes, emitted_projection_bytes = projection_bytes,
     max_origin_bytes = max_origin_bytes,
     projection_insert_wall_sec = if (ingest_profile) projection_insert_sec else NULL))
+  # Append projections in first-Origin order while ingesting.  Only after
+  # ingestion, sort the small records into their group-ordered table.  This
+  # avoids repeatedly rewriting randomly placed projection B-tree pages while
+  # the large Origin/Peptide records are being written.  The pending ID key
+  # retains the same first-occurrence rule as the published Origin table.
+  peptide_finalize_grouping_projection(db, project, byte_limit,
+    max_projection_bytes, max_projection_key_bytes)
   registry <- lapply(project$hla, peptide_presenters)
   resolved <- lapply(registry, function(x) {
     presenters <- Filter(function(p) p$status == "RESOLVED", x)
