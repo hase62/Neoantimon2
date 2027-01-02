@@ -54,3 +54,21 @@ test_that("v4 fast key pages check their reported size bound", {
   expect_equal(n$peptide_build_group_lookup(db, 8 * 1024^2, max_key_bytes = 107), 1)
   expect_true(n$peptide_validate_group_lookup(db, 1))
 })
+
+test_that("one-way lookup verification requires matching unique binary keys", {
+  n <- asNamespace("Neoantimon2")
+  for (schema in c(
+      "(grp TEXT NOT NULL,id TEXT NOT NULL)",
+      "(grp TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(id,grp)) WITHOUT ROWID",
+      "(grp TEXT COLLATE NOCASE NOT NULL,id TEXT NOT NULL,PRIMARY KEY(grp,id)) WITHOUT ROWID",
+      "(grp TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(grp DESC,id)) WITHOUT ROWID")) {
+    db <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+    DBI::dbExecute(db, paste("CREATE TEMP TABLE grouping_projection", schema))
+    DBI::dbExecute(db, paste("CREATE TABLE origin_group_lookup",
+      "(grp TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(grp,id)) WITHOUT ROWID"))
+    DBI::dbExecute(db, "INSERT INTO grouping_projection VALUES ('a','b')")
+    DBI::dbExecute(db, "INSERT INTO origin_group_lookup VALUES ('a','b')")
+    expect_error(n$peptide_validate_group_lookup(db, 1), "key schema mismatch")
+    DBI::dbDisconnect(db)
+  }
+})

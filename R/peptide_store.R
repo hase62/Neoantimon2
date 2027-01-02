@@ -754,15 +754,34 @@ peptide_build_group_lookup <- function(db, byte_limit, max_key_bytes = NULL, tic
 
 peptide_validate_group_lookup <- function(db, expected = NULL) {
   if (!DBI::dbExistsTable(db, "origin_group_lookup")) stop("Peptide Origin group lookup missing")
+  # Equal counts plus one complete set difference prove equality only when
+  # both key spaces really are unique under the same comparison rules. Check
+  # the declared, non-null binary primary keys before relying on that fact.
+  for (table in c("grouping_projection", "origin_group_lookup")) {
+    info <- DBI::dbGetQuery(db, paste0("PRAGMA table_info(", DBI::dbQuoteIdentifier(db, table), ")"))
+    primary <- info[info$pk > 0L, , drop = FALSE]
+    primary <- primary[order(primary$pk), , drop = FALSE]
+    if (nrow(primary) != 2L || !identical(as.character(primary$name), c("grp", "id")) ||
+        !identical(as.integer(primary$pk), c(1L, 2L)) || any(primary$notnull != 1L))
+      stop("Peptide Origin group lookup key schema mismatch")
+    indexes <- DBI::dbGetQuery(db, paste0("PRAGMA index_list(", DBI::dbQuoteIdentifier(db, table), ")"))
+    primary_indexes <- indexes[indexes$origin == "pk" & indexes$unique == 1L, , drop = FALSE]
+    if (nrow(primary_indexes) != 1L) stop("Peptide Origin group lookup key schema mismatch")
+    parts <- DBI::dbGetQuery(db, paste0("PRAGMA index_xinfo(",
+      DBI::dbQuoteIdentifier(db, primary_indexes$name[[1L]]), ")"))
+    parts <- parts[parts$key == 1L, , drop = FALSE]
+    if (nrow(parts) != 2L || !identical(as.character(parts$name), c("grp", "id")) ||
+        anyNA(parts$coll) || any(toupper(parts$coll) != "BINARY") || any(parts$desc != 0L))
+      stop("Peptide Origin group lookup key schema mismatch")
+  }
   totals <- DBI::dbGetQuery(db, paste("SELECT (SELECT COUNT(*) FROM grouping_projection) AS source,",
     "(SELECT COUNT(*) FROM origin_group_lookup) AS lookup"))
   if (totals$source[[1L]] != totals$lookup[[1L]] ||
       (!is.null(expected) && totals$lookup[[1L]] != expected))
     stop("Peptide Origin group lookup inventory mismatch")
-  for (sql in c(
-    "SELECT grp,id FROM grouping_projection EXCEPT SELECT grp,id FROM origin_group_lookup ORDER BY grp,id LIMIT 1",
-    "SELECT grp,id FROM origin_group_lookup EXCEPT SELECT grp,id FROM grouping_projection ORDER BY grp,id LIMIT 1"))
-    if (nrow(DBI::dbGetQuery(db, sql))) stop("Peptide Origin group lookup content mismatch")
+  missing <- DBI::dbGetQuery(db, paste("SELECT grp,id FROM grouping_projection EXCEPT",
+    "SELECT grp,id FROM origin_group_lookup ORDER BY grp,id LIMIT 1"))
+  if (nrow(missing)) stop("Peptide Origin group lookup content mismatch")
   invisible(TRUE)
 }
 

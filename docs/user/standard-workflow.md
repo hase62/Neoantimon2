@@ -572,8 +572,10 @@ space; a single very large record or Candidate can still require substantial
 memory. `NEO_WGS_MEMORY_MIB` is a planning budget, not an enforced limit.
 The experimental `NEO_PEPTIDE_STORAGE=sqlite-v4` mode replaces v3's
 `(group, Origin)` index over the large Origin table with a versioned lookup
-table built from ordered compact keys. It checks both key sets before
-publication, retains all Origin and Peptide records and binds the database to
+table built from ordered compact keys. Before publication it validates the
+unique binary key schemas, equal record counts and complete key-set equality;
+these conditions allow one ordered difference scan to prove equality. It
+retains all Origin and Peptide records and binds the database to
 the checkpoint checksum. v4 has a distinct checkpoint fingerprint; v2 and v3
 checkpoints remain readable and `sqlite-v3` retains its prior format. Earlier
 v3-aware readers can still read the v4 records, but group-filtered access in
