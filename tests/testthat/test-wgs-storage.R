@@ -110,3 +110,31 @@ test_that("batch display projection preserves candidate JSON and TSV bytes", {
   ns$external_write_tsv(rows, fields, paths[2L], project_batch = project)
   expect_identical(ns$external_sha(paths[2L]), ns$external_sha(paths[1L]))
 })
+
+test_that("spooled wide reports retain column kinds, original tie order and cells", {
+  ns <- asNamespace("Neoantimon2")
+  records <- lapply(seq_len(1100L), function(i) ns$report_with_raw(list(
+    sample_id = if (i > 1029L) "a" else if (i %% 2L) "z" else "é",
+    event_id = if (i %% 5L) "event" else NA_character_,
+    numeric_late = if (i > 1024L) i / 10 else NULL,
+    mixed = if (i > 512L) i else TRUE,
+    array_late = if (i > 512L) list("x", i) else NULL,
+    multiline = paste0('quote " and tab\t newline\n ', i)), defer = TRUE))
+  required <- c("sample_id", "optional_all_missing")
+  expected <- ns$report_sort_table("control", ns$report_frame(records, required))
+  for (format in c("tsv", "tsv-gzip")) {
+    left <- tempfile()
+    right <- tempfile()
+    a <- ns$report_write_table(expected, left, format)
+    b <- ns$report_spool_rows(function(emit) for (r in records) emit(r),
+      required, right, format)
+    expect_identical(a[setdiff(names(a), "file")], b[setdiff(names(b), "file")])
+    expected_bytes <- readBin(left, "raw", n = file.size(left))
+    expect_identical(expected_bytes, readBin(right, "raw", n = file.size(right)))
+    replayed <- tempfile()
+    indexed <- ns$report_spool_rows(function(emit) for (r in records) emit(r),
+      required, replayed, format, replay = function(indices) records[indices])
+    expect_identical(a[setdiff(names(a), "file")], indexed[setdiff(names(indexed), "file")])
+    expect_identical(expected_bytes, readBin(replayed, "raw", n = file.size(replayed)))
+  }
+})

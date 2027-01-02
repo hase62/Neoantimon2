@@ -366,9 +366,9 @@ translation_context <- function(context, model, rows, bundle, proteins,
   result
 }
 
-translation_contexts <- function(project, bundle, rows, contexts) {
-  if (!length(contexts)) return(list())
-  ids <- sort(unique(vapply(contexts, `[[`, "", "transcript_id")), method = "radix")
+translation_contexts <- function(project, bundle, rows, contexts, emit = NULL) {
+  if (!context_store_count(contexts)) return(list())
+  ids <- context_transcript_ids(contexts)
   features <- run_progress_stage(project, "translation_reference_features", reference_transcript_features(bundle, ids))
   models <- run_progress_stage(project, "translation_reference_models", reconstruction_models(bundle, ids, features))
   protein_ids <- unique(stats::na.omit(vapply(models, `[[`, "", "protein_id")))
@@ -386,9 +386,12 @@ translation_contexts <- function(project, bundle, rows, contexts) {
     reconstruction_rows_in_span(rows, intervals, model$contig,
       min(model$exons$start) - 1, max(model$exons$end) + 1)
   }))
-  lapply(contexts, function(x) {
+  translate <- function(x) {
     id <- x$transcript_id
     translation_context(x, models_by_id[[id]], by_model_events[[id]], bundle, proteins, transcripts,
       features[feature_index[[id]], , drop = FALSE], relations)
-  })
+  }
+  if (is.null(emit)) return(lapply(context_store_materialize(contexts), translate))
+  context_store_visit(contexts, function(page) for (row in page) emit(translate(row)))
+  invisible(NULL)
 }

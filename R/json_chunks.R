@@ -40,6 +40,21 @@ json_write_chunks <- function(value, con, leaf_bytes = 8 * 1024^2, verify = FALS
     text
   }
   if (is.function(fragments)) return(fragments(emit, encode, leaf_bytes))
+  if (inherits(fragments, "neo_json_array_fragment")) {
+    if (fragments$count > 16L)
+      return(json_write_array_batches(fragments$visit, emit, encode, leaf_bytes))
+    # Small arrays with very large members use the same recursive formatting
+    # as an ordinary list, without loading every member together.
+    first <- TRUE
+    emit("[\n")
+    fragments$visit(function(rows) for (row in rows) {
+      if (!first) emit(",\n")
+      first <<- FALSE
+      json_write_chunks(row, con, leaf_bytes, verify, fast)
+    })
+    emit("\n]")
+    return(invisible(NULL))
+  }
   plain <- is.list(value) && !is.object(value) && is.null(dim(value))
   if (is.null(fragments) &&
       (!plain || !length(value) || as.numeric(utils::object.size(value)) <= leaf_bytes)) {

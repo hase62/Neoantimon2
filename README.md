@@ -138,7 +138,46 @@ for single-project runs. Shared junctions retain observations from each caller.
 For WGS, explicitly select the desired [somatic FILTER policy](docs/user/standard-workflow.md#somatic-filter-and-audit).
 For constrained memory, see [WGS memory and storage](docs/user/standard-workflow.md#wgs-memory-and-storage)
 for streamed export annotations and Origin reports, the projected CLI reopen,
-the planning budget, and disk requirements.
+the planning budget, and disk requirements. See the
+[WGS prediction memory guide](docs/user/standard-workflow.md#wgs-prediction-memory)
+for streamed run identity, physical NetMHCpan batches and retry. Indexed
+runs read Candidate records from the Peptide checkpoint in pages and keep the
+ordered provider queries and their Candidate mappings on disk. Evidence
+linking and scientific snapshot validation also visit Candidate pages.
+Large reports spool per-Event representatives to the staging directory. Mutant/WT
+plans are generated and read in pages for identity and result assembly. Large
+Native predictions save
+scores, statuses and WT comparisons in a typed checkpoint that CLI reporting
+and reopen read in pages. Repeated large Origin-link lists in these checkpoints
+are stored separately and can be shared by measurements. The standard CLI runs analysis,
+interoperability export and report in consecutive R processes so each worker
+releases its heap before the next starts. For indexed somatic runs, the export
+worker reads Core Candidates in order from the Peptide checkpoint and
+indexes Events and the query inventory in temporary SQLite files.
+Large reconstruction and translation stages write typed Contexts to indexed
+checkpoints as they are generated. Peptide generation reads translated
+Contexts in order and writes Origins, their occurrences and Candidate records
+to an indexed checkpoint. Candidate grouping uses a temporary ordered
+projection to avoid repeatedly reading complete Origin records; the complete
+records and their provenance remain in the checkpoint. The pipeline validates and writes
+the indexed Origins to the runtime snapshot in pages.
+The experimental `NEO_PEPTIDE_STORAGE=sqlite-v4` mode builds its group lookup
+from those compact keys; `sqlite-v3` remains available for compatibility.
+In standard somatic CLI runs, export and report read verified Origins by ID or in pages from the
+same checkpoint. Large CLI reports also write projected candidate, peptide
+and link rows in batches. For large indexed somatic reports, the CLI joins
+Origin and Event records through a scratch index and assembles Native
+Candidate details one output page at a time. The
+[WGS memory guide](docs/user/standard-workflow.md#wgs-memory-and-storage)
+describes storage compatibility and the remaining whole-result operations.
+Source reporting may build a budget-limited event-position index to avoid
+repeatedly scanning the same Source observations for each Candidate.
+An explicitly selected experimental path stores Source and Candidate links in
+indexed checkpoints through prediction. Reporting and export can still
+materialize Source records and large Candidate groups. A complete WGS run
+under a 32 GiB limit has not yet been demonstrated.
+The [SHIROKANE synthetic WGS acceptance](docs/user/shirokane-wgs-acceptance.md)
+runs the fixed full-scale test in a native AGE job before real-data reacceptance.
 Post-Prediction Evidence is stored and validated in parts. See
 [WGS Evidence recovery and acceptance](docs/user/standard-workflow.md#wgs-evidence-recovery-and-acceptance)
 for legacy results, report recovery and memory-limited acceptance.

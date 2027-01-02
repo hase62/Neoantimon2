@@ -63,7 +63,9 @@ test_that('a synthetic smoke run exercises the existing adapter and preserves a 
   expect_identical(r$predictors$status,'SMOKE_PASSED')
   expect_true(file.exists(file.path(r$details[[1L]]$smoke_test$artifact_root,
     list.dirs(r$details[[1L]]$smoke_test$artifact_root,recursive=FALSE,full.names=FALSE)[[1L]],'result.rds')))
-  run <- readRDS(list.files(r$details[[1L]]$smoke_test$artifact_root,'result.rds',recursive=TRUE,full.names=TRUE)[[1L]])
+  artifact_root <- r$details[[1L]]$smoke_test$artifact_root
+  run_id <- list.dirs(artifact_root, recursive = FALSE, full.names = FALSE)[[1L]]
+  run <- Neoantimon2:::predictor_read_run(artifact_root, run_id)
   expect_true(any(vapply(run$evidence,function(e)identical(e$raw_score,0),TRUE)))
   bad <- setup_test_executable(body=c('if [ "$1" = "-h" ]; then',
     "printf '%s\\n' 'NetMHCpan 4.1'; exit 0; fi", "printf '%s\\n' 'invalid output'"))

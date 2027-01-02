@@ -54,6 +54,27 @@ test_that("minimal project-run-accessor-resume path preserves ungraded candidate
   expect_identical(Neoantimon2:::run_runtime(resumed)$run_id, p$run_id)
 })
 
+test_that("deferred CLI output reuses only the verified scientific snapshot", {
+  n <- asNamespace("Neoantimon2")
+  receipt <- n$run_runtime(t004_project(), adapter = t004_adapter(),
+    finish_science = function(project, completed) list(project = project, completed = completed))
+  p <- receipt$project
+  expect_false(receipt$completed)
+  expect_false(dir.exists(file.path(p$path, "results", "export_bundle")))
+  manifest <- n$read_manifest(p$path)
+  expect_identical(manifest$status, "COMPLETED")
+  sha <- manifest$checkpoints[[1L]]$output_records[[1L]]$checksum$value
+  expect_identical(n$read_runtime_snapshot(p, validated_sha256 = sha), n$read_runtime_snapshot(p))
+  expect_error(n$read_runtime_snapshot(p, validated_sha256 = strrep("0", 64)),
+    "Previously validated runtime snapshot differs")
+  reopened <- n$run_runtime(p, adapter = function(project) stop("unexpected science replay"),
+    finish_science = function(project, completed) completed)
+  expect_true(reopened)
+  expect_identical(n$runtime_output_record(p)$checksum$value, sha)
+  cat("\n", file = n$runtime_snapshot_path(p), append = TRUE)
+  expect_error(n$read_runtime_snapshot(p, validated_sha256 = sha), "integrity|checksum", ignore.case = TRUE)
+})
+
 test_that("result filters are non-destructive views", {
   p <- Neoantimon2:::run_runtime(t004_project(), adapter = t004_adapter())
   all <- neo_results(p)
@@ -288,4 +309,42 @@ test_that("writer guards can be recovered only with local dead-owner evidence", 
     TRUE
   }))
   expect_false(dir.exists(guard))
+})
+
+test_that("indexed Event validation retains snapshot identity and linkage checks", {
+  n <- asNamespace("Neoantimon2")
+  p <- n$run_runtime(t004_project(), adapter = t004_adapter())
+  snapshot <- n$read_runtime_snapshot(p)
+  store <- n$external_event_store()
+  on.exit(store$close())
+  store$append(snapshot$events)
+  indexed <- snapshot
+  indexed$events <- store
+  expect_invisible(n$validate_snapshot(indexed, n$runtime_contract(indexed)))
+  missing <- snapshot
+  missing$events <- n$external_event_store()
+  on.exit(missing$events$close(), add = TRUE)
+  expect_error(n$validate_snapshot(missing, n$runtime_contract(missing)),
+    "Unresolved/ambiguous foreign key")
+  malformed <- snapshot$events
+  malformed[[1L]]$event_id <- "wrong-event"
+  bad <- n$external_event_store()
+  on.exit(bad$close(), add = TRUE)
+  bad$append(malformed)
+  indexed$events <- bad
+  expect_error(n$validate_snapshot(indexed, n$runtime_contract(indexed)), "Invalid event_id")
+})
+
+test_that("indexed runtime Event serialization preserves input order", {
+  n <- asNamespace("Neoantimon2")
+  p <- n$run_runtime(t004_project(), adapter = t004_adapter())
+  snapshot <- n$read_runtime_snapshot(p)
+  event_store <- n$external_event_store()
+  on.exit(event_store$close())
+  event_store$append(snapshot$events)
+  snapshot$events <- event_store
+  n$write_runtime_snapshot(p, snapshot)
+  actual <- n$json_read_records(n$runtime_snapshot_path(p),
+    c("events", "peptide_origins", "neoantigen_results", "multisample_summary"))
+  expect_identical(actual$events, n$external_plain(t004_adapter()(p)$events))
 })

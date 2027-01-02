@@ -62,6 +62,170 @@ test_that("same literal Event IDs in source and long-read stay separate and expl
   f$graph$origins[[1]]$source_antigen_key<-"same"
   expect_error(report_test_build(f),"Ambiguous structural")
 })
+
+test_that("disk mapping preserves Source and long-read links in high fan-out order", {
+  ns <- asNamespace("Neoantimon2")
+  graph <- report_test_fixture()$graph
+  ids <- sprintf("source-%04d", seq_len(300L))
+  graph$annotations$source <- list(
+    canonical_events = lapply(ids, function(id) list(source_event_id = id,
+      structure = list(sample_id = "s1"))),
+    peptides = lapply(ids, function(id) list(origin_id = "o1", source_event_id = id)))
+  graph$annotations$source$peptides[[301L]] <- graph$annotations$source$peptides[[1L]]
+  graph$annotations$long_read <- list(events = list(list(long_read_source_event_id = "lr",
+    context = list(sample_id = "s1"))),
+    peptides = list(list(origin_id = "o1", long_read_source_event_id = "lr")))
+  expected <- ns$report_catalog(graph)
+  store <- ns$report_link_store(withr::local_tempdir())
+  on.exit(store$close(), add = TRUE)
+  actual <- ns$report_catalog(graph, store)
+  links <- list()
+  store$visit(function(row) links[[length(links) + 1L]] <<- row)
+  expect_identical(links, expected$links)
+  own <- Filter(function(row) identical(row$origin_id, "o1"), links)
+  refs <- sort(unique(vapply(Filter(function(row) isTRUE(row$is_source), own),
+    `[[`, "", "event_ref")), method = "radix")
+  expected_set <- paste0("report-source-set:", ns$report_hash(as.list(refs)))
+  expect_true(all(vapply(own, function(row) identical(row$source_set_id, expected_set) &&
+    identical(row$source_set_event_refs, as.list(refs)), TRUE)))
+  events <- list()
+  actual$visit(function(rows) events <<- c(events, rows), raw = TRUE)
+  expect_identical(events, expected$events)
+})
+
+test_that("disk mapping preserves UTF-8, duplicate rows, and missing Origins", {
+  ns <- asNamespace("Neoantimon2")
+  store <- ns$report_link_store(withr::local_tempdir())
+  on.exit(store$close(), add = TRUE)
+  row <- list(origin_id = "origin-α", domain = "source", id = "event-é",
+    field = "source.peptides.source_event_id")
+  store$mapping_append(row)
+  store$mapping_append(row)
+  large <- row
+  large$id <- strrep("x", 9L * 1024L * 1024L)
+  store$mapping_append(large)
+  store$mapping_seal()
+  big_page <- store$mapping_prefetch(c("missing", "origin-α"))
+  expect_identical(big_page$present, "origin-α")
+  expect_null(big_page$rows)
+  result <- list()
+  store$mapping_visit("origin-α", function(x) result[[length(result) + 1L]] <<- x)
+  expect_identical(result, list(row, row, large))
+  absent <- list()
+  store$mapping_visit("missing", function(x) absent[[length(absent) + 1L]] <<- x)
+  expect_length(absent, 0L)
+  small <- ns$report_link_store(withr::local_tempdir())
+  on.exit(small$close(), add = TRUE)
+  small$mapping_append(row)
+  small$mapping_append(row)
+  small$mapping_seal()
+  page <- small$mapping_prefetch(c("missing", "origin-α"))
+  expect_identical(page$present, "origin-α")
+  expect_identical(page$rows[["origin-α"]], list(row, row))
+})
+
+test_that("indexed Native and Event link reporting preserve the full report bytes", {
+  withr::local_envvar(NEO_PEPTIDE_STORAGE = "sqlite")
+  ns <- asNamespace("Neoantimon2")
+  project <- peptide_test_run()
+  snapshot <- ns$read_runtime_snapshot(project, indexed = TRUE)
+  expect_s3_class(snapshot$peptide_origins, "neo_peptide_store")
+  runs <- ns$somatic_prediction_runs(project, indexed = TRUE)
+  legacy <- ns$results_from_snapshot(project, snapshot, runs = runs)
+  testthat::local_mocked_bindings(report_native_view_allowed = function(...) TRUE,
+    .package = "Neoantimon2")
+  committed <- ns$read_manifest(project$path)
+  pipeline <- Filter(function(cp) cp$step_id == "pipeline", committed$checkpoints)[[1L]]
+  event_store <- ns$external_event_store(report = TRUE)
+  on.exit(event_store$close(), add = TRUE)
+  indexed_snapshot <- ns$read_runtime_snapshot(project, committed, indexed = TRUE, stream_report = TRUE,
+    validated_sha256 = pipeline$output_records[[1L]]$checksum$value, export_events = event_store)
+  expect_s3_class(indexed_snapshot$neoantigen_results, "neo_peptide_store")
+  expect_s3_class(indexed_snapshot$events, "neo_export_event_store")
+  for (format in c("tsv", "tsv-gzip")) {
+    eager <- ns$report_bundle(project, tempfile("report-legacy-"), snapshot = snapshot,
+      native = legacy, runs = runs, return_tables = FALSE, format = format)
+    indexed <- ns$report_bundle(project, tempfile("report-indexed-"), snapshot = indexed_snapshot,
+      runs = runs, return_tables = FALSE, format = format)
+    expect_identical(indexed$manifest, eager$manifest)
+    expect_identical(indexed$candidate_summary, legacy[c("candidate_id", "hla_class")])
+    expect_false(any(grepl("[.]sqlite", list.files(indexed$path, all.files = TRUE))))
+  }
+  id <- legacy$candidate_id[[1L]]
+  selected_eager <- ns$report_bundle(project, tempfile("report-selected-eager-"), candidate_id = id,
+    snapshot = snapshot, native = legacy, runs = runs, return_tables = FALSE)
+  selected_indexed <- ns$report_bundle(project, tempfile("report-selected-indexed-"), candidate_id = id,
+    snapshot = indexed_snapshot, runs = runs, return_tables = FALSE)
+  expect_identical(selected_indexed$manifest, selected_eager$manifest)
+  expect_identical(ns$neo_explain_core(project, candidate_id = id, snapshot = indexed_snapshot, runs = runs),
+    ns$neo_explain_core(project, candidate_id = id, snapshot = snapshot, runs = runs))
+
+  core <- ns$runtime_candidate_select(indexed_snapshot$neoantigen_results, id)
+  added <- list(origin_id = "report-test-structural-origin", source_event_ids = list())
+  merged <- core
+  merged[[1L]]$origin_ids <- c(core[[1L]]$origin_ids, list(added$origin_id))
+  raw <- ns$input_evidence_open(project)
+  view <- ns$report_native_view(project, indexed_snapshot, NULL, raw, runs)
+  on.exit(view$close(), add = TRUE)
+  display <- view$project(merged, function(ids) {
+    c(ns$runtime_origin_select(indexed_snapshot$peptide_origins, ids), list(added))
+  }, core)
+  expect_identical(display$native, ns$report_rows(legacy[legacy$candidate_id == id, , drop = FALSE]))
+  expect_identical(vapply(display$merged[[1L]]$dna_vaf_display$origin_observations, `[[`, "", "origin_id"),
+    as.character(unlist(merged[[1L]]$origin_ids)))
+})
+
+test_that("Candidate link ordinals preserve report sort and reject incompatible Origins", {
+  ns <- asNamespace("Neoantimon2")
+  origins <- list(o2 = list(origin_id = "o2", sample_id = "NA", peptide_sequence = "PEP"),
+    o1 = list(origin_id = "o1", sample_id = "NA", peptide_sequence = "PEP"),
+    o3 = list(origin_id = "o3", sample_id = NA_character_, peptide_sequence = "PEP"))
+  candidates <- list(c0 = list(candidate_id = "c0", sample_id = NA_character_,
+    peptide_sequence = "PEP", origin_ids = list("o3")),
+    c2 = list(candidate_id = "c2", sample_id = "NA", peptide_sequence = "PEP", origin_ids = list("o2", "o1")),
+    c1 = list(candidate_id = "c1", sample_id = "NA", peptide_sequence = "PEP", origin_ids = list("o1")))
+  folder <- withr::local_tempdir()
+  store <- ns$report_candidate_link_store(candidates, origins, folder, "tsv")
+  on.exit(store$close(), add = TRUE)
+  expect_identical(store$lookup(c("o3", "missing", "o1", "o3")),
+    list("c0", NULL, c("c1", "c2"), "c0"))
+  output <- store$write()
+  expect_identical(readLines(file.path(folder, output$file)),
+    c('"candidate_id"\t"origin_id"\t"sample_id"', '"c1"\t"o1"\t"NA"',
+      '"c2"\t"o1"\t"NA"', '"c2"\t"o2"\t"NA"', '"c0"\t"o3"\t'))
+  incompatible <- candidates
+  incompatible$c2$peptide_sequence <- "DIFFERENT"
+  expect_error(ns$report_candidate_link_store(incompatible, origins, folder, "tsv"), "sample or peptide")
+  incompatible$c2$origin_ids <- list("missing")
+  expect_error(ns$report_candidate_link_store(incompatible, origins, folder, "tsv"), "Unresolved")
+})
+
+test_that("paged Event catalogs retain namespaces, raw rows, and unresolved references", {
+  ns <- asNamespace("Neoantimon2")
+  graph <- report_test_fixture()$graph
+  graph$events <- ns$external_sort(graph$events, "event_id")
+  graph$origins[[1L]]$source_event_ids <- c(graph$origins[[1L]]$source_event_ids, list("absent"))
+  graph$annotations$source <- list(canonical_events =
+    list(list(source_event_id = graph$events[[1L]]$event_id, structure = list(sample_id = "s1"))))
+  eager <- ns$report_catalog(graph)
+  store <- ns$external_event_store(report = TRUE)
+  on.exit(store$close(), add = TRUE)
+  store$append(rev(graph$events))
+  expect_identical(store$lookup(rev(vapply(graph$events, `[[`, "", "event_id")), detail = TRUE),
+    rev(graph$events))
+  graph$events <- store
+  indexed <- ns$report_catalog(graph)
+  actual <- list()
+  indexed$visit(function(rows) actual <<- c(actual, rows), raw = TRUE)
+  expect_identical(actual, eager$events)
+  expect_identical(indexed$links, eager$links)
+  expect_identical(indexed$count, length(eager$events))
+  links <- ns$report_link_store(withr::local_tempdir())
+  on.exit(links$close(), add = TRUE)
+  ns$report_catalog(graph, links)
+  expected_refs <- unique(vapply(Filter(function(link) link$is_source, eager$links), `[[`, "", "event_ref"))
+  expect_setequal(links$source_refs(), expected_refs)
+})
 test_that("all model metrics stay long and model selection only changes representatives", {
   f<-report_test_fixture();base<-report_test_build(f)
   selected<-report_test_build(f,external_channels=list(list(analysis_id="high")))
@@ -126,6 +290,41 @@ test_that("frozen native measurement records and provider statuses remain separa
   expect_equal(pr$raw_score[pr$record_kind=="measurement"],42)
   expect_identical(pr$prediction_status[pr$record_kind=="provider_status"],"unsupported")
   expect_equal(nrow(x$native_run_statuses),1)
+})
+
+test_that("normalized Prediction links preserve raw report rows and TSV bytes", {
+  n <- asNamespace("Neoantimon2")
+  f <- report_test_fixture()
+  ids <- as.list(rep(c("o1", "o2"), length.out = 513L))
+  evidence <- list(candidate_id = "c1", predictor = "synthetic-provider", predictor_version = "1",
+    model_version = "1", task = "mhc1_binding", metric = "affinity", unit = "nM",
+    raw_score = 42, score_direction = "lower_is_better", status = "evaluated",
+    biological_peptide_ids = ids)
+  legacy <- list(run_id = "native-run", provider = "synthetic-provider", evidence = list(evidence),
+    statuses = list())
+  path <- tempfile(fileext = ".sqlite")
+  plain <- tempfile(fileext = ".tsv")
+  indexed <- tempfile(fileext = ".tsv")
+  on.exit(unlink(c(path, plain, indexed)), add = TRUE)
+  db <- n$predictor_store_db(path, write = TRUE)
+  writer <- n$predictor_store_writer(db, list(record_batch = 4L, byte_batch = 1024 * 1024))
+  writer$put("evidence", evidence)
+  writer$index()
+  largest <- writer$largest()
+  DBI::dbDisconnect(db)
+  store <- structure(list(run_id = legacy$run_id, provider = legacy$provider,
+    store = list(version = "neo_prediction_sqlite_v2", path = path,
+      counts = c(evidence = 1, core_evidence = 0, statuses = 0), max_page_bytes = largest)),
+    class = "neo_prediction_store")
+  reference <- n$report_construct(f$graph, f$native, runs = list(legacy))$tables$pmhc_predictions
+  observed <- n$report_construct(f$graph, f$native, runs = list(store))$tables$pmhc_predictions
+  expect_identical(observed, reference)
+  n$report_write_table(reference, plain)
+  n$report_write_table(observed, indexed)
+  expect_identical(n$external_sha(plain), n$external_sha(indexed))
+  raw <- jsonlite::fromJSON(read.delim(indexed, check.names = FALSE)$source_record_json[[1L]],
+    simplifyVector = FALSE)
+  expect_identical(raw$biological_peptide_ids, ids)
 })
 test_that("sampling and MHC class scopes prevent accidental pooled ranking", {
   f<-report_test_fixture();f$graph$events[[length(f$graph$events)+1]]<-list(event_id="other",sample_id="s2",event_role="somatic")
@@ -202,4 +401,37 @@ test_that("fast report JSON preserves legacy bytes and uncommon types", {
   expect_identical(.Call(Neoantimon2:::neo_report_json, asc), legacy(asc))
   expect_error(fast(stats::setNames(list(1, 2), c("x", "x"))), "unique")
   expect_error(fast(stats::setNames(list(1), "")), "nonempty")
+})
+
+test_that("streamed Event representatives preserve scopes, summaries and table bytes", {
+  ns <- asNamespace("Neoantimon2")
+  fixture <- report_test_fixture()
+  for (table in c("events", "origins", "candidates", "links"))
+    fixture$graph[[table]] <- lapply(fixture$graph[[table]], function(row) {
+      row$sample_id <- "NA"
+      row
+    })
+  fixture$graph$events <- c(fixture$graph$events, list(
+    list(event_id = "sample-without-candidates", sample_id = "s2", event_role = "somatic"),
+    list(event_id = "missing-sample", event_role = "somatic")))
+  expected <- report_test_build(fixture, defer_raw = TRUE)
+  reps <- expected$tables$event_best_by_channel
+  expect_identical(reps$scope_id[reps$event_id == "sample-without-candidates"], "no_candidate_scope")
+  expect_identical(reps$scope_id[reps$event_id == "missing-sample"], "no_candidate_scope")
+  expect_true(any(reps$status[!is.na(reps$sample_id) & reps$sample_id == "NA"] == "SELECTED"))
+  root <- withr::local_tempdir()
+  for (format in c("tsv", "tsv-gzip")) {
+    streamed <- report_test_build(fixture, defer_raw = TRUE,
+      emit_rows = function(name, produce, required, replay = NULL)
+        ns$report_spool_rows(produce, required, file.path(root, paste(name, format)), format, replay))
+    expect_identical(streamed$selection, expected$selection)
+    expect_identical(streamed$metadata, expected$metadata)
+    for (name in c("event_best_by_channel", "event_summary")) {
+      wanted <- ns$report_sort_table(name, expected$tables[[name]])
+      manifest <- ns$report_write_table(wanted, file.path(root, paste("expected", name, format)), format)
+      expect_identical(streamed$tables[[name]]$rows, manifest$rows)
+      expect_identical(streamed$tables[[name]]$columns, manifest$columns)
+      expect_identical(streamed$tables[[name]]$sha256, manifest$sha256)
+    }
+  }
 })

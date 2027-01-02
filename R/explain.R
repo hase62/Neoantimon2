@@ -10,22 +10,26 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
   somatic <- somatic_read_sidecar(project, materialize = FALSE)
   priority <- somatic_priority_read(project,snapshot)
   hla <- hla_loh_read(project)
-  core_evidence <- if (is.null(priority)) list() else
-    unlist(lapply(runs,`[[`,"core_evidence"),recursive=FALSE)
   format <- match.arg(format)
   for (x in c("candidate_id", "reason", "peptide", "sample_id"))
     validate_filter(get(x), x)
   if (all(vapply(list(candidate_id, reason, peptide, sample_id), is.null, logical(1))))
     stop("At least one explanation query is required", call. = FALSE)
-  results <- filter_records(if (is.null(priority)) snapshot$neoantigen_results else priority$rows,
+  rows <- if (is.null(priority)) snapshot$neoantigen_results else priority$rows
+  if (inherits(rows, "neo_peptide_store")) {
+    if (is.null(candidate_id)) stop("Indexed explanation requires Candidate IDs")
+    rows <- runtime_candidate_select(rows, candidate_id)
+  }
+  results <- filter_records(rows,
     list(candidate_id = candidate_id, peptide_sequence = peptide, sample_id = sample_id), reason)
   if (!is.null(inputs)) results <- input_display_rows(project,results,snapshot$peptide_origins,inputs)
   candidates <- lapply(results, function(result) {
-    origins <- Filter(function(x) x$origin_id %in% unlist(result$origin_ids),
-                      snapshot$peptide_origins)
+    origins <- runtime_origin_select(snapshot$peptide_origins, unlist(result$origin_ids))
     event_ids <- unique(unlist(lapply(origins, function(x)
       unlist(x[c("source_event_ids", "context_event_ids", "germline_context_ids", "phase_unresolved_event_ids")]))))
-    events <- Filter(function(x) x$event_id %in% event_ids, snapshot$events)
+    events <- if (inherits(snapshot$events, "neo_export_event_store"))
+      snapshot$events$lookup(event_ids, detail = TRUE) else
+      Filter(function(x) x$event_id %in% event_ids, snapshot$events)
     biological <- NULL
     if (!is.null(somatic)) {
       link <- evidence_subset(somatic$raw, "candidate_links", "candidate_id", result$candidate_id)
@@ -61,8 +65,8 @@ neo_explain_core <- function(project, candidate_id = NULL, reason = NULL,
       item$protein_provenance <- lapply(origins,function(x) x[c("origin_id",
         "protein_id","sequence_id","mutant_sequence_ref","normal_sequence_ref",
         "sequence_context_id","source_event_ids")])
-      item$predictor_core_evidence <- Filter(function(x)
-        identical(x$candidate_id,result$candidate_id),core_evidence)
+      item$predictor_core_evidence <- unlist(lapply(runs, prediction_subset,
+        field = "core_evidence", candidate = result$candidate_id), recursive = FALSE)
     }
     if (!is.null(hla)) {
       link <- Filter(function(x) identical(x$candidate_id,result$candidate_id),hla$links)

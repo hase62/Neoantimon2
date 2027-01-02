@@ -656,6 +656,67 @@ test_that("long reference scan enumerates all overlapping windows", {
   expect_identical(windows[[2401L]]$start_aa, 2401L)
 })
 
+test_that("Source sequence window visitor preserves order, differences and WT", {
+  ns <- asNamespace("Neoantimon2")
+  protein <- paste(rep("ACDEFGHIKLMNPQRSTVWY", 220L), collapse = "")
+  orf <- list(protein = protein)
+  policy <- list(class_ii_lengths = 15L)
+  unchanged <- list(comparison = "REFERENCE_MATCH", reference = protein, differences = integer())
+  expect_identical(ns$source_visit_sequence_windows(orf, unchanged, policy, function(x) stop("unexpected")), 0)
+  item <- list(comparison = "REFERENCE_DIFFERENT", reference = protein,
+    differences = c(1L, 7L, 4100L, 4399L, NA_integer_))
+  expected <- ns$source_sequence_windows(orf, item, policy)
+  actual <- list()
+  n <- ns$source_visit_sequence_windows(orf, item, policy, function(row)
+    actual[[length(actual) + 1L]] <<- row, batch = 7L)
+  expect_identical(actual, expected)
+  expect_identical(n, as.numeric(length(expected)))
+  expect_true(all(vapply(actual, function(x) identical(x$sequence, x$wt_sequence), TRUE)))
+  starts <- vapply(actual, `[[`, 0L, "start_aa")
+  expect_true(all(vapply(starts, function(i) any(c(1L, 7L, 4100L, 4399L) >= i &
+    c(1L, 7L, 4100L, 4399L) < i + 15L), TRUE)))
+  expect_error(ns$source_visit_sequence_windows(orf, item, policy, identity, batch = 0L),
+    "Invalid source sequence window batch")
+  item$differences <- integer()
+  expect_error(ns$source_sequence_windows(orf, item, policy), "invalid substring arguments")
+})
+
+test_that("Source ORF visitor preserves novel, junction and insertion annotations", {
+  ns <- asNamespace("Neoantimon2")
+  orf <- list(status = "TRANSLATED", protein = "ACDEFGHIKLMNPQ",
+    novel_aa = list(4L), inserted_sequence_aa = list(4L),
+    junction_aa = list(7L), frame_state = "out_of_frame")
+  policy <- list(class_i_lengths = 8L, class_ii_lengths = integer())
+  rows <- list()
+  count <- ns$source_visit_peptide_windows(orf, policy, function(row)
+    rows[[length(rows) + 1L]] <<- row)
+  expect_identical(count, 7)
+  expect_identical(vapply(rows, `[[`, 0L, "start_aa"), 1:7)
+  expect_true(rows[[1L]]$novel_residue)
+  expect_true(rows[[1L]]$junction_crossing)
+  expect_identical(rows[[1L]]$reference_comparison, "inserted_sequence_no_single_reference")
+  expect_identical(rows[[5L]]$reference_comparison, "junction_no_single_reference")
+})
+
+test_that("Source window progress retains scientific results and timing fields", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  expected <- ns$source_extension_construct(p)
+  log <- tempfile(fileext = ".jsonl")
+  on.exit(unlink(log), add = TRUE)
+  testthat::local_mocked_bindings(run_progress_path = function(project) log, .package = "Neoantimon2")
+  actual <- ns$source_extension_construct(p)
+  expect_identical(actual, expected)
+  events <- lapply(readLines(log), jsonlite::fromJSON, simplifyVector = FALSE)
+  done <- Filter(function(x) identical(x$stage, "source_hypotheses") &&
+    identical(x$status, "COMPLETED"), events)
+  expect_length(done, 1L)
+  expect_gte(done[[1L]]$windows, length(actual$origins))
+  for (field in c("windows_wall_sec", "windows_wall_sec_cpu", "origins_wall_sec", "origins_wall_sec_cpu"))
+    expect_gte(done[[1L]][[field]], 0)
+})
+
 test_that("direct VCF indels retain translated peptides and WT comparison policy", {
   cases <- list(
     list(alt = "ACCC", ligand = "MKPPGKPG", frameshift = FALSE),
@@ -825,4 +886,220 @@ test_that("SAVANA CLASS is exact and mode scoped, including independently evalua
     UNSUPPORTED_SV_TYPE = sub("SVTYPE=BND","SVTYPE=INS",original)
   )
   for (reason in names(guards)) expect_identical(status(guards[[reason]]),rep(reason,2))
+})
+
+test_that("source hypothesis checkpoint streams typed records in model order", {
+  ns <- asNamespace("Neoantimon2")
+  inputs <- list(source_fixture_input("star-fusion-cases.tsv", "star_fusion"))
+  spec <- source_fixture_project(inputs)
+  project <- neo_project(samples = spec$samples, config = spec$config,
+    inputs = inputs, path = tempfile("source-index-project-", tmpdir = spec$config$paths$run_root))
+  expected <- ns$source_extension_construct(project)
+  project <- neo_run(project)
+  current <- ns$source_read(project, materialize_hypotheses = FALSE)
+  expect_s3_class(current$hypotheses, "neo_source_hypothesis_store")
+  expect_identical(ns$source_hypothesis_collect(current$hypotheses), expected$hypotheses)
+  expect_identical(ns$source_read(project), expected)
+  expect_identical(ns$source_hypothesis_export(current$hypotheses)$rows,
+    ns$external_plain(expected$hypotheses))
+
+  path <- file.path(project$path, ns$source_hypothesis_file())
+  con <- file(path, open = "ab")
+  writeBin(as.raw(1), con)
+  close(con)
+  expect_error(ns$source_read(project, materialize_hypotheses = FALSE), "checksum|integrity",
+    ignore.case = TRUE)
+})
+
+test_that("Source ingestion streams generated Origin and peptide records in legacy order", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = "HLA-A*02:01"))
+  expected <- ns$source_extension_construct(p)
+  expect_gt(length(expected$origins), 0L)
+  path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(path), add = TRUE)
+  writer <- ns$source_record_writer(path, list(record_batch = 3L, byte_batch = 1024))
+  on.exit(writer$close(), add = TRUE)
+  ingestion <- ns$source_extension_construct(p, .record_sink = writer$add)
+  expect_s3_class(ingestion, "neo_source_ingestion")
+  expect_gte(ingestion$origin_count, length(expected$origins))
+  expect_identical(ingestion$hypothesis_count, as.double(length(expected$hypotheses)))
+  metadata_names <- setdiff(names(expected), c("origins", "peptides", "candidates", "self_matches"))
+  expect_identical(unclass(ingestion)[metadata_names], expected[metadata_names])
+  index <- writer$finish()
+  store <- ns$source_record_open(index, pending = path)
+  expect_true(ns$source_record_validate(store))
+  origins <- peptides <- list()
+  ns$source_record_visit(store, function(o, q, ordinal) {
+    origins <<- c(origins, o)
+    peptides <<- c(peptides, q)
+  })
+  expect_identical(origins, expected$origins)
+  expect_identical(peptides, expected$peptides)
+  altered_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(altered_path), add = TRUE)
+  altered <- expected$peptides[[1L]]
+  altered$peptide$sequence <- if (identical(altered$peptide$sequence, "ACDEFGHIK")) "LMNPQRSTV" else "ACDEFGHIK"
+  bad_writer <- ns$source_record_writer(altered_path, list(record_batch = 2L, byte_batch = 1024))
+  bad_writer$add(expected$origins[[1L]], altered)
+  bad <- ns$source_record_open(bad_writer$finish(), pending = altered_path)
+  expect_error(ns$source_record_validate(bad), "provenance linkage mismatch")
+  expect_error(ns$source_extension_construct(p, .record_sink = "invalid"), "sink")
+  expect_error(ns$source_extension_construct(p, .record_sink = function(...) stop("sink failed")),
+    "sink failed")
+})
+
+test_that("Source candidate staging retains all ordered Origin links", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = c("HLA-A*02:01", "HLA-B*07:02")))
+  expected <- ns$source_extension_construct(p)
+  expect_gt(length(expected$candidates), 0L)
+  origin_path <- tempfile(fileext = ".sqlite")
+  candidate_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(c(origin_path, candidate_path)), add = TRUE)
+  writer <- ns$source_record_writer(origin_path, list(record_batch = 2L, byte_batch = 1024))
+  on.exit(writer$close(), add = TRUE)
+  ns$source_extension_construct(p, .record_sink = writer$add)
+  store <- ns$source_record_open(writer$finish(), pending = origin_path)
+  staged <- ns$source_candidate_build(p, store, function(seq) expected$self_matches[[seq]], candidate_path)
+  expect_s3_class(staged, "neo_source_candidate_staging")
+  expect_identical(ns$source_candidate_materialize(staged), expected$candidates)
+  expect_true(ns$source_candidate_validate(staged, store))
+  expect_equal(staged$links, sum(vapply(expected$candidates, function(x) length(x$origin_ids), 0L)))
+  pages <- list()
+  ns$source_candidate_with(staged, function(db) {
+    count <- ns$source_candidate_visit(db, function(rows, ordinals) {
+      for (i in seq_along(rows)) {
+        links <- character()
+        ns$source_candidate_visit_links(db, ordinals[[i]], rows[[i]]$n_origins,
+          function(ids) links <<- c(links, ids), batch = 1L)
+        rows[[i]]$origin_ids <- as.list(links)
+        pages[[length(pages) + 1L]] <<- rows[[i]]
+      }
+    }, batch = 1L)
+    expect_equal(count, staged$count)
+    expect_error(ns$source_candidate_visit_links(db, 1, 999, function(ids) NULL), "linkage")
+  })
+  expect_identical(pages, expected$candidates)
+  origin_db <- DBI::dbConnect(RSQLite::SQLite(), origin_path, flags = RSQLite::SQLITE_RO)
+  different <- DBI::dbGetQuery(origin_db, "SELECT id FROM origins WHERE grp != ? LIMIT 1",
+    params = list(expected$candidates[[1L]]$sample_peptide_id))$id[[1L]]
+  DBI::dbDisconnect(origin_db)
+  candidate_db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path, flags = RSQLite::SQLITE_RO)
+  link_id <- DBI::dbGetQuery(candidate_db,
+    "SELECT MIN(origin_id) AS id FROM links WHERE ordinal = 1")$id[[1L]]
+  DBI::dbDisconnect(candidate_db)
+  mutate_first_link <- function(value) {
+    db <- DBI::dbConnect(RSQLite::SQLite(), candidate_path)
+    DBI::dbExecute(db, "UPDATE links SET origin_id = ? WHERE ordinal = 1 AND origin_id = ?",
+      params = list(value, link_id))
+    DBI::dbDisconnect(db)
+    link_id <<- value
+    staged$checksum <<- ns$external_sha(candidate_path)
+  }
+  mutate_first_link(different)
+  expect_error(ns$source_candidate_validate(staged, store), "group mismatch")
+  mutate_first_link(paste0("origin_id:", strrep("0", 64L)))
+  expect_error(ns$source_candidate_validate(staged, store), "missing Origin")
+  expect_error(ns$source_candidate_build(p, store, function(seq) NULL, candidate_path), "already exists")
+  cat("x", file = candidate_path, append = TRUE)
+  expect_error(ns$source_candidate_materialize(staged), "checksum")
+})
+
+test_that("staged Source generation preserves complete typed results", {
+  ns <- asNamespace("Neoantimon2")
+  p <- source_fixture_project(list(source_fixture_input("star-fusion-cases.tsv", "star_fusion")),
+    hla = list("patient-1" = c("HLA-A*02:01", "HLA-B*07:02")))
+  expected <- ns$source_extension_construct(p)
+  directory <- tempfile("source-staging-")
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  staged <- ns$source_extension_stage_internal(p, directory)
+  expect_s3_class(staged, "neo_source_staged_extension")
+  metadata <- staged$metadata
+  metadata$hypotheses <- ns$source_hypothesis_collect(metadata$hypotheses)
+  origins <- peptides <- list()
+  ns$source_record_visit(staged$origins, function(o, q, ordinal) {
+    origins <<- c(origins, o)
+    peptides <<- c(peptides, q)
+  })
+  self <- list()
+  ns$source_self_with(staged$self, function(db) {
+    for (sequence in names(expected$self_matches)) self[[sequence]] <<- ns$source_self_get(db, sequence)
+  })
+  observed <- c(metadata, list(origins = origins, peptides = peptides,
+    candidates = ns$source_candidate_materialize(staged$candidates), self_matches = self))
+  expect_identical(observed, expected)
+  cap <- predictor_test_capability("netmhcpan")
+  request <- list(provider = "netmhcpan", task = "mhc1_presentation", options = list())
+  old_plan <- ns$predictor_prepare(expected$candidates, request$provider, request$task, cap)
+  alleles <- names(old_plan$batches)
+  raw <- stats::setNames(lapply(alleles, function(allele) {
+    queries <- old_plan$batches[[allele]]
+    c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA", vapply(seq_along(queries), function(i)
+      paste(i, allele, queries[[i]]$peptide, ".5 2 11 3"), ""))
+  }), alleles)
+  old_storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(old_storage)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = old_storage), add = TRUE)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "legacy")
+  reference <- ns$predictor_run(old_plan, tempfile(), fixture_raw = raw)
+  Sys.unsetenv("NEO_PREDICTION_STORAGE")
+  query_path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(query_path), add = TRUE)
+  ns$source_candidate_provider(staged$candidates, staged$origins, function(provider) {
+    plan <- ns$predictor_prepare_request(request, provider, list(), cap, query_spool = query_path)
+    expect_equal(plan$query_store$linked_candidates, length(expected$candidates))
+    expect_identical(ns$predictor_run_identity(plan), ns$predictor_run_identity(old_plan))
+    expect_identical(ns$predictor_run(plan, tempfile(), fixture_raw = raw), reference)
+    core <- expected$candidates[[1L]]
+    core$n_origins <- 1L
+    core$origin_ids <- core$origin_ids[1L]
+    merged <- list()
+    ns$predictor_merge_candidate_pages(function(visit) visit(list(core)), expected$candidates)(
+      function(rows) merged <<- c(merged, rows))
+    baseline <- ns$predictor_prepare(merged, request$provider, request$task, cap)
+    ns$predictor_candidate_union(list(core), provider$candidates, provider$candidate_links,
+      function(union) {
+        union_path <- tempfile(fileext = ".sqlite")
+        on.exit(unlink(union_path), add = TRUE)
+        joined <- ns$predictor_prepare_disk(union$candidates, request$provider, request$task,
+          cap, union_path, candidate_links = union$candidate_links)
+        expect_identical(ns$predictor_run_identity(joined), ns$predictor_run_identity(baseline))
+        expect_identical(ns$predictor_run(joined, tempfile(), fixture_raw = raw, indexed = TRUE) |>
+          ns$prediction_materialize(), ns$predictor_run(baseline, tempfile(), fixture_raw = raw))
+      })
+  })
+  expect_error(ns$source_extension_stage_internal(p, directory), "already exists")
+})
+
+test_that("large typed hypothesis arrays retain the legacy JSON layout", {
+  ns <- asNamespace("Neoantimon2")
+  build <- function(n, repeats) {
+    path <- tempfile(fileext = ".sqlite")
+    writer <- ns$source_hypothesis_writer(path)
+    on.exit(writer$close())
+    # Exceed the 64 MiB JSON planning threshold using compact integer input
+    # that expands to a list of typed coordinates under legacy normalization.
+    rows <- lapply(seq_len(n), function(i) list(source_event_id = "event",
+      transcript_structure_id = paste0("structure", i), status = "TRANSLATED",
+      altered_transcript = list(coordinates = seq_len(repeats)),
+      orf = list(text = "α\t\"quoted\"", score = pi, unknown = NULL)))
+    for (row in rows) writer$add(row)
+    store <- ns$source_hypothesis_open(writer$finish(), list(), pending = path)
+    list(rows = rows, plan = ns$source_hypothesis_export(store), path = path)
+  }
+  # The wrapper's >16 branch uses the same 512-row JSON boundaries.
+  x <- build(45L, 30000L)
+  on.exit(unlink(x$path), add = TRUE)
+  expect_s3_class(x$plan$fragment, "neo_json_array_fragment")
+  a <- tempfile()
+  b <- tempfile()
+  on.exit(unlink(c(a, b)), add = TRUE)
+  graph <- function(rows) list(annotations = list(source = list(hypotheses = rows)))
+  ns$atomic_json(graph(ns$external_plain(x$rows)), a, fast = TRUE)
+  ns$atomic_json(graph(x$plan$rows), b, fast = TRUE,
+    fragments = list(annotations = list(source = list(hypotheses = x$plan$fragment))))
+  expect_identical(ns$external_sha(a), ns$external_sha(b))
 })

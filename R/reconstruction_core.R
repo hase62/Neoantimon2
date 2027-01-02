@@ -410,7 +410,7 @@ reconstruction_normal_backgrounds <- function(germline, anchors, rows,
   list(background(known, uncertain))
 }
 
-reconstruction_contexts <- function(project, bundle, rows) {
+reconstruction_contexts <- function(project, bundle, rows, emit = NULL) {
   if (!length(rows)) return(list())
   ids <- reconstruction_candidate_ids(bundle, rows)
   if (!length(ids)) return(list())
@@ -646,7 +646,7 @@ reconstruction_contexts <- function(project, bundle, rows) {
           }
         }
       }
-      output[[length(output) + 1L]] <- result
+      if (is.null(emit)) output[[length(output) + 1L]] <- result else emit(result)
       }
     }
     }

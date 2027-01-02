@@ -43,6 +43,12 @@ write_json <- internal("atomic_json")
 sha <- function(path) digest::digest(file = path, algo = "sha256", serialize = FALSE)
 Sys.umask("077")
 config_path <- path_at(args[[2L]])
+worker <- Sys.getenv("NEO_WORKFLOW_WORKER", "single")
+handoff <- Sys.getenv("NEO_WORKFLOW_HANDOFF")
+if (!identical(worker, "single") && (!identical(action, "run") ||
+    !worker %in% c("science", "export", "report") || !nzchar(handoff)))
+  stop("Invalid workflow worker invocation")
+config_sha <- if (worker != "single") sha(config_path)
 
 if (action == "demo-config") {
   if (file.exists(config_path)) stop("Configuration exists: ", config_path)
@@ -96,6 +102,7 @@ provenance <- list(package_version = version, public_api = sort(getNamespaceExpo
 
 status <- function(state, ...) {
   record <- c(list(status = state, action = action, environment = provenance), list(...))
+  if (is.null(record$run_processes)) record$run_processes <- NULL
   write_json(record, file.path(work, paste0("status-", action, ".json")))
   cat(jsonlite::toJSON(record, auto_unbox = TRUE, null = "null", pretty = TRUE), "\n")
 }
@@ -313,13 +320,14 @@ check_predictors <- function(config, providers, smoke) {
 }
 
 prediction_coverage_run <- function(run) {
+  project <- internal("prediction_columns")
+  evidence <- project(run, "evidence", c("candidate_id", "metric"))
+  statuses <- project(run, "statuses", c("candidate_id", "status", "reason"))
   list(provider = run$provider, task = run$task,
-    ids = vapply(run$evidence, `[[`, "", "candidate_id"),
-    metrics = vapply(run$evidence, `[[`, "", "metric"),
-    statuses = vapply(run$statuses, `[[`, "", "status"),
-    status_ids = vapply(run$statuses, function(row) if (is.null(row$candidate_id)) "" else row$candidate_id, ""),
-    reasons = vapply(run$statuses, `[[`, "", "reason"),
-    pairs = vapply(run$snv_pairs, `[[`, "", "status"), pairs_recorded = !is.null(run$snv_pairs))
+    ids = evidence$candidate_id, metrics = evidence$metric,
+    statuses = statuses$status, status_ids = statuses$candidate_id, reasons = statuses$reason,
+    pairs = project(run, "snv_pairs", "status")$status,
+    pairs_recorded = internal("prediction_has")(run, "snv_pairs"))
 }
 
 prediction_coverage_saved <- function(project) {
@@ -327,7 +335,7 @@ prediction_coverage_saved <- function(project) {
   ids <- if (dir.exists(root)) sort(list.dirs(root, recursive = FALSE, full.names = FALSE), method = "radix")
     else character()
   stats::setNames(lapply(ids, function(id)
-    prediction_coverage_run(internal("predictor_read_run")(root, id))), ids)
+    prediction_coverage_run(internal("predictor_read_run")(root, id, indexed = TRUE))), ids)
 }
 
 prediction_summary <- function(project, results, stored = NULL, compact = FALSE) {
@@ -397,21 +405,28 @@ workflow_report_run <- function(project, run) {
 finish_workflow <- function(project, snapshot,
                             stored = workflow_stage("cli_saved_predictions",
                               internal("somatic_prediction_runs")(project,
-                                function(run) workflow_report_run(project, run))), compact = FALSE) {
+                                function(run) workflow_report_run(project, run), indexed = TRUE)), compact = FALSE,
+                            run_processes = NULL) {
   generate <- action %in% c("run", "resume-report")
-  large <- length(snapshot$events) >= 10000L || length(snapshot$peptide_origins) >= 10000L
+  large <- internal("runtime_event_count")(snapshot$events) >= 10000L ||
+    internal("runtime_origin_count")(snapshot$peptide_origins) >= 10000L
   raw <- if (generate && (!dir.exists(report_path) || !file.exists(file.path(work, "example-explanation.json"))))
     workflow_stage("cli_report_input_evidence", internal("input_evidence_open")(project))
   native <- NULL
   generated <- NULL
+  summary_candidates <- NULL
+  indexed_report <- generate && internal("report_native_view_allowed")(project, snapshot)
   if (generate && !dir.exists(report_path)) {
     if (large) gc()
-    native <- workflow_stage("cli_report_native_projection",
-      internal("results_from_snapshot")(project, snapshot, raw = raw, runs = stored))
+    if (!indexed_report)
+      native <- workflow_stage("cli_report_native_projection",
+        internal("results_from_snapshot")(project, snapshot, raw = raw, runs = stored))
     if (large) gc()
-    generated <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
+    result <- workflow_stage("cli_reporting", internal("report_bundle")(project, dir = report_path,
       snapshot = snapshot, raw = raw, native = native, runs = stored, return_tables = FALSE,
-      format = report_format))$manifest
+      format = report_format))
+    generated <- result$manifest
+    summary_candidates <- result$candidate_summary
   }
   report <- if (dir.exists(report_path)) workflow_stage("cli_report_validation", {
     manifest <- if (is.null(generated)) jsonlite::read_json(file.path(report_path, "manifest.json")) else generated
@@ -446,11 +461,15 @@ finish_workflow <- function(project, snapshot,
       list(candidates = candidates, origins = sum(unlist(snapshot$peptide_origins)) +
         length(source$origins) + length(long_read$origins))
     } else {
-      if (is.null(native) && extensions) native <- internal("results_from_snapshot")(project, snapshot, runs = stored)
-      candidates <- if (!is.null(native)) native[c("candidate_id", "hla_class")] else
+      if (indexed_report && is.null(summary_candidates))
+        summary_candidates <- internal("report_candidate_summary")(snapshot, internal("source_read")(project))
+      if (is.null(native) && extensions && !indexed_report)
+        native <- internal("results_from_snapshot")(project, snapshot, runs = stored)
+      candidates <- if (!is.null(summary_candidates)) summary_candidates else
+        if (!is.null(native)) native[c("candidate_id", "hla_class")] else
         data.frame(candidate_id = vapply(snapshot$neoantigen_results, `[[`, "", "candidate_id"),
           hla_class = vapply(snapshot$neoantigen_results, `[[`, "", "hla_class"))
-      origins <- length(snapshot$peptide_origins)
+      origins <- internal("runtime_origin_count")(snapshot$peptide_origins)
       if (extensions) origins <- origins + length(internal("source_read")(project)$origins) +
         length(internal("long_read_read")(project)$origins)
       list(candidates = candidates, origins = origins)
@@ -469,7 +488,7 @@ finish_workflow <- function(project, snapshot,
     })
   }
   retried <- if (retry) internal("prediction_retry")(project, args[[3L]],
-    if (length(args) == 4L) args[[4L]]) else NULL
+    if (length(args) == 4L) args[[4L]], indexed = TRUE) else NULL
   prediction <- workflow_stage("cli_prediction_coverage",
     prediction_summary(project, counts$candidates, if (retry) retried else stored, compact = compact))
   retry_receipt <- if (retry) list(attempt = args[[3L]],
@@ -482,16 +501,69 @@ finish_workflow <- function(project, snapshot,
     prediction = prediction, result_validation = "VERIFIED",
     report_id = report$report_id, report_validation = if (!is.null(report)) "VERIFIED" else "MISSING",
     peptide_scope = internal("peptide_scope_summary")(internal("peptide_policy")(project$config$peptides)),
-    retry_receipt = retry_receipt,
+    retry_receipt = retry_receipt, run_processes = run_processes,
     somatic_vcf_import = internal("somatic_vcf_stage_read")(project),
     germline_import = internal("germline_vcf_audit_summary")(internal("germline_stage_read")(project)),
     project = project$path, report = if (!is.null(report)) report_path else NULL))
   if (state %in% c("FAILED", "PARTIAL_SUCCESS", "UNSUPPORTED")) 4L else 0L
 }
+save_science_receipt <- function(project, completed) {
+  manifest <- internal("read_manifest")(project$path)
+  records <- Filter(function(cp) identical(cp$step_id, "pipeline"), manifest$checkpoints)
+  if (manifest$status != "COMPLETED" || length(records) != 1L || records[[1L]]$status != "COMPLETED")
+    stop("Validated scientific checkpoint is missing")
+  receipt <- list(version = 1L, project = project, config_sha256 = config_sha,
+    manifest_sha256 = sha(internal("manifest_file")(project$path)),
+    snapshot_sha256 = records[[1L]]$output_records[[1L]]$checksum$value,
+    check_priority = completed, processes = list(science = Sys.getpid()))
+  internal("event_atomic_rds")(receipt, handoff)
+}
+
+finish_run_worker <- function() {
+  receipt <- readRDS(handoff)
+  project <- receipt$project
+  expected <- if (worker == "export") "science" else c("science", "export")
+  if (!identical(receipt$version, 1L) || !inherits(project, "neo_project") ||
+      !identical(project$path, project_path) || !identical(config_sha, receipt$config_sha256) ||
+      !identical(names(receipt$processes), expected)) stop("Workflow handoff does not match this run")
+  internal("with_pipeline_writer")(project, function() {
+    manifest_file <- internal("manifest_file")(project$path)
+    if (!identical(sha(manifest_file), receipt$manifest_sha256))
+      stop("Project manifest changed between workflow workers")
+    export_manifest <- file.path(project$path, "results", "export_bundle", "manifest.json")
+    if (worker == "report" && (!file.exists(export_manifest) ||
+        !identical(sha(export_manifest), receipt$export_manifest_sha256)))
+      stop("Interoperability export changed between workflow workers")
+    index_events <- (worker == "export" && !file.exists(export_manifest)) ||
+      (worker == "report" && !dir.exists(report_path))
+    export_events <- if (index_events && internal("runtime_indexed_origins_allowed")(project))
+      internal("external_event_store")(report = worker == "report")
+    if (!is.null(export_events)) on.exit(export_events$close(), add = TRUE)
+    snapshot <- workflow_stage("cli_committed_snapshot", internal("read_runtime_snapshot")(project,
+      progress_path = internal("run_progress_path")(project), indexed = TRUE,
+      validated_sha256 = receipt$snapshot_sha256, stream_candidates = worker == "export",
+      export_events = export_events, stream_report = worker == "report"))
+    receipt$processes[[worker]] <- Sys.getpid()
+    if (worker == "report") return(finish_workflow(project, snapshot, run_processes = receipt$processes))
+    internal("run_progress_stage")(project, "result_optional_postrun",
+      internal("runtime_postrun")(project, snapshot, receipt$check_priority))
+    internal("run_progress_stage")(project, "result_interoperability_export",
+      internal("export_bundle")(project, snapshot = snapshot, return_graph = FALSE))
+    receipt$manifest_sha256 <- sha(manifest_file)
+    receipt$export_manifest_sha256 <- sha(export_manifest)
+    internal("event_atomic_rds")(receipt, handoff)
+    0L
+  })
+}
+
 tryCatch({
   memory_budget <- internal("wgs_memory_budget")()
   options(Neoantimon2.record_batch = memory_budget$record_batch)
   internal("run_progress")(cli_progress, "memory_budget", "SELECTED", proc.time(), memory_budget)
+  if (worker %in% c("export", "report")) {
+    phase <- "EXECUTION_FAILED"
+    quit(status = finish_run_worker())
+  }
   if (!action %in% c("reopen", "resume-report", "retry-predictions")) {
     refs <- workflow_stage("cli_reference_configuration", reference_configuration(download))
     providers <- provider_requests()
@@ -545,11 +617,15 @@ tryCatch({
       quit(status = 0L)
     }
     phase <- "EXECUTION_FAILED"
+    if (worker == "science") {
+      internal("run_runtime")(project, indexed = TRUE, finish_science = save_science_receipt)
+      quit(status = 0L)
+    }
     exit_code <- NULL
     internal("run_runtime")(project, finish = function(project, snapshot) {
       exit_code <<- finish_workflow(project, snapshot)
       invisible(project)
-    })
+    }, indexed = TRUE)
     quit(status = exit_code)
   } else if (action == "resume-report") {
     phase <- "EXECUTION_FAILED"
@@ -563,7 +639,7 @@ tryCatch({
     check_hla(project, providers)
     exit_code <- internal("resume_report_pipeline")(project,
       lapply(providers, `[[`, "version"), finish_workflow,
-      project_run = function(run) workflow_report_run(project, run))
+      project_run = function(run) workflow_report_run(project, run), indexed = TRUE)
     quit(status = exit_code)
   } else {
     phase <- "EXECUTION_FAILED"
@@ -584,10 +660,7 @@ tryCatch({
       check_predictors(project$config, providers, smoke = FALSE)
     }
   }
-  compact <- identical(action, "reopen") && is.null(project$config$somatic_evidence) &&
-    is.null(project$config$hla_loh) && !internal("vaccine_enabled")(project) &&
-    !length(internal("recognition_inputs")(project)) && !length(internal("presentation_inputs")(project)) &&
-    is.null(internal("longitudinal_settings")(project)) && !internal("allo_enabled")(project)
+  compact <- identical(action, "reopen") && internal("runtime_indexed_origins_allowed")(project)
   snapshot <- workflow_stage("cli_reopen_snapshot", internal("read_runtime_snapshot")(project,
     progress_path = internal("run_progress_path")(project), compact = compact))
   if (compact) {

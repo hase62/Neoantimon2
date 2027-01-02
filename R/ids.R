@@ -1,3 +1,12 @@
+canonical_object_keys <- function(keys) {
+  nm <- stringi::stri_trans_nfc(enc2utf8(keys))
+  if (anyNA(nm) || anyDuplicated(nm) || any(!nzchar(nm))) stop("Invalid object keys")
+  # ASCII radix order is byte order. Use UTF-8 hex for other keys.
+  sort_keys <- if (all(stringi::stri_enc_isascii(nm))) nm else vapply(nm, function(s)
+    paste0(sprintf("%02x", as.integer(charToRaw(s))), collapse = ""), "")
+  list(names = nm, order = order(sort_keys, method = "radix"))
+}
+
 # Serialization is independent of R's serialize(), JSON formatting and locale.
 # Numeric payloads use IEEE-754 binary64, big endian, 16 lowercase hex digits.
 canonical_bytes <- function(x) {
@@ -6,14 +15,10 @@ canonical_bytes <- function(x) {
     return("N0:")
   if (is.list(x)) {
     if (is.null(names(x))) return(net("A", paste0(vapply(x, canonical_bytes, ""), collapse = "")))
-    nm <- stringi::stri_trans_nfc(enc2utf8(names(x)))
-    if (anyNA(nm) || anyDuplicated(nm) || any(!nzchar(nm))) stop("Invalid object keys")
+    keys <- canonical_object_keys(names(x))
+    nm <- keys$names
     if (!length(nm)) return("O0:")
-    # ASCII radix order is byte order. For other keys, retain the original
-    # hex representation of the normalized UTF-8 bytes for sorting.
-    sort_keys <- if (all(stringi::stri_enc_isascii(nm))) nm else vapply(nm, function(s)
-      paste0(sprintf("%02x", as.integer(charToRaw(s))), collapse = ""), "")
-    i <- order(sort_keys, method = "radix")
+    i <- keys$order
     return(net("O", paste0(net("S", nm[i]), vapply(x[i], canonical_bytes, ""), collapse = "")))
   }
   if (length(x) != 1L) stop("Canonical scalars require length one; arrays require lists")

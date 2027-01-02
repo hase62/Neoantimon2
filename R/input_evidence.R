@@ -138,17 +138,19 @@ input_assay <- function(event,row,assay,source) {
 }
 
 input_evidence_path <- function(project) file.path(project$path,"intermediate","input_evidence.rds")
-input_evidence_fingerprints <- function(project, sources, legacy = FALSE) {
+input_evidence_fingerprints <- function(project, sources, legacy = FALSE, paged_links = FALSE) {
   checkpoint_fingerprints(inputs=list(events=phase_stage_output(project),
     peptides=peptide_stage_output(project),sources=lapply(sources,function(s)
       s[intersect(names(s),c("kind","sample_id","source_id","sha256","format","options","index_sha256"))])),
-    config=c(list(version=input_evidence_version()), if (!legacy) list(storage=evidence_storage_version())),
+    config=c(list(version=input_evidence_version()), if (!legacy) list(storage=if (paged_links)
+      evidence_paged_storage_version() else evidence_storage_version())),
     dependencies=list())
 }
 
 input_evidence_stage_run <- function(project,events,peptide) {
   sources <- somatic_source_files(project)
-  fp <- input_evidence_fingerprints(project, sources)
+  paged_links <- is.function(peptide$candidate_links)
+  fp <- input_evidence_fingerprints(project, sources, paged_links = paged_links)
   step <- "source_input_evidence"
   cp <- Filter(function(x) x$step_id == step, read_manifest(project$path)$checkpoints)
   if (length(cp) && checkpoint_reusable(project,step,fp))
@@ -171,7 +173,8 @@ input_evidence_stage_run <- function(project,events,peptide) {
         last <<- now
       }
     }
-    writer <- evidence_writer(project$path, "input-evidence-parts-", progress)
+    writer <- evidence_writer(project$path, "input-evidence-parts-", progress, paged_links = paged_links)
+    on.exit(writer$close(), add = TRUE)
     committed <- FALSE
     on.exit(if (!committed) unlink(writer$directory, recursive = TRUE), add = TRUE)
     raw <- evidence_construct(events, peptide, parsed, project$run_id, writer)
@@ -203,14 +206,46 @@ evidence_commit_index <- function(project, path, raw) {
 }
 
 validate_evidence_generated <- function(raw, events, peptide) {
-  if (!identical(evidence_keys(raw, "event_evidence", "event_id"), vapply(events, `[[`, "", "event_id")) ||
-      !identical(evidence_keys(raw, "event_evidence", "sample_id"), vapply(events, `[[`, "", "sample_id")) ||
+  event_ids <- evidence_keys(raw, "event_evidence", "event_id")
+  samples <- evidence_keys(raw, "event_evidence", "sample_id")
+  observed <- 0
+  check_events <- function(page) {
+    indices <- observed + seq_along(page)
+    if (!identical(event_ids[indices], vapply(page, `[[`, "", "event_id")) ||
+        !identical(samples[indices], vapply(page, `[[`, "", "sample_id")))
+      stop("Source evidence count, ID or sample mismatch")
+    observed <<- observed + length(page)
+  }
+  if (inherits(events, "neo_export_event_store")) events$visit_original(check_events) else check_events(events)
+  if (observed != length(event_ids) || length(samples) != observed ||
       anyDuplicated(evidence_keys(raw, "event_evidence", "evidence_id")) ||
-      !identical(evidence_keys(raw, "candidate_links", "candidate_id"), vapply(peptide$candidates, `[[`, "", "candidate_id")) ||
-      !identical(evidence_keys(raw, "candidate_links", "sample_id"), vapply(peptide$candidates, `[[`, "", "sample_id")) ||
       sum(vapply(raw$parts$evidence_rows, `[[`, 0L, "rows")) !=
-        25 * length(events) + 2 * length(raw$expression_evidence))
+        25 * observed + 2 * length(raw$expression_evidence))
     stop("Source evidence count, ID or sample mismatch")
+  parts <- raw$parts$candidate_links
+  part <- 1L
+  offset <- 0L
+  check <- function(batch) {
+    first <- 1L
+    while (first <= length(batch)) {
+      if (part > length(parts)) stop("Source evidence candidate inventory is incomplete")
+      keys <- parts[[part]]$keys
+      take <- min(length(batch) - first + 1L, parts[[part]]$rows - offset)
+      from <- seq.int(first, length.out = take)
+      at <- seq.int(offset + 1L, length.out = take)
+      for (key in c("candidate_id", "sample_id"))
+        if (!identical(vapply(batch[from], `[[`, "", key), keys[[key]][at]))
+          stop("Source evidence candidate ID or sample mismatch")
+      first <- first + take
+      offset <<- offset + take
+      if (offset == parts[[part]]$rows) {
+        part <<- part + 1L
+        offset <<- 0L
+      }
+    }
+  }
+  if (is.function(peptide$candidates)) peptide$candidates(check) else check(peptide$candidates)
+  if (part <= length(parts)) stop("Unexpected source evidence candidate inventory")
   invisible(TRUE)
 }
 

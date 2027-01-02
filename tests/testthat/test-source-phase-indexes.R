@@ -127,3 +127,156 @@ test_that("plain peptide records match jsonlite round trips and atomic JSON byte
   Neoantimon2:::atomic_json(current, new)
   expect_identical(readBin(old, "raw", file.size(old)), readBin(new, "raw", file.size(new)))
 })
+
+test_that("compact phase paths keep the first shortest edge and its evidence", {
+  ns <- asNamespace("Neoantimon2")
+  edge <- function(a, b, orientation, evidence) list(kind = "block_orientation",
+    source_block = a, target_block = b, orientation = orientation, evidence = evidence,
+    anchors = list(list(o = "retained on Event")))
+  row <- function(id, block, links = list(), phase_status = "EVALUATED") {
+    list(event_id = id, patient_id = "person", sample_id = "sample", contig = "c",
+      phase_status = phase_status, phase_links_json = links,
+      event_details_json = list(phase_assertions = list(list(block_id = block, local_side = "LEFT"))))
+  }
+  rows <- list(row("a", "A", list(
+    edge("A", "B", "FLIPPED", "SHARED_MARKER"),
+    edge("A", "B", "SAME", "SOURCE_ASSERTION"),
+    edge("A", "C", "CONFLICT", "SHARED_MARKER"))),
+    row("b", "B", list(edge("B", "C", "FLIPPED", "SHARED_MARKER"))), row("c", "C"),
+    row("d", "C", phase_status = "NOT_EVALUABLE"))
+  index <- ns$phase_relation_index(rows)
+  expect_identical(ns$phase_relative_events(index, "a", "b"),
+    list(relation = "OPPOSITE_HAPLOTYPE", evidence = "SHARED_MARKER"))
+  expect_identical(ns$phase_relative_events(index, "a", "c"),
+    list(relation = "SAME_HAPLOTYPE", evidence = "TRANSITIVE"))
+  expect_identical(ns$phase_relative_events(index, "c", "b"),
+    list(relation = "OPPOSITE_HAPLOTYPE", evidence = "SHARED_MARKER"))
+  expect_identical(ns$phase_relative_events(index, "c", "d"),
+    list(relation = "UNKNOWN", evidence = "NONE"))
+})
+
+test_that("phase checkpoint projection preserves Event values, order and validation", {
+  ns <- asNamespace("Neoantimon2")
+  inputs <- c("source_a.vcf", "source_b_flipped.vcf")
+  files <- vapply(inputs, function(name)
+    normalizePath(testthat::test_path("..", "fixtures", "phase", name)), "")
+  p <- phase_event_test_project(files, rep("somatic_vcf", length(files)), inputs)
+  rows <- ns$event_import_project(p)
+  expected <- ns$phase_resolve_events(rows)
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  projection <- ns$phase_write_projected(rows, path)
+  owner <- new.env(parent = emptyenv())
+  owner$events <- rows
+  expect_identical(ns$phase_apply_projection(owner, projection), expected)
+  expect_null(owner$events)
+  expect_identical(ns$json_read_records(path), ns$external_plain(expected))
+  expect_error(ns$phase_write_projected(c(rows, rows[1L]), path), "duplicate primary key")
+  expect_identical(ns$json_read_records(path), ns$external_plain(expected))
+  expected_bytes <- readBin(path, "raw", file.size(path))
+  local_mocked_bindings(phase_assertion_should_spool = function(rows) TRUE,
+    .package = "Neoantimon2")
+  spilled <- ns$phase_write_projected(rows, path)
+  expect_s3_class(spilled$assertions, "neo_phase_assertions")
+  staged_path <- spilled$assertions$path
+  expect_true(file.exists(staged_path))
+  expect_identical(readBin(path, "raw", file.size(path)), expected_bytes)
+  owner$events <- rows
+  expect_identical(ns$phase_apply_projection(owner, spilled), expected)
+  expect_false(file.exists(staged_path))
+  expect_identical(ns$phase_resolve_events(rows), expected)
+})
+
+test_that("spilled Phase assertions preserve empty and oversized records and detect missing pages", {
+  ns <- asNamespace("Neoantimon2")
+  values <- list(list(), list(list(text = strrep("x", 5L * 1024L * 1024L))),
+    list(list(text = "日本語", integer = 1L, missing = NULL)))
+  local_mocked_bindings(phase_event_assertions = function(row) values[[row]],
+    .package = "Neoantimon2")
+  store <- ns$phase_assertion_spool(as.list(seq_along(values)), function(...) invisible(NULL))
+  path <- store$path
+  on.exit(ns$phase_assertion_close(store), add = TRUE)
+  expect_identical(ns$phase_assertion_get(store, 2L), values[[2L]])
+  expect_identical(ns$phase_assertion_subset(store, c(3L, 1L, 2L)), values[c(3L, 1L, 2L)])
+  store$page <- NULL
+  DBI::dbExecute(store$db, "DELETE FROM assertions WHERE ordinal = 2")
+  expect_error(ns$phase_assertion_get(store, 2L), "inventory")
+  ns$phase_assertion_close(store)
+  expect_false(file.exists(path))
+})
+
+test_that("failed Phase assertion generation removes its temporary store", {
+  ns <- asNamespace("Neoantimon2")
+  before <- list.files(tempdir(), pattern = "^neo-phase-assertions-")
+  local_mocked_bindings(phase_event_assertions = function(row) stop("injected phase failure"),
+    .package = "Neoantimon2")
+  expect_error(ns$phase_assertion_spool(list(1L), function(...) invisible(NULL)),
+    "injected phase failure")
+  expect_identical(list.files(tempdir(), pattern = "^neo-phase-assertions-"), before)
+})
+
+test_that("Phase assertion storage override selects a layout without changing the science", {
+  ns <- asNamespace("Neoantimon2")
+  withr::local_envvar(c(NEO_PHASE_ASSERTION_STORAGE = "memory"))
+  expect_false(ns$phase_assertion_should_spool(list(1L)))
+  Sys.setenv(NEO_PHASE_ASSERTION_STORAGE = "sqlite")
+  expect_true(ns$phase_assertion_should_spool(list(1L)))
+  expect_false(ns$phase_assertion_should_spool(list()))
+  Sys.setenv(NEO_PHASE_ASSERTION_STORAGE = "bad")
+  expect_error(ns$phase_assertion_should_spool(list(1L)), "must be auto")
+})
+
+test_that("indexed Phase reread rejects canonical duplicate Event keys", {
+  ns <- asNamespace("Neoantimon2")
+  input <- normalizePath(testthat::test_path("..", "fixtures", "phase", "source_a.vcf"))
+  p <- phase_event_test_project(input, "somatic_vcf", "source_a")
+  rows <- ns$phase_resolve_events(ns$event_import_project(p))
+  first <- rows[[1L]]
+  first$event_id <- "event-\u00e9"
+  second <- first
+  second$event_id <- "event-e\u0301"
+  expect_error(ns$validate_table(list(first, second), "events"), "duplicate primary key")
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  ns$atomic_json(list(first, second), path)
+  testthat::local_mocked_bindings(
+    phase_stage_path = function(project) path,
+    phase_stage_fingerprints = function(project) list(),
+    checkpoint_reusable = function(...) TRUE,
+    .package = "Neoantimon2")
+  store <- ns$external_event_store()
+  on.exit(store$close(), add = TRUE)
+  expect_error(ns$phase_read_indexed(p, store), "UNIQUE constraint")
+})
+
+test_that("source target validation indexes Events only for targeted evidence", {
+  ns <- asNamespace("Neoantimon2")
+  events <- list(list(event_id = "a", sample_id = "one"))
+  expect_invisible(ns$somatic_validate_source_targets(list(), events))
+  expect_invisible(ns$somatic_validate_source_targets(
+    list(list(kind = "expression")), events))
+  expect_invisible(ns$somatic_validate_source_targets(
+    list(list(kind = "dna_reads", sample_id = "one",
+      rows = list(list(event_id = "a")))), events))
+  expect_error(ns$somatic_validate_source_targets(
+    list(list(kind = "dna_reads", sample_id = "two",
+      rows = list(list(event_id = "a")))), events), "event/sample")
+  expect_error(ns$somatic_validate_source_targets(
+    list(list(kind = "rna_reads", sample_id = "one",
+      rows = list(list(event_id = "a"), list(event_id = "a")))), events), "Duplicate")
+  event_store <- ns$external_event_store()
+  on.exit(event_store$close(), add = TRUE)
+  many <- lapply(seq_len(300L), function(i) list(event_id = sprintf("event-%04d", i), sample_id = "one"))
+  event_store$append(many)
+  rows <- lapply(rev(many), function(x) list(event_id = x$event_id))
+  source <- list(kind = "dna_reads", sample_id = "one", rows = rows)
+  expect_invisible(ns$somatic_validate_source_targets(list(source), event_store))
+  source$rows[[1L]]$event_id <- "missing"
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "event/sample")
+  source$rows[[1L]]$event_id <- "event-0300"
+  source$sample_id <- "other"
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "event/sample")
+  source$sample_id <- "one"
+  source$rows[[1L]]$event_id <- source$rows[[2L]]$event_id
+  expect_error(ns$somatic_validate_source_targets(list(source), event_store), "Duplicate")
+})

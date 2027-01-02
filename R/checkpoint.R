@@ -31,10 +31,10 @@ validate_checkpoint <- function(cp) {
   invisible(TRUE)
 }
 
-checkpoint_fingerprints <- function(inputs, config, dependencies) {
+checkpoint_fingerprints <- function(inputs, config, dependencies, hash = infra_hash) {
   # Callers supply only the scientific slice used by this step.
-  list(input_fingerprint = infra_hash(inputs), config_fingerprint = infra_hash(config),
-       dependency_fingerprint = infra_hash(dependencies))
+  list(input_fingerprint = hash(inputs), config_fingerprint = hash(config),
+       dependency_fingerprint = hash(dependencies))
 }
 
 checkpoint_update <- function(project, step_id, status = "PENDING", fingerprints,

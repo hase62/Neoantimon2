@@ -359,7 +359,8 @@ test_that("configured prediction stage checkpoints an unavailable provider", {
   expect_length(cp,1L)
   expect_identical(cp[[1L]]$status,"COMPLETED")
   Neoantimon2:::verify_checkpoint_outputs(cp[[1L]],p$path)
-  artifact <- readRDS(file.path(p$path,cp[[1L]]$output_records[[1L]]$path))
+  run_id <- sub("^prediction_", "predictor-run-", cp[[1L]]$step_id)
+  artifact <- Neoantimon2:::predictor_read_run(Neoantimon2:::predictor_artifact_root(p), run_id)
   expect_length(artifact$evidence,0L)
   expect_true(any(vapply(artifact$statuses,function(x) x$reason=="unsupported_length",TRUE)))
   expect_identical(neo_run(p)$run_id,p$run_id)
@@ -376,4 +377,189 @@ test_that("execution failure remains a status and never becomes a score", {
   expect_identical(run$raw_artifacts[[1L]]$kind,"execution_log")
   expect_identical(run$statuses[[1L]]$reason,"execution_failure")
   expect_identical(run$statuses[[1L]]$candidate_id,"failed")
+})
+
+test_that("disk query inventory preserves batch bytes and bounded candidate fanout", {
+  n <- asNamespace("Neoantimon2")
+  cap <- predictor_test_capability("netmhcpan")
+  candidates <- lapply(seq_len(1030L), function(i)
+    predictor_test_candidate(sprintf("shared-%04d", i), "ACDEFGHIK"))
+  candidates <- c(rev(candidates), list(predictor_test_candidate("second", "ACDEYGHIK"),
+    predictor_test_candidate("third", "ACDEYGHIK", "HLA-B*07:02")))
+  unrecognized <- predictor_test_candidate("unsupported", "ACDEYGHIK")
+  unrecognized$hla_class <- "II"
+  candidates <- c(list(unrecognized), candidates)
+  source <- function(visit) {
+    visit(candidates[seq_len(253L)])
+    visit(candidates[-seq_len(253L)])
+  }
+  old <- n$predictor_prepare(candidates, "netmhcpan", "mhc1_presentation", cap)
+  path <- tempfile()
+  on.exit(unlink(path))
+  disk <- n$predictor_prepare_disk(source, old$provider, old$task, cap, path)
+  expect_equal(n$predictor_plan_counts(disk)$queries, 3L)
+  expect_gt(n$predictor_plan_counts(disk)$pages, 1L)
+  expect_identical(n$predictor_run_identity(disk), n$predictor_run_identity(old))
+  expect_identical(n$predictor_candidate_ids(disk), n$predictor_candidate_ids(old))
+
+  legacy <- n$predictor_physical_plan(old, 1L)
+  indexed <- n$predictor_physical_plan(disk, 1L)
+  expect_identical(names(indexed$batches), names(legacy$batches))
+  expect_equal(n$predictor_batch_counts(indexed), n$predictor_batch_counts(legacy))
+  raw <- list()
+  refs <- list()
+  for (batch in names(indexed$batches)) {
+    input <- tempfile()
+    on.exit(unlink(input), add = TRUE)
+    n$predictor_write_input(indexed, batch, input)
+    expect_identical(readLines(input), n$predictor_input(legacy, batch))
+    allele <- n$predictor_batch_allele(indexed, batch)
+    peptide <- readLines(input)[[1L]]
+    raw[[batch]] <- paste(c("Pos HLA Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+      paste(1L, allele, peptide, ".5 2 12 3")), collapse = "\n")
+    refs[[batch]] <- paste0(batch, ".txt")
+  }
+  wrong <- names(raw)[[2L]]
+  raw[[wrong]] <- paste(raw[[wrong]], paste(2L, n$predictor_batch_allele(indexed, wrong),
+    "ACDEFGHIK .5 2 12 3"), sep = "\n")
+  raw[[length(raw)]] <- NULL
+  result <- function(plan) n$predictor_normalize(plan, raw, "fixture", refs, "model")
+  x <- result(indexed)
+  expect_identical(x, result(legacy))
+  expect_identical(vapply(x$statuses, `[[`, "", "reason"),
+    c("unsupported_presenter", "duplicate_output_row", "execution_failure"))
+  expect_equal(length(x$evidence), 4124L)
+})
+
+test_that("Prediction query and evidence stores transfer Origin pages without materializing them", {
+  n <- asNamespace("Neoantimon2")
+  storage <- Sys.getenv("NEO_PREDICTION_STORAGE", unset = NA_character_)
+  on.exit(if (is.na(storage)) Sys.unsetenv("NEO_PREDICTION_STORAGE") else
+    Sys.setenv(NEO_PREDICTION_STORAGE = storage), add = TRUE)
+  candidate <- predictor_test_candidate("linked", "ACDEFGHIK")
+  ids <- sprintf("origin-%04d", seq_len(513L))
+  candidate$origin_ids <- as.list(ids)
+  # Core/Source merge retains the first record's n_origins even when its
+  # physical Origin relation contains additional records.
+  candidate$n_origins <- 1L
+  other <- predictor_test_candidate("inline", "ACDEYGHIK")
+  other$origin_ids <- list("inline-origin")
+  cap <- predictor_test_capability("netmhcpan")
+  old_plan <- n$predictor_prepare(list(candidate, other), "netmhcpan", "mhc1_presentation", cap)
+  skeleton <- candidate; skeleton$origin_ids <- list()
+  attr(skeleton, "neo_linked_origins") <- TRUE
+  attr(skeleton, "neo_link_count") <- length(ids)
+  path <- tempfile(fileext = ".sqlite")
+  on.exit(unlink(path), add = TRUE)
+  page_sizes <- integer()
+  links <- function(row, visit) {
+    expect_identical(row$candidate_id, candidate$candidate_id)
+    for (first in seq.int(1L, length(ids), by = 128L)) {
+      page <- ids[seq.int(first, min(first + 127L, length(ids)))]
+      page_sizes <<- c(page_sizes, length(page))
+      visit(page)
+    }
+  }
+  plan <- n$predictor_prepare_disk(function(visit) visit(list(skeleton, other)),
+    "netmhcpan", "mhc1_presentation", cap, path, candidate_links = links)
+  expect_equal(plan$query_store$linked_candidates, 1)
+  expect_identical(n$predictor_run_identity(plan), n$predictor_run_identity(old_plan))
+  fp <- function(x) n$predictor_fingerprints(list(), x, list(), peptide_artifact = "fixture")
+  expect_identical(fp(plan), fp(old_plan))
+  allele <- names(plan$batches)[[1L]]
+  raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+    paste(1, allele, "ACDEFGHIK .5 2 11 3"), paste(2, allele, "ACDEYGHIK .3 4 20 5"))), allele)
+  Sys.setenv(NEO_PREDICTION_STORAGE = "legacy")
+  reference <- n$predictor_run(old_plan, tempfile(), fixture_raw = raw)
+  expect_error(n$predictor_run(plan, tempfile(), fixture_raw = raw), "require indexed storage")
+  Sys.unsetenv("NEO_PREDICTION_STORAGE")
+  root <- tempfile()
+  actual <- n$predictor_run(plan, root, fixture_raw = raw, indexed = TRUE)
+  expect_s3_class(actual, "neo_prediction_store")
+  expect_equal(actual$store$link_sets, 1)
+  expect_equal(actual$store$links, length(ids))
+  expect_identical(n$prediction_materialize(actual), reference)
+  expect_identical(n$predictor_read_run(root, actual$run_id), reference)
+  expect_true(length(page_sizes) > 1L && max(page_sizes) <= 128L)
+  previous <- list(result = actual, path = file.path(root, actual$run_id))
+  previous$result$commands[[allele]]$exit_status <- 0L
+  expect_false(is.null(n$predictor_reusable_batch(plan, previous, allele)))
+})
+
+test_that("paged Candidate merge preserves first-record preference and all Origin links", {
+  n <- asNamespace("Neoantimon2")
+  candidate <- function(id, origins) list(candidate_id = id, origin_ids = as.list(origins))
+  core <- list(candidate("a", "core"), candidate("b", "direct"))
+  extra <- list(candidate("z", "long-1"), candidate("a", "fusion"),
+    candidate("z", "long-2"), candidate("u", "only"))
+  old <- n$prediction_inputs(list(candidates = core, origins = list()), list(candidates = extra), list())
+  new <- n$prediction_inputs(list(candidates = function(visit) {
+    visit(core[1L]); visit(core[2L])
+  }, origins = list()), list(candidates = extra), list())
+  collect <- function() {
+    rows <- list()
+    new$candidates(function(page) rows <<- c(rows, page))
+    rows
+  }
+  expect_identical(collect(), old$candidates)
+  expect_identical(collect(), old$candidates)
+})
+
+test_that("disk Candidate union preserves Core precedence and streams shared Origin links", {
+  n <- asNamespace("Neoantimon2")
+  core <- predictor_test_candidate("shared", "ACDEFGHIK")
+  core$origin_ids <- list("origin-0001", "origin-0002")
+  core$n_origins <- 2L
+  extra <- core
+  extra$origin_ids <- as.list(sprintf("origin-%04d", 2:514))
+  extra$n_origins <- length(extra$origin_ids)
+  extra$ligand_sequence <- "SHOULD_NOT_OVERRIDE_FIRST_RECORD"
+  independent <- predictor_test_candidate("source-only", "ACDEYGHIK")
+  independent$origin_ids <- list("origin-1000")
+  independent$n_origins <- 1L
+  expected <- list()
+  n$predictor_merge_candidate_pages(function(visit) visit(list(core)), list(extra, independent))(
+    function(rows) expected <<- c(expected, rows))
+  skeleton <- extra
+  skeleton$origin_ids <- list()
+  attr(skeleton, "neo_linked_origins") <- TRUE
+  source_ids <- unlist(extra$origin_ids, use.names = FALSE)
+  provider <- function(row, visit) {
+    expect_identical(row$candidate_id, extra$candidate_id)
+    for (first in seq.int(1L, length(source_ids), by = 128L))
+      visit(source_ids[seq.int(first, min(first + 127L, length(source_ids)))])
+  }
+  n$predictor_candidate_union(function(visit) visit(list(core)),
+    function(visit) visit(list(skeleton, independent)), provider, function(union) {
+      restored <- list()
+      union$candidates(function(rows) for (row in rows) {
+        if (isTRUE(attr(row, "neo_linked_origins"))) {
+          bogus <- row
+          bogus$candidate_id <- "missing-candidate"
+          expect_error(union$candidate_links(bogus, function(page) NULL), "identity mismatch")
+          ids <- list()
+          union$candidate_links(row, function(page) ids <<- c(ids, as.list(page)))
+          attr(row, "neo_linked_origins") <- NULL
+          attr(row, "neo_link_count") <- NULL
+          row$origin_ids <- ids
+        }
+        restored[[length(restored) + 1L]] <<- row
+      })
+      expect_identical(restored, expected)
+      path <- tempfile(fileext = ".sqlite")
+      on.exit(unlink(path), add = TRUE)
+      cap <- predictor_test_capability("netmhcpan")
+      plan <- n$predictor_prepare_disk(union$candidates, "netmhcpan", "mhc1_presentation",
+        cap, path, candidate_links = union$candidate_links)
+      legacy <- n$predictor_prepare(expected, "netmhcpan", "mhc1_presentation", cap)
+      expect_identical(n$predictor_run_identity(plan), n$predictor_run_identity(legacy))
+      allele <- names(plan$batches)[[1L]]
+      raw <- stats::setNames(list(c("Pos MHC Peptide Score_EL %Rank_EL Aff(nM) %Rank_BA",
+        paste(1, allele, "ACDEFGHIK .5 2 11 3"), paste(2, allele, "ACDEYGHIK .3 4 20 5"))), allele)
+      reference <- n$predictor_run(legacy, tempfile(), fixture_raw = raw)
+      actual <- n$predictor_run(plan, tempfile(), fixture_raw = raw, indexed = TRUE)
+      expect_identical(n$prediction_materialize(actual), reference)
+    })
+  bad <- function(row, visit) visit(c("origin-0003", "origin-0002"))
+  expect_error(n$predictor_candidate_union(list(core), list(skeleton), bad, identity), "ordered")
 })

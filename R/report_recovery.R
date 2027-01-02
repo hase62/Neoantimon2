@@ -26,8 +26,10 @@ verify_report_recovery <- function(project, expected_versions) {
     stop("Report recovery input, index or reference fingerprint mismatch")
   source_files <- somatic_source_files(project)
   evidence_fingerprint <- cps$source_input_evidence[fields]
-  if (!any(vapply(c(FALSE, TRUE), function(legacy) identical(evidence_fingerprint,
-      input_evidence_fingerprints(project, source_files, legacy)), TRUE)))
+  accepted_evidence <- list(input_evidence_fingerprints(project, source_files, legacy = TRUE),
+    input_evidence_fingerprints(project, source_files),
+    input_evidence_fingerprints(project, source_files, paged_links = TRUE))
+  if (!any(vapply(accepted_evidence, function(expected) identical(evidence_fingerprint, expected), TRUE)))
     stop("Report recovery source evidence fingerprint mismatch")
   for (cp in cps[setdiff(names(cps), "pipeline")]) verify_checkpoint_outputs(cp, project$path)
   requests <- project$config$predictors
@@ -36,7 +38,7 @@ verify_report_recovery <- function(project, expected_versions) {
   ids <- sub("^prediction_", "predictor-run-", names(pred))
   observed <- integer()
   for (id in ids) {
-    run <- predictor_read_run(predictor_artifact_root(project), id)
+    run <- predictor_read_run(predictor_artifact_root(project), id, indexed = TRUE)
     matched <- which(vapply(requests, function(request) identical(run$provider, request$provider) &&
       identical(run$task, request$task) && identical(infra_hash(run$options), infra_hash(request$options)), TRUE))
     if (length(matched) != 1L || matched %in% observed) stop("Saved prediction request mismatch")
@@ -55,23 +57,23 @@ verify_report_recovery <- function(project, expected_versions) {
   list(manifest = manifest, run_ids = ids)
 }
 
-resume_report_pipeline <- function(project, expected_versions, finish, project_run = identity) {
+resume_report_pipeline <- function(project, expected_versions, finish, project_run = identity, indexed = FALSE) {
   with_pipeline_writer(project, function() {
     verified <- run_progress_stage(project, "report_recovery_checkpoint_validation",
       verify_report_recovery(project, expected_versions))
-    # Recover the snapshot before loading full prediction data for report
-    # generation. The earlier pass retained only verified run identities.
+    # Recover the snapshot before opening the verified prediction views.
     load_runs <- function() {
       if (!length(verified$run_ids)) return(list())
       stats::setNames(lapply(verified$run_ids, function(id)
-        project_run(predictor_read_run(predictor_artifact_root(project), id))), verified$run_ids)
+        project_run(predictor_read_run(predictor_artifact_root(project), id, indexed = indexed))), verified$run_ids)
     }
     manifest <- verified$manifest
     cp <- Filter(function(cp) cp$step_id == "pipeline", manifest$checkpoints)[[1L]]
     if (manifest$status == "COMPLETED" && cp$status != "COMPLETED")
       stop("Completed run has no committed runtime snapshot")
     completed <- manifest$status == "COMPLETED"
-    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project))
+    if (completed) snapshot <- read_runtime_snapshot(project, manifest, run_progress_path(project),
+      indexed = indexed, stream_report = indexed)
     else {
       adapter <- function(project) {
         if (cp$status == "COMPLETED") stop("Report recovery must reuse the committed snapshot")
@@ -79,9 +81,10 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
         snapshot$events <- run_progress_stage(project, "report_recovery_phase_load",
           json_read_records(phase_stage_path(project)))
         peptide <- run_progress_stage(project, "report_recovery_peptide_load",
-          peptide_read(project, c("origins", "candidates")))
-        snapshot$peptide_origins <- peptide$origins
-        snapshot$neoantigen_results <- peptide$candidates
+          peptide_runtime_store(project, fields = c("origins", "candidates")))
+        indexed <- inherits(peptide, "neo_peptide_store")
+        snapshot$peptide_origins <- if (indexed) peptide else peptide$origins
+        snapshot$neoantigen_results <- if (indexed) peptide else peptide$candidates
         mutate_manifest(project, function(m) {
           m$run_manifest$output_schema_versions <- phase_window_contract()$output_schema_versions
           m
@@ -91,7 +94,7 @@ resume_report_pipeline <- function(project, expected_versions, finish, project_r
       }
       return(run_locked_pipeline(project, adapter,
         function(project, snapshot) finish(project, snapshot, load_runs()),
-        export = FALSE))
+        export = FALSE, indexed = indexed))
     }
     runtime_postrun(project, snapshot, check_priority = TRUE)
     finish(project, snapshot, load_runs())

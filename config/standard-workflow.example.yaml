@@ -4,7 +4,11 @@
 # Keep the complete project (including peptide parts) for recovery/reopen.
 # Evidence batches also use estimated object bytes. Individual records and
 # input/linkage indexes have their own memory requirements.
-# See docs/user/standard-workflow.md#wgs-evidence-recovery-and-acceptance.
+# With NetMHCpan 4.2f the plan also sizes physical prediction batches.
+# Use a fresh work_dir for a controlled comparison. NEO_PREDICTION_BATCH_QUERIES=0
+# keeps one physical invocation per allele. A positive value overrides the
+# planned query count per invocation for NetMHCpan 4.2f only.
+# See docs/user/standard-workflow.md#wgs-prediction-memory.
 # Copy outside the checkout. Relative paths are relative to this YAML.
 work_dir: ./neo-results
 # Use sequence_only and omit predictors when the HLA is unavailable.

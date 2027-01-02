@@ -101,25 +101,50 @@ source_sequence_resolver <- function(events, bundle) {
   }
 }
 
-source_sequence_windows <- function(orf, sequence, policy) {
+source_visit_sequence_windows <- function(orf, sequence, policy, emit, batch = 4096L) {
   n <- nchar(orf$protein)
-  if (!length(n) || !n || identical(sequence$comparison, "REFERENCE_MATCH")) return(list())
-  by_length <- lapply(peptide_active_lengths(policy), function(length) {
-    if (length > n) return(list())
-    starts <- seq_len(n - length + 1L)
-    ends <- starts + length - 1L
-    if (!is.null(sequence$reference)) {
-      differences <- c(0L, cumsum(seq_len(n) %in% sequence$differences))
-      keep <- differences[ends + 1L] > differences[starts]
-      starts <- starts[keep]
-      ends <- ends[keep]
+  if (!length(n) || !n || identical(sequence$comparison, "REFERENCE_MATCH")) return(invisible(0))
+  if (length(batch) != 1L || is.na(batch) || batch < 1L || batch != floor(batch))
+    stop("Invalid source sequence window batch")
+  # Membership in the original residue range is the same as the old prefix
+  # sums, without an integer vector proportional to the protein length.
+  differences <- if (is.null(sequence$reference) || is.null(sequence$differences)) numeric() else if (is.numeric(sequence$differences)) {
+    value <- sequence$differences
+    sort(unique(value[is.finite(value) & value >= 1 & value <= n & value == floor(value)]))
+  } else which(seq_len(n) %in% sequence$differences)
+  count <- 0
+  for (length in peptide_active_lengths(policy)) {
+    if (length > n) next
+    # The legacy vectorized substring call rejects a reference comparison
+    # without any in-range differences. Keep that error contract unchanged.
+    if (!is.null(sequence$reference) && !length(differences))
+      stop("invalid substring arguments")
+    last <- n - length + 1L
+    for (first in seq.int(1L, last, by = batch)) {
+      starts <- seq.int(first, min(first + batch - 1L, last))
+      ends <- starts + length - 1L
+      if (!is.null(sequence$reference)) {
+        keep <- findInterval(ends, differences) > findInterval(starts - 1L, differences)
+        starts <- starts[keep]
+        ends <- ends[keep]
+      }
+      if (!length(starts)) next
+      peptides <- substring(orf$protein, starts, ends)
+      for (i in seq_along(starts)) {
+        emit(list(sequence = peptides[[i]], start_aa = starts[[i]], end_aa = ends[[i]],
+          junction_crossing = FALSE, novel_residue = length(sequence$differences) > 0L,
+          reference_comparison = sequence$comparison, wt_sequence = if (!is.null(sequence$reference))
+            substring(sequence$reference, starts[[i]], ends[[i]]) else NULL))
+        count <- count + 1
+      }
     }
-    peptides <- substring(orf$protein, starts, ends)
-    lapply(seq_along(starts), function(i) list(sequence = peptides[[i]],
-      start_aa = starts[[i]], end_aa = ends[[i]], junction_crossing = FALSE,
-      novel_residue = length(sequence$differences) > 0L,
-      reference_comparison = sequence$comparison, wt_sequence = if (!is.null(sequence$reference))
-        substring(sequence$reference, starts[[i]], ends[[i]]) else NULL))
-  })
-  unlist(by_length, recursive = FALSE)
+  }
+  invisible(count)
+}
+
+source_sequence_windows <- function(orf, sequence, policy) {
+  out <- list()
+  source_visit_sequence_windows(orf, sequence, policy, function(row)
+    out[[length(out) + 1L]] <<- row)
+  out
 }

@@ -272,6 +272,13 @@ def main():
         run_cli(repo, work, "run", config, expected=code)
         record = json.loads((result_dir / "status-run.json").read_text())
         assert record["status"] == expected, record
+        workers = record.get("run_processes")
+        if os.environ.get("NEO_WGS_RUN_PROCESSES") == "single":
+            assert workers is None
+        else:
+            assert set(workers) == {"science", "export", "report"}
+            assert all(type(pid) is int and pid > 0 for pid in workers.values())
+            assert len(set(workers.values())) == 3
         report = result_dir / "report/manifest.json"
         before = report.read_bytes()
         if expected == "SUCCESS":

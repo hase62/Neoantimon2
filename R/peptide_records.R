@@ -137,7 +137,7 @@ peptide_candidate <- function(origins, presenter, project, self, contract = pept
     peptide_key = first$peptide_key, peptide_sequence = first$peptide_sequence,
     ligand_sequence = first$ligand_sequence, peptide_length = first$peptide_length,
     gene_symbols = prepared$gene_symbols,
-    n_origins = as.integer(length(origins)),
+    n_origins = as.integer(length(prepared$origin_ids)),
     origin_ids = prepared$origin_ids,
     mhc_key = presenter$mhc_key, hla_class = presenter$hla_class,
     hla_allele = presenter$hla_allele, hla_alpha = presenter$hla_alpha,
@@ -220,17 +220,15 @@ peptide_deferred_rows <- function(index, sample, contig, starts, ends) {
   own$rows[sort(unique(as.integer(scope$rows[indices])), method = "radix")]
 }
 
-peptide_construct <- function(project, contexts, events, self_path = NULL,
-                              self_identity = NULL, sec_encoding = "UNDECLARED",
-                              germline_audit = list()) {
+peptide_generate <- function(project, contexts, events, germline_audit, append_pair, append_status) {
   contract <- phase_window_contract()
   policy <- peptide_policy(project$config$peptides)
   progress_path <- run_progress_path(project)
   timed <- function(stage, code, detail = list())
     run_progress_stage(project, stage, code, progress_path, detail)
-  n_context <- length(contexts)
+  n_context <- context_store_count(contexts)
   counts <- c(class_i_windows = 0L, class_ii_windows = 0L)
-  phases <- list(windows = c(0, 0), callability = c(0, 0), origins = c(0, 0))
+  phases <- list(windows = c(0, 0), callability = c(0, 0))
   section_start <- proc.time()
   next_update <- 30
   event_index <- external_value_index(vapply(events, `[[`, "", "event_id"), events)
@@ -241,19 +239,13 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
         !is.null(record$interpretation) && !isTRUE(record$genotype_excludes_allele), TRUE)), events)
   relations <- if (length(deferred_somatic)) phase_relation_index(events)
   deferred_somatic <- peptide_deferred_index(deferred_somatic)
-  origins <- list(); peptides <- list(); statuses <- list()
-  if (length(contexts)) contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
-  for (context_no in seq_along(contexts)) {
-    context <- contexts[[context_no]]
-    if (!is.null(progress_path)) mark <- proc.time()
-    generated <- peptide_enumerate(context, policy, event_index)
-    if (!is.null(progress_path)) {
-      delta <- proc.time() - mark
-      phases$windows <- phases$windows + c(delta[["elapsed"]], sum(delta[1:2]))
-      classes <- unlist(lapply(generated$peptides, `[[`, "classes"), use.names = FALSE)
-      counts <- counts + c(sum(classes == "I"), sum(classes == "II"))
-      mark <- proc.time()
-    }
+  origin_count <- 0
+  if (!inherits(contexts, "neo_context_store"))
+    contexts <- contexts[order(vapply(contexts, `[[`, "", "reconstruction_id"), method = "radix")]
+  context_no <- 0
+  generate <- function(context) {
+    context_no <<- context_no + 1
+    mark <- proc.time()
     gaps <- germline_vcf_transcript_gaps(germline_audit, context)
     exons <- context$translation$spec$exon_segments
     has_exons <- !is.null(exons) && nrow(exons) > 0L
@@ -263,23 +255,8 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
     unresolved <- if (length(germline_audit) && has_exons)
       germline_vcf_unresolved(germline_audit, context$sample_id, context$contig,
         starts, ends)
-    if (length(gaps) || length(unresolved)) {
-      reason <- if (length(unresolved)) "GERMLINE_ALLELE_UNRESOLVED" else "GERMLINE_CALLABILITY_GAP"
-      generated$provenance$germline_callability <- gaps
-      generated$provenance$germline_unresolved <- unresolved
-      generated$peptides <- lapply(generated$peptides, function(p) {
-        p$normal_correspondence <- list(status = reason,
-          sequence = NULL, sequence_comparison = "UNRESOLVED")
-        p$provenance$germline_callability <- gaps
-        p$provenance$germline_unresolved <- unresolved
-        p$provenance$peptide_phase$status <- "undetermined"
-        p$provenance$peptide_phase$reason <- reason
-        if (length(unresolved)) p$provenance$peptide_phase$unresolved_event_ids <- as.list(
-          sort(unique(c(unlist(p$provenance$peptide_phase$unresolved_event_ids),
-            vapply(unresolved, `[[`, "", "event_id"))), method = "radix"))
-        p
-      })
-    }
+    reason <- if (length(unresolved)) "GERMLINE_ALLELE_UNRESOLVED" else
+      if (length(gaps)) "GERMLINE_CALLABILITY_GAP" else NULL
     unresolved_rows <- peptide_deferred_rows(deferred_somatic, context$sample_id, context$contig, starts, ends)
     uncertain <- Filter(function(row) {
       local <- identical(row$contig, context$contig) && any(starts <= row$end & ends >= row$pos)
@@ -290,26 +267,30 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
         phase_relative_events(relations, row$event_id, id)$relation, "")
       !length(relations) || any(relations != "OPPOSITE_HAPLOTYPE")
     }, unresolved_rows)
-    if (length(uncertain)) {
-      ids <- as.list(vapply(uncertain, `[[`, "", "event_id"))
-      generated$provenance$somatic_unresolved <- ids
-      generated$peptides <- lapply(generated$peptides, function(p) {
+    ids <- if (length(uncertain)) as.list(vapply(uncertain, `[[`, "", "event_id"))
+    delta <- proc.time() - mark
+    phases$callability <<- phases$callability + c(delta[["elapsed"]], sum(delta[1:2]))
+    mark <- proc.time()
+    prepared <- NULL
+    emit <- function(p) {
+      if (!is.null(reason)) {
+        p$normal_correspondence <- list(status = reason, sequence = NULL, sequence_comparison = "UNRESOLVED")
+        p$provenance$germline_callability <- gaps
+        p$provenance$germline_unresolved <- unresolved
+        p$provenance$peptide_phase$status <- "undetermined"
+        p$provenance$peptide_phase$reason <- reason
+        if (length(unresolved)) p$provenance$peptide_phase$unresolved_event_ids <- as.list(
+          sort(unique(c(unlist(p$provenance$peptide_phase$unresolved_event_ids),
+            vapply(unresolved, `[[`, "", "event_id"))), method = "radix"))
+      }
+      if (length(ids)) {
         p$provenance$somatic_unresolved <- ids
         p$provenance$peptide_phase$status <- "undetermined"
         p$provenance$peptide_phase$reason <- "SOMATIC_ALLELE_UNRESOLVED"
         p$provenance$peptide_phase$unresolved_event_ids <- as.list(sort(unique(c(
           unlist(p$provenance$peptide_phase$unresolved_event_ids), unlist(ids))), method = "radix"))
-        p
-      })
-    }
-    statuses[[length(statuses) + 1L]] <- generated[setdiff(names(generated), "peptides")]
-    if (!is.null(progress_path)) {
-      delta <- proc.time() - mark
-      phases$callability <- phases$callability + c(delta[["elapsed"]], sum(delta[1:2]))
-      mark <- proc.time()
-    }
-    if (length(generated$peptides)) prepared <- peptide_origin_context(context, project, event_keys, contract)
-    for (p in generated$peptides) {
+      }
+      if (is.null(prepared)) prepared <<- peptide_origin_context(context, project, event_keys, contract)
       origin <- peptide_origin(p, context, project, events, contract, prepared)
       p$peptide_id <- origin$origin_id; p$sequence_key <- origin$peptide_key
       p$provenance_occurrences <- list(p$provenance)
@@ -321,28 +302,61 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       for (role in c("source", "self", "presenter")) for (suffix in c("subject_id", "subject_role")) {
         name <- paste(role, suffix, sep = "_"); p[name] <- origin[name]
       }
-      origins[[length(origins) + 1L]] <- origin; peptides[[length(peptides) + 1L]] <- p
+      append_pair(origin, p)
+      origin_count <<- origin_count + 1
+      if (!is.null(progress_path)) counts <<- counts + c("I" %in% p$classes, "II" %in% p$classes)
     }
+    generated <- peptide_enumerate(context, policy, event_index, emit)
+    if (!is.null(reason)) {
+      generated$provenance$germline_callability <- gaps
+      generated$provenance$germline_unresolved <- unresolved
+    }
+    if (length(ids)) generated$provenance$somatic_unresolved <- ids
+    append_status(generated[setdiff(names(generated), "peptides")])
     if (!is.null(progress_path)) {
       delta <- proc.time() - mark
-      phases$origins <- phases$origins + c(delta[["elapsed"]], sum(delta[1:2]))
+      phases$windows <<- phases$windows + c(delta[["elapsed"]], sum(delta[1:2]))
       elapsed <- (proc.time() - section_start)[["elapsed"]]
       if (elapsed >= next_update || context_no == n_context) {
         run_progress(progress_path, "peptide_context_work",
           if (context_no == n_context) "COMPLETED" else "UPDATE", section_start,
-          c(list(contexts = context_no, contexts_total = n_context, origins_before_grouping = length(origins),
-            sections = lapply(phases, function(t) list(wall_sec = t[[1L]], cpu_sec = t[[2L]]))),
+          c(list(contexts = context_no, contexts_total = n_context, origins_before_grouping = origin_count,
+            sections = lapply(phases[c("windows", "callability")], function(t) list(wall_sec = t[[1L]], cpu_sec = t[[2L]]))),
             as.list(counts)))
-        next_update <- elapsed + 30
+        next_update <<- elapsed + 30
       }
     }
   }
+  context_store_visit(contexts, function(page) for (context in page) generate(context), by_id = TRUE)
   if (length(peptide_fasta_inputs(project))) {
-    supplied <- timed("peptide_supplied_fasta", peptide_fasta_construct(project, contract))
-    origins <- c(origins, supplied$origins)
-    peptides <- c(peptides, supplied$peptides)
-    statuses <- c(statuses, supplied$statuses)
+    timed("peptide_supplied_fasta", peptide_fasta_construct(project, contract,
+      append_pair, append_status))
   }
+  invisible(NULL)
+}
+
+peptide_request <- function(candidate, contract)
+  list(candidate_id = candidate$candidate_id,
+    sample_peptide_id = candidate$sample_peptide_id, biological_peptide_ids = candidate$origin_ids,
+    peptide_sequence = candidate$ligand_sequence, presenter = candidate$mhc_key,
+    hla_class = candidate$hla_class, supported_residue_check = "ADAPTER_PENDING",
+    task = NULL, predictor = NULL, binding_core = NULL, binding_core_start = NULL,
+    epitope_key = NULL, schema_version = contract$peptide_version)
+
+peptide_construct <- function(project, contexts, events, self_path = NULL,
+                              self_identity = NULL, sec_encoding = "UNDECLARED",
+                              germline_audit = list()) {
+  contract <- phase_window_contract()
+  policy <- peptide_policy(project$config$peptides)
+  progress_path <- run_progress_path(project)
+  timed <- function(stage, code, detail = list())
+    run_progress_stage(project, stage, code, progress_path, detail)
+  origins <- list(); peptides <- list(); statuses <- list()
+  peptide_generate(project, contexts, events, germline_audit,
+    function(origin, p) {
+      origins[[length(origins) + 1L]] <<- origin
+      peptides[[length(peptides) + 1L]] <<- p
+    }, function(status) statuses[[length(statuses) + 1L]] <<- status)
   group_started <- proc.time()
   if (length(origins)) {
     ids <- vapply(origins, `[[`, "", "origin_id")
@@ -388,12 +402,7 @@ peptide_construct <- function(project, contexts, events, self_path = NULL,
       candidate <- peptide_candidate(group, presenter, project, exact, contract, prepared)
       candidate[names(phase)] <- phase
       candidates[[length(candidates) + 1L]] <- candidate
-      requests[[length(requests) + 1L]] <- list(candidate_id = candidate$candidate_id,
-        sample_peptide_id = candidate$sample_peptide_id, biological_peptide_ids = candidate$origin_ids,
-        peptide_sequence = candidate$ligand_sequence, presenter = candidate$mhc_key,
-        hla_class = candidate$hla_class, supported_residue_check = "ADAPTER_PENDING",
-        task = NULL, predictor = NULL, binding_core = NULL, binding_core_start = NULL,
-        epitope_key = NULL, schema_version = contract$peptide_version)
+      requests[[length(requests) + 1L]] <- peptide_request(candidate, contract)
     }
   }
   if (length(candidates)) {

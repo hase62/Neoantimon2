@@ -415,6 +415,8 @@ builds a phased CLI replay with SAVANA and Severus and a mock predictor;
 it requires no patient data or licensed executable. Compare independent
 projects with the [typed checkpoint comparison](../../scripts/development/compare_wgs_checkpoints.R)
 and the [saved report comparator](../../scripts/development/compare_wgs_reports.py).
+Missing required checkpoints produce `INCOMPLETE` and exit 2 rather than a
+scientific match; the checkpoint comparison does not cover Prediction or reports.
 The latter verifies the report manifest and predictor identity before
 comparing scientific records. Time the comparison separately from analysis.
 
@@ -491,13 +493,234 @@ result, or one large record can have a substantial transient peak.
 The CLI reads the enforced Linux cgroup memory limit when present and
 accepts an optional planning cap `NEO_WGS_MEMORY_MIB`. The smaller value
 controls record batches in large peptide checkpoints and standard report
-writing. New Peptide annotation parts also split by estimated in-memory
-bytes within each record batch. With neither, the planning default is 8192 MiB. Request memory
-separately from the scheduler or container runtime. The planning value
-is recorded in progress logs and the peptide index and is a batching
-hint. It does not set a process or job memory limit. Candidate and
-Origin selection are independent of the planning cap.
+writing. Peptide generation uses an indexed SQLite checkpoint when the input has at
+least 1,024 translation contexts or one translated protein exceeds 4,096
+residues. Smaller new runs keep the existing output format. Set
+`NEO_PEPTIDE_STORAGE=sqlite` to exercise the indexed format on smaller
+inputs or `NEO_PEPTIDE_STORAGE=legacy` for an independent comparison in a
+new output directory. Both settings reuse a scientifically matching,
+validated Peptide checkpoint if one is already present.
 
+The indexed format saves ordered batches of Origins, all provenance
+occurrences, statuses, distinct exact-self results and Candidate requests.
+DBI and RSQLite are installed by the workflow bootstrap. The reader
+continues to support monolithic and version 1 partitioned Peptide RDS.
+Source exact-self lookup, WT planning and input Evidence look up linked
+Origins or sequences by ID, and the export writer can visit annotation
+pages. Input Evidence builds and validates Candidate links in Candidate
+order from the verified checkpoint. In the split scientific worker,
+validation visits both indexed tables, checks Candidate membership against
+the indexed peptide group, and verifies the serialized inventory before
+handing the run to export. The snapshot writer emits Candidate and Origin
+pages in the existing JSON schema. Report recovery uses these pages to
+construct a missing snapshot from verified checkpoints.
+Large CLI reports project candidate, peptide and link rows in batches.
+They retain column kinds and sort keys, then project the requested rows
+from resident input in report order. The long prediction table and the
+per-Event representatives spool rows to the report staging directory.
+The Event summaries reuse the representative counts and scope IDs from
+this pass.
+
+For standard somatic CLI runs with an indexed Peptide checkpoint, the
+export worker checks the Origin and Candidate JSON against the typed
+checkpoint page by page. It indexes Events from that same verified snapshot
+in a private SQLite file, merges Source and long-read Candidates with Core
+pages in Candidate ID order, and writes Candidate–Origin links after
+checking the linked Origin IDs. The peptide and peptide/HLA query
+inventories use a staging SQLite file. These indexes are temporary and do
+not change the format or identity of the published files. Allow scratch
+space for the serialized Events and the query inventory in addition to
+space for the export. The worker removes both indexes when done.
+Report keeps an Origin projection for the joins and reads the complete
+Origin records in batches when writing its table.
+For Source metadata, report can also reuse a temporary in-memory positional
+index over Source observations and canonical events across output pages.
+It retains original record order and duplicates. The index uses an estimated
+budget capped at 16 MiB and available cgroup resident headroom; when the
+estimate exceeds that allowance or records cannot be indexed safely, report
+uses the original scan. The allowance is not a hard process memory limit.
+
+Reconstruction and translation publish small Context arrays as ordinary RDS.
+Larger outputs spill as they are generated to a versioned SQLite checkpoint
+with compressed typed records. Translation reads reconstructed Contexts in
+bounded pages. Peptide generation reads translated Contexts in
+reconstruction-ID order, with stable ordering of repeated IDs. Both
+checkpoints bind the index, data file and SHA-256. Legacy Context RDS is
+still readable. For an independent storage comparison in a new project,
+use `NEO_CONTEXT_STORAGE=legacy` or `NEO_CONTEXT_STORAGE=sqlite`. Existing
+checkpoint reuse still requires matching fingerprints and verified files.
+
+Indexed Peptide generation first appends a small typed grouping projection to
+a temporary SQLite table, selecting only the first Origin record accepted by
+the main store. After ingestion it orders those records by sample-peptide and
+Origin ID in transactions
+bounded by estimated individual record and sequence sizes; one oversized
+record remains indivisible. This avoids repeatedly rewriting randomly positioned projection
+pages while large Origin records are being saved. SQLite builds the temporary
+ordering and ID-uniqueness indexes as separate operations; progress may not
+update until each finishes, and they can need additional temporary disk space.
+Candidate assembly reads each
+group's representative complete Origin and scans the
+remaining projections in order. Link writes are bounded and batched. Before
+publication, the writer validates every complete Origin in physical table
+order against its projection and checks each Candidate link and phase flag.
+The published Origin and Peptide records, ordering and legacy readers are
+unchanged. Result validation also builds a temporary relation projection
+after validating complete Origins, avoiding repeated complete-Origin reads for
+multiple HLA Candidates. These scratch indexes need additional temporary disk
+space; a single very large record or Candidate can still require substantial
+memory. `NEO_WGS_MEMORY_MIB` is a planning budget, not an enforced limit.
+The experimental `NEO_PEPTIDE_STORAGE=sqlite-v4` mode replaces v3's
+`(group, Origin)` index over the large Origin table with a versioned lookup
+table built from ordered compact keys. Before publication it validates the
+unique binary key schemas, equal record counts and complete key-set equality;
+these conditions allow one ordered difference scan to prove equality. It
+retains all Origin and Peptide records and binds the database to
+the checkpoint checksum. v4 has a distinct checkpoint fingerprint; v2 and v3
+checkpoints remain readable and `sqlite-v3` retains its prior format. Earlier
+v3-aware readers can still read the v4 records, but group-filtered access in
+those readers may be slower because the v3-specific index is absent. Select
+the mode in a fresh output directory and do not treat component tests as a
+full-WGS performance guarantee.
+The Peptide writer divides a conservative cache allowance between its main
+and temporary SQLite databases based on that budget and observed headroom.
+When workflow progress is enabled, grouping records started and completed
+groups, Origin/Candidate/link counts, bounded write transactions, SELECT
+counts, rates and an estimated remaining time. On Linux it also reports
+process I/O counter differences: `rchar`/`wchar` are logical transfer counts,
+whereas `read_bytes`/`write_bytes` are kernel-attributed counters and may not
+describe host storage behind a shared filesystem. SQLite temporary page size
+is a logical size; filesystem allocation and cache charges can differ.
+
+Large Native prediction runs write typed measurements, provider statuses,
+core mappings and mutant/WT comparisons to a checksum-bound SQLite
+checkpoint. Report and independent `reopen` read those records in pages. The
+Prediction link validator aggregates the ordered link table once when checking
+counts, ordinal bounds, invalid values and missing relations; the stored
+link records and their integrity checks are unchanged. The grouped check can
+use temporary SQLite space for the per-Candidate summaries.
+Raw predictor files, query ordering and logical prediction identity stay the
+same. Existing prediction RDS files are readable. For a storage comparison
+in a fresh project, set `NEO_PREDICTION_STORAGE=legacy` or `sqlite`.
+With indexed Origins, the CLI and prediction retry write the mutant/WT
+comparison plan to a temporary SQLite file as they generate its rows. Run
+identity, checkpoint fingerprinting and pair-result assembly read the plan in
+the original Candidate/Origin order. The complete Origin association is
+saved with each pair; repeating a WT query across Origins requires only one
+query template. The temporary plan uses the R session's scratch space
+(`TMPDIR`) and is regenerated when required. Completed raw predictor batches
+retain their existing reuse checks. Use `NEO_PREDICTION_PLAN_STORAGE=legacy`
+or `sqlite` to compare the two plan paths in independent projects.
+
+With indexed Peptide checkpoints, the standard CLI and prediction retry
+read Candidate records in pages for provider planning. Temporary SQLite
+indexes bind each distinct allele/peptide query to all its Candidates and
+keep run identity, input order, unsupported statuses and normalized output
+order the same. Predictor input reads only its query range. Output mapping
+reads ahead in small groups bounded by the serialized Candidate sizes and
+uses smaller pages for heavily shared queries. Provider-specific physical
+batch sizes and verified native
+outputs follow the existing retry rules. The provider index includes WT
+query templates without retaining every template in memory. Set
+`NEO_PREDICTION_QUERY_STORAGE=legacy` or `sqlite` in independent projects
+for a comparison. Its SQLite file and the WT plan use `TMPDIR`.
+
+With indexed Peptide checkpoints and no configured somatic-evidence sources,
+the standard CLI reads the verified Phase Event checkpoint into a temporary
+disk index after prediction. Evidence generation and snapshot serialization
+visit Events in checkpoint order. The checkpoint checksum, Event schema,
+identity and the Candidate–Origin–Event links are validated. The scratch
+index uses TMPDIR and is removed after the worker completes. Runs with
+configured somatic-evidence sources retain the existing Event read path.
+
+For large Event imports, Phase computes assertions and orientation edges
+before writing resolved Events in their original order. When the Event input
+exceeds a budget-dependent planning threshold, Phase stores assertions in a
+temporary SQLite file and reads them in size-limited pages. Individual large
+assertions still need to be read in full. The Event collection and orientation
+graph remain in memory, so this does not bound the complete Phase stage. The
+temporary file requires writable `TMPDIR` space and is discarded on completion
+or failure; it is not a reusable checkpoint. For controlled comparisons in
+separate workspaces, `NEO_PHASE_ASSERTION_STORAGE=sqlite` or `memory` forces
+the respective layout; the default `auto` uses the planning threshold. This
+does not change which assertions or Events are analysed. The writer validates
+the global primary key and each emitted record. The Phase stage applies the
+verified projection to the typed Event collection it owns and hands that
+collection to Reconstruction. The relative
+phase graph used by Reconstruction and Translation indexes block endpoints
+and orientation separately from the recorded anchor proofs. The Phase
+checkpoint retains all assertions, links and supporting records.
+
+The Source extension processes compatible transcript pairs one at a time,
+in the same transcript order as the in-memory reconstruction. It saves
+typed transcript and ORF hypotheses in a checksum-bound SQLite sidecar
+beside the Source checkpoint. The standard CLI validates and reads that
+inventory in bounded pages. Reports and interoperability JSON consume
+the hypotheses from the sidecar. Candidate metadata, Origins and provider
+observations continue to use the Source checkpoint. Earlier Source RDS
+checkpoints can still be opened. The checkpoint comparison tool compares
+hypothesis IDs, types, values and ordering across the two representations.
+
+Candidate assembly records Phase membership compactly over the ordered
+Origin index. The final Candidate still contains its complete Origin IDs,
+supporting and conditional subsets, and distinct phase conditions. An
+individual Candidate with many Origins therefore needs room for that
+record when it is returned or written.
+
+An indexed streamed report keeps Source and long-read peptide-to-Origin
+mappings in a temporary disk index instead of building an additional complete
+in-memory mapping. Event references for one Origin are shared while links are
+assembled and written in size-aware pages. A report row still contains its
+complete source set. For indexed streamed reports, verified staged Source
+Origins and peptide metadata are read in pages, rather than materializing the
+complete Source Origin and self-match collections a second time. Source
+Candidate records, Origin IDs, some report indexes, and individual large
+records can still require substantial memory. Full-object APIs and older
+checkpoint readers retain their existing behavior. Allow space in the report's
+temporary directory for the index.
+
+The public R API can materialize all prediction records on request. Large
+indexed somatic CLI reports assemble Native Candidate views and VAF
+provenance in pages. Core and merged Candidate views share a page read and
+reuse identical evidence paths; structural additions still retain their
+own paths. The report looks up projected Origin–Event fields in a temporary
+SQLite database under the report staging directory. Budget scratch space
+for the index, sorted output and report together. The private index is
+discarded before the completed report is published.
+
+The split CLI report worker pages through verified Core Events in an index.
+It reads compact Event fields for joins, summaries and representative
+selection, and reads full Event records for the Event table. A recovery that
+performs its own full snapshot validation still reads the Event table.
+The report worker holds compact Candidate and Origin projections and the
+structural Event catalog. It writes Candidate–Origin relations as integer
+pairs to a scratch index, reads them by Origin, and writes their table in
+the public order directly from that index. Somatic priority, long-read
+extensions and other optional overlays can also need full Native result
+tables. Source extension outputs, CLI coverage and a single very large
+record can require additional memory. Patient-specific SNP self-search
+still uses the complete Candidate input. The MHCflurry adapter reads the
+complete output CSV for each logical batch.
+
+The standard CLI runs scientific analysis, interoperability export and
+reporting in three consecutive R processes. Each worker releases its heap
+before the next starts. Export and report bind to the validated snapshot and
+recheck the committed artifact hashes. The CLI reports the three process IDs
+in `status-run.json` and keeps the existing exit codes. Rerun `run` after an
+interruption to reopen the scientific checkpoint and finish any pending
+outputs. Use `NEO_WGS_RUN_PROCESSES=single` for a same-build memory comparison
+in a separate output directory. The in-process R API remains available.
+
+Phase Events, transcript and reference indexes, Candidates, prediction plans,
+report joins and structural-extension outputs can still require substantial
+memory. Older Peptide formats and workflows
+with optional full-result consumers continue to use the full snapshot. The
+public R API can still return all records in memory.
+
+With neither detected nor specified memory, the planning default is
+8192 MiB. Set memory limits in the scheduler or container runtime.
+The planning budget controls batches and is independent of Candidate and
+Origin selection.
 Use enough local or shared scratch for the complete original project, a
 fresh output directory, and atomic report/export staging. A scientific
 checkpoint comparison of different RDS layouts uses temporary typed
@@ -519,6 +742,10 @@ python3 scripts/development/measure_wgs_memory.py --expect-limit-mib 12288 \
 
 The wrapper records GNU time, sampled per-process and descendant RSS,
 and cgroup memory counters including anonymous memory and charged file cache.
+On Linux it also samples unlinked temporary files still open by the process
+tree under the specified temporary directory. These sampled peaks can miss
+short-lived files; an incomplete descriptor inspection is reported explicitly
+and must not be interpreted as zero usage.
 Share the same input and installation conditions for
 each revision, keep sufficient host reserve, and use fresh output paths.
 Linux arm64 synthetic controls completed `prepare`, `preflight`, `run`
@@ -551,6 +778,106 @@ job accounting. The acceptance wrapper records peak and event counters
 from that path when they are readable. It also captures stage-boundary
 memory statistics so the charged file cache and anonymous memory can be
 reviewed separately.
+
+#### WGS prediction memory
+
+Prediction identity and checkpoint fingerprints use the same canonical byte
+format and SHA-256 as earlier runs. Long containers are staged on disk so the
+encoder can write the exact payload-length prefix and hash the byte stream.
+Keep writable local temporary space for the current serialization and its
+nested containers. The biological IDs and scientific scope are independent
+of physical prediction batch size.
+
+For a large phase result, the standard run retains the somatic SNV IDs used
+by WT planning and releases the phase records and reference bundle before
+invoking predictors. After Prediction it verifies and rereads the phase
+checkpoint for Evidence and result generation. This trades an additional
+sequential read and validation for lower live memory across Prediction.
+Source ORF windows are passed to Origin construction one at a time; supplied
+sequence windows are generated in bounded batches. In the default path,
+Source Origins and Candidates still accumulate in memory. The
+[standalone Source window stress test](../../scripts/development/stress_source_windows.R)
+compares ordered typed output against a fixed baseline; it is not a full WGS
+or Source-stage acceptance. Phase and Source construction still require substantial memory.
+Large Prediction checkpoints use a versioned SQLite store for measurements,
+statuses and WT results. Repeated large Origin-link lists can be stored once
+with the Candidate and read by score-only consumers without reconstructing
+those lists. Older prediction checkpoints remain readable. Evidence lookup
+uses a temporary disk index when an indexed checkpoint has more than 100,000
+keys; allow scratch space for it. Candidate records with many Origins, Source
+results, report and export joins, and the full-object R API can still require
+memory proportional to the data they materialize. An experimental standard
+CLI path is selected explicitly with `NEO_PEPTIDE_STORAGE=sqlite-v3` and
+`NEO_SOURCE_STORAGE=sqlite-v1`. When indexed prediction is available, patient
+SNP self-search is off and no long-read input is present, it writes Source
+Origins, self matches, Candidates and their links to checked indexed
+checkpoints and combines Core and Source links on disk for prediction. The
+standard snapshot validation and reopen validate those Source records and
+links in bounded pages without materializing the complete Source object; an
+individual unusually large record must still be read in full. The Source
+checkpoint can be explicitly materialized by the R API, and current reporting
+and export still materialize Source records. Other configurations
+retain the existing compatibility path. These options are experimental and
+do not establish a bound for a complete WGS run or demonstrate full-scale
+32 GiB acceptance.
+
+NetMHCpan 4.2f keeps one logical query inventory per allele and runs its
+physical parts sequentially. The plan uses the configured memory budget,
+current process RSS and visible cgroup charges to size the parts. The
+model and OS need additional memory. Keep the scheduler or container
+limit separate from `NEO_WGS_MEMORY_MIB`. For an exact unpartitioned
+comparison, set `NEO_PREDICTION_BATCH_QUERIES=0` in a fresh workspace.
+A positive integer overrides the query cap for this version. NetMHCIIpan,
+MHCflurry, and other NetMHCpan versions retain their existing batch layout.
+
+Native output and diagnostic logs are written as files. DTU text is parsed
+incrementally. Each successful part retains the input and output checksums,
+command, physical file reference and row index. The run compares those
+records with the current plan before reusing work, including metrics and
+candidate assignments. A nonzero tool exit can leave a partial artifact
+for diagnosis. The interrupted standard workflow can reuse completed
+verified parts with the original layout. For a completed run, the existing
+`retry` command can reuse compatible successful parts. Earlier caches and
+single-batch predictions remain readable. A run with partial predictions
+retains the existing exit code 4 contract.
+
+A licensed Mac arm64 NetMHCpan 4.2f control compared 110,000 synthetic
+HLA-A*02:01 queries with eleven physical parts of 10,000 each.
+The peptide order and all four BA/EL outputs matched at the precision
+printed by the predictor. The
+[native comparison utility](../../scripts/development/compare_netmhcpan_batches.py)
+checks those columns, query completeness and requested paired peptides.
+The report stores physical artifact details from the execution that
+produced it. Raw references and row numbers can differ between layouts.
+
+Use the [native SHIROKANE acceptance procedure](shirokane-wgs-acceptance.md)
+in an allocated AGE batch job with a clean fixed checkout. The runner
+bootstraps into an isolated library and saves CPU and memory settings,
+fixture hashes, all four CLI exit codes, process-tree
+RSS, cgroup counters and observed workload sizes. The acceptance
+verifier requires at least 710,000 preflight and materialized phase Events,
+110,000 unique queries in a logical Class I allele batch and
+17,750,000 Evidence metric rows. The full fixture cycles synthetic coding
+templates across distinct loci to exercise repeated peptides and keep the
+Class I query load closer to the target. It preserves each locus and Origin.
+The lower-memory fixture also runs mock Class II prediction. Both use
+deterministic mock predictors in the end-to-end measurement.
+
+Strict acceptance requires a dedicated Linux cgroup with an effective 32 GiB
+hard limit, no swap and one enforced CPU. It also requires successful AGE
+accounting after the job ends. Use the separate `site-limit` mode when
+the scheduler allocation is available and the hard limit cannot be proved.
+Its completion record carries the site scope and cannot unlock real-data
+reacceptance.
+
+The proposed full fixture is for independent 32 GiB acceptance. Completion
+at that scale and patient WGS memory requirements remain open. Compare
+the same fixture against the preceding fixed revision on the same host,
+pin predictor assets, and account for physical output differences when
+reviewing the existing strict report and checkpoint comparisons.
+Use the [fixed real-data wrapper](../../scripts/development/reaccept_shirokane_global_memory.sh)
+for real data once the full synthetic acceptance passes. Preserve earlier
+results and choose a new output directory.
 
 #### WGS Evidence recovery and acceptance
 

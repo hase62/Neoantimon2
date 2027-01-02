@@ -17,10 +17,12 @@ run_progress <- function(path, stage, status, started, detail = list()) {
   }
   process <- list(process_peak_rss_kib = if (is.finite(memory[[2L]])) memory[[2L]])
   if (identical(Sys.info()[["sysname"]], "Linux")) {
-    linux_memory <- linux_fields("/proc/self/status", c("VmRSS", "VmHWM"))
+    linux_memory <- linux_fields("/proc/self/status", c("VmRSS", "VmHWM", "VmSize", "VmPeak"))
     if (!is.null(linux_memory$VmRSS)) memory[[1L]] <- linux_memory$VmRSS
     if (!is.null(linux_memory$VmHWM)) process$process_peak_rss_kib <- linux_memory$VmHWM
-    process$process_io <- linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "syscr", "syscw"))
+    process$process_vmsize_kib <- linux_memory$VmSize
+    process$process_vmpeak_kib <- linux_memory$VmPeak
+    process$process_io <- linux_fields("/proc/self/io", c("read_bytes", "write_bytes", "rchar", "wchar", "syscr", "syscw"))
   }
   row <- c(list(schema_version = 2L, timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     stage = stage, status = status, elapsed_sec = unname(elapsed[["elapsed"]]),
